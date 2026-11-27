@@ -118,14 +118,13 @@ def test_program_without_classical_features_has_no_uses() -> None:
 def test_one_extra_bit_is_rejected(
     good: ClassicalType, bad: ClassicalType, field: str, table: Any
 ) -> None:
-    check_field_widths(_single(good, field, table), TARGET)
-    rejects(
-        "FIELD_WIDTH",
-        "/instructions/0/dynamic/var",
-        check_field_widths,
-        _single(bad, field, table),
-        TARGET,
-    )
+    """变量先写入 0，值域可证；坏程序只违反宽度规则。"""
+
+    def build(kind: ClassicalType) -> PulseProgramIR:
+        return _single(kind, field, table, (_set("v", Const(0, kind)),))
+
+    check_field_widths(build(good), TARGET)
+    rejects("FIELD_WIDTH", "/instructions/0/dynamic/var", check_field_widths, build(bad), TARGET)
 
 
 def test_bit_variable_needs_a_one_bit_field() -> None:
