@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from _pulse_fixtures import play, program, rejects
-from pulse.test_pulse_classical import _classical_program
+from pulse.test_pulse_classical_codec import v2_bit_tree
 from pulse.test_pulse_codec import GOLDEN, full_program
 from pulse.test_two_body_drive import _two_body
 from qaiji.core.pulse import (
@@ -128,7 +128,7 @@ def test_feature_predicate_decides_constructor_literal(monkeypatch: pytest.Monke
 
 def test_decoder_defers_to_feature_predicate(monkeypatch: pytest.MonkeyPatch) -> None:
     """真实特性文档在判定为不含特性时被拒：解码器没有另一处特性判定。"""
-    content = dump_pulse_program(_classical_program())
+    content = json.dumps(v2_bit_tree()).encode()
     assert load_pulse_program(content).schema == V2
     _patch_predicate(monkeypatch, result=False)
     rejects("NON_CANONICAL", "/schema", load_pulse_program, content)

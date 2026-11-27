@@ -207,6 +207,28 @@ def _v2_declared_only() -> dict[str, Any]:
     return tree
 
 
+def v2_bit_tree() -> dict[str, Any]:
+    """手写的合法 0.2 文档：以存档 0.1 金值文档为基，段只含比特类型，不经被测编码器。"""
+    tree = _without_dynamics(json.loads(GOLDEN))
+    bit = {"kind": "bit"}
+    tree["schema"] = V2
+    tree["classical"] = dict(
+        vars=[{"name": "x", "type": bit}],
+        ops=[
+            {
+                "kind": "assign",
+                "at_ns": 0,
+                "dest": "x",
+                "expr": {"kind": "const", "value": 1, "type": bit},
+                "source": None,
+            }
+        ],
+        tracked_frames=[],
+        predicates=[],
+    )
+    return tree
+
+
 @pytest.mark.parametrize(
     ("build", "code", "path"),
     [
@@ -237,6 +259,6 @@ def test_classical_documents_reject(
 )
 def test_classical_records_decode_strictly(kind: dict[str, Any], code: str, path: str) -> None:
     """经典类型记录按标签、JSON 类型与构造检查严格解码，错误都是诊断而非裸异常。"""
-    tree = _v2_tree()
+    tree = v2_bit_tree()
     tree["classical"]["vars"][0]["type"] = kind
     rejects(code, path, load_pulse_program, json.dumps(tree).encode())
