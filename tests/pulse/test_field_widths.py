@@ -162,6 +162,24 @@ def test_undescribed_field_is_rejected() -> None:
 
 
 @pytest.mark.parametrize(
+    ("built", "path"),
+    [
+        pytest.param(_single(TURNS, "phase"), "/instructions/0/dynamic", id="play"),
+        pytest.param(
+            _program({"tr": TURNS}, tracked=(("d1", "tr"),)),
+            "/classical/tracked_frames/0/1",
+            id="tracked-frame",
+        ),
+    ],
+)
+def test_phase_field_must_be_modular(built: PulseProgramIR, path: str) -> None:
+    """相位字段按设计取模。目标把它描述为非取模时报错，两条相位用途路径各测一次。"""
+    check_field_widths(built, TARGET)
+    fields = TARGET | {"phase": FieldSpec(width=17, modular=False)}
+    rejects("FIELD_SPEC", path, check_field_widths, built, fields)
+
+
+@pytest.mark.parametrize(
     ("ops", "code"),
     [
         pytest.param((_set("v", Const(16384, Q14)),), None, id="plus-one"),

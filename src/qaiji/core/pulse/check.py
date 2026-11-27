@@ -102,7 +102,7 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
     用途为带 ``dynamic`` 的 ``Play``（字段为 ``dynamic.field``）与追踪帧的相位变量（字段为
     ``phase``）。每个用途依次检查：
 
-    1. ``fields`` 描述了该字段。
+    1. ``fields`` 描述了该字段。``phase`` 字段按设计取模，描述为非取模时拒收。
     2. 变量声明宽度等于字段宽度，比特宽度为 1。取模字段同样检查。
     3. 取模字段不做值域检查，用途路径记入返回值。
     4. ``amplitude`` 的变量值域按小数位换算后落在 [-1, 1]；``frequency``、``envelope`` 的
@@ -121,8 +121,9 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
         取模用途的 JSON Pointer 路径，按检查顺序，即声明过的取模变换。
 
     Raises:
-        PulseContractError: 类别为 ``INVALID_PROGRAM``。字段未描述时诊断码为 ``FIELD_SPEC``，
-            宽度不等时为 ``FIELD_WIDTH``，值域证明不了时为 ``FIELD_RANGE``。
+        PulseContractError: 类别为 ``INVALID_PROGRAM``。字段未描述或 ``phase`` 描述为
+            非取模时诊断码为 ``FIELD_SPEC``，宽度不等时为 ``FIELD_WIDTH``，值域证明不了
+            时为 ``FIELD_RANGE``。
     """
     if type(program) is not PulseProgramIR:
         _fail("TYPE", "", "Expected PulseProgramIR.")
@@ -141,7 +142,7 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
         for index, item in enumerate(program.instructions)
         if type(item) is Play and item.dynamic is not None
     ]
-    # 追踪帧用途的字段为非取模 phase 时没有值域规则，读取时刻不影响结果。
+    # 追踪帧用途的字段为 phase，只能取模、不做值域检查，所以读取时刻不影响结果。
     uses += [
         (f"/classical/tracked_frames/{index}/1", "phase", var, None, 0)
         for index, (_, var) in enumerate(section.tracked_frames)
@@ -152,6 +153,8 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
         spec = fields.get(field)
         if spec is None:
             _fail("FIELD_SPEC", path, f"Target describes no field {field}.")
+        if field == "phase" and not spec.modular:
+            _fail("FIELD_SPEC", path, "Target must describe field phase as modular.")
         var_path = path + "/var" if path.endswith("/dynamic") else path
         kind = types[var]
         width = 1 if isinstance(kind, BitType) else kind.width
@@ -165,11 +168,9 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
         if field == "amplitude":
             unit = 1 << (kind.frac_bits if isinstance(kind, FixedType) else 0)
             limits = (-unit, unit)
-        elif field in ("frequency", "envelope"):
-            # DynamicParam 保证这两个字段的 table 非空。
-            limits = (0, len(table or ()) - 1)
         else:
-            continue
+            # 余下为 frequency 与 envelope。DynamicParam 保证这两个字段的 table 非空。
+            limits = (0, len(table or ()) - 1)
         low, high = ranges.of(var, at_ns)
         if not limits[0] <= low <= high <= limits[1]:
             _fail(
