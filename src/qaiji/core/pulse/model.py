@@ -483,7 +483,7 @@ class PulseProgramIR:
         conditions, windows = _conditions(self.conditions, end)
         instructions = _sequence(self.instructions, "/instructions")
         _check_instructions(instructions, roles, frame_roles, windows, end)
-        _check_condition_phase(instructions, conditions)
+        _check_condition_phase(instructions, conditions, self.classical)
         _check_classical(self.classical, instructions, frame_roles, windows)
         _set(self, "ports", ports)
         _set(self, "frames", frames)
@@ -647,12 +647,21 @@ def _check_classical(
 
 
 def _check_condition_phase(
-    items: tuple[Any, ...], conditions: tuple[tuple[str, int, int], ...]
+    items: tuple[Any, ...], conditions: tuple[tuple[str, int, int], ...], section: Any
 ) -> None:
-    """每个条件区间内，每个帧上条件 ShiftPhase 的和按 2π 取模为 0。"""
+    """每个条件区间内，每个未追踪帧上条件 ShiftPhase 的和按 2π 取模为 0。
+
+    追踪帧上的条件 ShiftPhase 在条件成立时把增量加到帧变量，净值可以非零。
+    ``section`` 不是 ``ClassicalSection`` 时按无追踪帧处理，类型错误由经典段检查报告。
+    """
+    tracked = (
+        {frame for frame, _ in section.tracked_frames}
+        if type(section) is ClassicalSection
+        else set()
+    )
     sums: dict[tuple[str, str], list[float]] = {}
     for item in items:
-        if type(item) is ShiftPhase and item.condition_id is not None:
+        if type(item) is ShiftPhase and item.condition_id is not None and item.frame not in tracked:
             sums.setdefault((item.condition_id, item.frame), []).append(item.delta_rad)
     for index, (cid, _, _) in enumerate(conditions):
         for (condition, frame), deltas in sorted(sums.items()):
