@@ -4,7 +4,7 @@
 
 import pytest
 
-from qaiji import LoopedCircuitError, Qasm3UnsupportedConstructError
+from qaiji import Qasm3UnsupportedConstructError
 from qaiji.codec import to_qasm3
 from qaiji.core import (
     Circuit,
@@ -269,11 +269,10 @@ def test_qasm3_writer_rejects_a_predicate():
         to_qasm3(_xor_circuit())
 
 
-def test_loop_encoding_rejects_a_predicate():
+def test_loop_encoding_keeps_a_predicate():
     predicate = Binary("XOR", Var("c[0]"), Var("c[1]"))
     looped = LoopedCircuit(1, (ClassicalRegister("c", 2),), (_predicate_conditional(predicate),))
-    with pytest.raises(LoopedCircuitError, match="Predicate"):
-        looped.to_json()
+    assert LoopedCircuit.from_json(looped.to_json()) == looped
 
 
 def test_native_lowering_rejects_a_predicate():

@@ -30,6 +30,7 @@ from qaiji.core.loop import (
     MAX_LOOP_ITERATIONS,
     BodyNode,
     BoundedLoop,
+    ClassicalAssignTemplate,
     ConditionalTemplate,
     GateTemplate,
     LoopedCircuit,
@@ -1273,6 +1274,14 @@ def _template_to_ast(node: BodyNode, qubit_name: str, variable: str) -> ast.Stat
         return _gate_to_ast(node, qubit_name, variable)
     if isinstance(node, MeasureTemplate):
         return _measure_to_ast(node.qubit, (node.register, node.bit), qubit_name, variable)
+    if isinstance(node, ClassicalAssignTemplate):
+        raise Qasm3UnsupportedConstructError(
+            "Classical assignments in loop bodies are not serializable to OpenQASM"
+        )
+    if node.register is None or node.value is None:
+        raise Qasm3UnsupportedConstructError(
+            "Predicate conditionals in loop bodies are not serializable to OpenQASM"
+        )
     return _conditional_to_ast(
         (node.register, node.bit, node.value), node.body, qubit_name, variable
     )
