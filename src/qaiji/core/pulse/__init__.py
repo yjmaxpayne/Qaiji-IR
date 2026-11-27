@@ -11,11 +11,15 @@ from .errors import PulseContractError, PulseDiagnostic
 from .model import (
     PULSE_SCHEMA,
     Acquire,
+    Assign,
+    ClassicalSection,
+    DynamicParam,
     Envelope,
     Frame,
     Play,
     Port,
     PulseProgramIR,
+    ReadFproc,
     ShiftPhase,
 )
 from .phase import PHASE_ATOL, carrier_phase, frame_phase, phases_equal
@@ -34,6 +38,9 @@ __all__ = [
     "PORT_RESOURCES_SCHEMA",
     "PULSE_SCHEMA",
     "Acquire",
+    "Assign",
+    "ClassicalSection",
+    "DynamicParam",
     "Envelope",
     "Frame",
     "Play",
@@ -43,6 +50,7 @@ __all__ = [
     "PulseContractError",
     "PulseDiagnostic",
     "PulseProgramIR",
+    "ReadFproc",
     "ShiftPhase",
     "carrier_phase",
     "check_port_resources",
