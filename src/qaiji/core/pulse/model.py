@@ -16,12 +16,15 @@ from typing import Any, ClassVar, Literal, cast
 
 from qaiji.core.classical_expr import (
     Binary,
+    BitType,
     ClassicalExpr,
     ClassicalType,
+    ClassicalTypeError,
     Const,
     FprocRegister,
     Not,
     Var,
+    type_of,
 )
 
 from .errors import _fail
@@ -319,7 +322,8 @@ class ClassicalSection:
     Raises:
         PulseContractError: 段为空（``NON_CANONICAL``）、引用未声明变量
             （``UNDECLARED_VAR``）、``Assign`` 早于输入（``CLASSICAL_ORDER``）、``ops`` 未按
-            时间排序（``ORDER``），或记录不合法。
+            时间排序（``ORDER``）、写入值类型不等于 ``dest`` 类型或谓词变量不是比特
+            （``CLASSICAL_TYPE``），或记录不合法。
     """
 
     vars: tuple[tuple[str, ClassicalType], ...]
@@ -335,7 +339,8 @@ class ClassicalSection:
         predicates = _pairs(self.predicates, "/predicates", _text)
         if not (declared or ops or tracked or predicates):
             _fail("NON_CANONICAL", "", "Empty classical sections are not canonical.")
-        names = {name for name, _ in declared}
+        types = dict(declared)
+        names = set(types)
         ready: dict[str, int] = {}
         for index, op in enumerate(ops):
             path = f"/ops/{index}"
@@ -354,14 +359,36 @@ class ClassicalSection:
             if index and op.at_ns < ops[index - 1].at_ns:
                 _fail("ORDER", path + "/at_ns", "Classical ops must be sorted by at_ns.")
             _declared(op.dest, names, path + "/dest")
+            _check_op_type(op, types, path)
             ready[op.dest] = op.at_ns
         for field, pairs in (("tracked_frames", tracked), ("predicates", predicates)):
             for index, (_, name) in enumerate(pairs):
                 _declared(name, names, f"/{field}/{index}/1")
+                if field == "predicates" and not isinstance(types[name], BitType):
+                    _fail(
+                        "CLASSICAL_TYPE",
+                        f"/predicates/{index}/1",
+                        f"Predicate variable {name} must be a bit.",
+                    )
         _set(self, "vars", declared)
         _set(self, "ops", ops)
         _set(self, "tracked_frames", tracked)
         _set(self, "predicates", predicates)
+
+
+def _check_op_type(op: ReadFproc | Assign, types: Mapping[str, ClassicalType], path: str) -> None:
+    """经典操作写入值的类型必须等于 ``dest`` 的声明类型；测量结果是比特。"""
+    dest = types[op.dest]
+    if type(op) is ReadFproc:
+        if op.fproc.kind == "measurement" and not isinstance(dest, BitType):
+            _fail("CLASSICAL_TYPE", path + "/dest", f"Measurement reads need a bit, got {dest}.")
+        return
+    try:
+        got = type_of(cast(Assign, op).expr, types)
+    except ClassicalTypeError as error:
+        _fail("CLASSICAL_TYPE", path + "/expr", f"{error}.")
+    if got != dest:
+        _fail("CLASSICAL_TYPE", path + "/expr", f"Expression has type {got}, {op.dest} has {dest}.")
 
 
 def _var_type(value: Any, path: str) -> None:

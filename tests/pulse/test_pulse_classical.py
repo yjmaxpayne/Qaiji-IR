@@ -214,6 +214,31 @@ def test_constants_fit_the_interchange_integer(const: Const) -> None:
     rejects("INTEGER", "/expr", lambda: _assign(expr=const))
 
 
+def test_assign_expression_must_type_check() -> None:
+    """比特与 16 位定点字相加：表达式推导不出类型。"""
+    mixed = _assign(dest="amp", expr=Binary(op="ADD", lhs=Var("m"), rhs=Var("amp")))
+    rejects("CLASSICAL_TYPE", "/ops/2/expr", lambda: _section(ops=(_read(), _assign(), mixed)))
+
+
+def test_assign_type_must_match_dest() -> None:
+    """表达式是 16 位定点字，写入的比特变量 ``n`` 类型不同。"""
+    rejects(
+        "CLASSICAL_TYPE",
+        "/ops/1/expr",
+        lambda: _section(ops=(_read(), _assign(expr=Const(1, AMP)))),
+    )
+
+
+def test_measurement_read_needs_a_bit_var() -> None:
+    """测量结果是 1 位，读入 16 位定点变量即拒收。"""
+    wide = _read(dest="amp")
+    rejects("CLASSICAL_TYPE", "/ops/2/dest", lambda: _section(ops=(_read(), _assign(), wide)))
+
+
+def test_predicate_needs_a_bit_var() -> None:
+    rejects("CLASSICAL_TYPE", "/predicates/0/1", lambda: _section(predicates=(("c0", "amp"),)))
+
+
 def test_play_without_dynamic_is_unchanged() -> None:
     assert play().dynamic is None
     assert isinstance(play(), Play)
