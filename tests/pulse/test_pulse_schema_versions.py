@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from _pulse_fixtures import play, program, rejects
+from pulse.test_pulse_classical import _classical_program
 from pulse.test_pulse_codec import GOLDEN, full_program
 from pulse.test_two_body_drive import _two_body
 from qaiji.core.pulse import (
@@ -89,6 +90,17 @@ def _document(**changes: Any) -> bytes:
     return json.dumps(tree).encode()
 
 
+# 0.2 形态的无特性文档：play 记录带 dynamic: null，classical 为 null。
+_V2_PLAIN = dict(
+    schema=V2,
+    classical=None,
+    instructions=[
+        item | {"dynamic": None} if item["kind"] == "play" else item
+        for item in json.loads(GOLDEN)["instructions"]
+    ],
+)
+
+
 def test_encoder_and_decoder_call_the_single_feature_predicate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -102,7 +114,7 @@ def test_encoder_and_decoder_call_the_single_feature_predicate(
     assert len(calls) >= 1
     calls.clear()
     with pytest.raises(PulseContractError) as caught:
-        load_pulse_program(_document(schema=V2, classical={}))
+        load_pulse_program(_document(**_V2_PLAIN))
     assert [item.code for item in caught.value.diagnostics] == ["NON_CANONICAL"]
     assert len(calls) >= 1
 
@@ -115,10 +127,11 @@ def test_feature_predicate_decides_constructor_literal(monkeypatch: pytest.Monke
 
 
 def test_decoder_defers_to_feature_predicate(monkeypatch: pytest.MonkeyPatch) -> None:
-    """判定为含特性时，0.2 文档被收：解码器没有另一处 NON_CANONICAL 判定。"""
-    content = _document(schema=V2, classical={})
-    _patch_predicate(monkeypatch, result=True)
+    """真实特性文档在判定为不含特性时被拒：解码器没有另一处特性判定。"""
+    content = dump_pulse_program(_classical_program())
     assert load_pulse_program(content).schema == V2
+    _patch_predicate(monkeypatch, result=False)
+    rejects("NON_CANONICAL", "/schema", load_pulse_program, content)
 
 
 def test_constructor_rejects_0_2_without_features() -> None:
@@ -132,9 +145,7 @@ def test_constructor_rejects_0_2_without_features() -> None:
     [
         pytest.param(dict(classical={}), "KEYS", "", id="v1-with-classical"),
         pytest.param(dict(schema=V2), "KEYS", "", id="v2-without-classical"),
-        pytest.param(
-            dict(schema=V2, classical={}), "NON_CANONICAL", "/schema", id="v2-no-features"
-        ),
+        pytest.param(_V2_PLAIN, "NON_CANONICAL", "/schema", id="v2-no-features"),
         pytest.param(dict(schema="qaiji.pulse/0.3"), "SCHEMA", "/schema", id="unknown-literal"),
     ],
 )
