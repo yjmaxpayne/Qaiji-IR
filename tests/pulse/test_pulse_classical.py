@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from _pulse_fixtures import GAUSS, acquire, play, program, rejects
-from qaiji.core.classical_expr import Binary, BitType, Const, FixedType, FprocRegister, Not, Var
+from qaiji.core.classical_expr import Binary, BitType, FixedType, FprocRegister, Not, Var
 from qaiji.core.pulse import (
     Assign,
     ClassicalSection,
@@ -125,10 +125,9 @@ def test_assign_before_its_input_is_rejected() -> None:
     rejects("CLASSICAL_ORDER", "/ops/1/at_ns", lambda: _section(ops=(_read(), _assign(at_ns=999))))
 
 
-def test_assign_order_depends_on_inputs_not_list_order() -> None:
-    late = Assign(at_ns=0, dest="n", expr=Const(1, BIT))
-    built = _classical_program(ops=(_read(), _assign(), late))
-    assert built.classical is not None and built.classical.ops[-1] == late
+def test_ops_must_be_sorted_by_time() -> None:
+    """读者列在时间更早的写入之前：列表顺序与时间顺序冲突，按 ``ORDER`` 拒收。"""
+    rejects("ORDER", "/ops/1/at_ns", lambda: _section(ops=(_assign(), _read(at_ns=500))))
 
 
 def test_read_of_unknown_event_is_rejected() -> None:

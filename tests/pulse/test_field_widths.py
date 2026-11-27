@@ -193,9 +193,9 @@ def test_amplitude_range_needs_proof(ops: tuple[Any, ...], code: str | None) -> 
     ],
 )
 def test_amplitude_range_follows_inputs(x_write: Any, code: str | None) -> None:
-    """v = x + x 列在 x 的写入之前；值域取全部写入，与列表顺序无关。"""
+    """v = x + x 列在 x 的写入之后，值域由 x 的写入推出。"""
     dynamic = DynamicParam(field="amplitude", var="v")
-    built = _program({"v": Q14, "x": Q14}, (_set("v", _add("x", "x")), x_write), (dynamic,))
+    built = _program({"v": Q14, "x": Q14}, (x_write, _set("v", _add("x", "x"))), (dynamic,))
     if code is None:
         assert check_field_widths(built, TARGET) == ()
     else:
@@ -226,7 +226,7 @@ def test_index_overflow_falls_back_to_declared_range() -> None:
 
     def build(y: int) -> PulseProgramIR:
         dynamic = DynamicParam(field="frequency", var="v", table=_freqs(8))
-        ops = (_set("v", _add("y", "y")), _set("y", Const(y, signed3)))
+        ops = (_set("y", Const(y, signed3)), _set("v", _add("y", "y")))
         return _program({"v": signed3, "y": signed3}, ops, (dynamic,))
 
     check_field_widths(build(1), fields)
@@ -242,9 +242,9 @@ def test_index_overflow_falls_back_to_declared_range() -> None:
             id="play-before-write",
         ),
         pytest.param(
-            (_set("v", _add("x", "x")), Assign(at_ns=100, dest="x", expr=Const(8192, Q14))),
+            (_set("v", _add("x", "x")), _set("x", Const(8192, Q14))),
             "FIELD_RANGE",
-            id="read-before-write",
+            id="read-listed-before-write",
         ),
         pytest.param(
             (
@@ -257,9 +257,10 @@ def test_index_overflow_falls_back_to_declared_range() -> None:
     ],
 )
 def test_initial_register_value_is_unknown(ops: tuple[Any, ...], code: str | None) -> None:
-    """寄存器可能保留上一次运行的值：早于首次写入的读取取声明全范围，初值不进凸包。
+    """寄存器可能保留上一次运行的值：看不见任何写入的读取取声明全范围。
 
-    ``Play`` 在 0 ns 读 ``v``；写入 ``at_ns`` 等于读取时刻时读到写入值。
+    ``Play`` 在 0 ns 读 ``v``，看见 ``at_ns`` 不晚于读取时刻的写入。``Assign`` 只看见列表中
+    排在它前面的写入：同刻列在 ``x`` 写入之前的 ``v = x + x`` 读到 ``x`` 的未知初值。
     """
     names = {op.dest for op in ops}
     built = _program(

@@ -22,7 +22,7 @@ from qaiji.core.native import NativeOperation, NativeScheduleIR
 
 from .codec import native_schedule_ref
 from .errors import _fail
-from .model import Acquire, Assign, ClassicalSection, Play, Port, PulseProgramIR, ReadFproc
+from .model import Acquire, Assign, ClassicalSection, Play, Port, PulseProgramIR
 from .phase import phases_equal
 
 _PULSED = ("RX90", "CZ", "MEASURE")
@@ -108,11 +108,10 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
     4. ``amplitude`` 的变量值域按小数位换算后落在 [-1, 1]；``frequency``、``envelope`` 的
        变量值域落在 ``table`` 的下标范围内。
 
-    变量值域按读取时刻求：``Play`` 读于 ``start_ns``，``Assign`` 读其输入于 ``at_ns``。
-    未写入、由 ``ReadFproc`` 写入、或读取早于首次写入 ``at_ns`` 的变量取声明全范围，因为
-    寄存器初值未知。``Assign`` 写入取 ``value_range`` 的结果，越出声明范围时取声明全范围，
-    因为求值会回绕。多次写入取全部写入区间的凸包，与 ``ops`` 的列表顺序无关。依赖成环时
-    取声明全范围。
+    变量值域取读者看见的最后一次写入：``Play`` 看见 ``at_ns`` 不晚于 ``start_ns`` 的写入，
+    ``Assign`` 看见 ``ops`` 中排在它前面的写入。看不见任何写入或由 ``ReadFproc`` 写入的变量
+    取声明全范围，因为寄存器初值未知。``Assign`` 写入取 ``value_range`` 的结果，越出声明
+    范围时取声明全范围，因为求值会回绕。
 
     Args:
         program: 待检查的 L1 程序。
@@ -182,41 +181,42 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
 
 
 class _VariableRanges:
-    """按写入求经典变量的原始整数值域，区间运算全部交给 ``value_range``。"""
+    """按可见写入求经典变量的原始整数值域，区间运算全部交给 ``value_range``。
+
+    ``ops`` 按 ``at_ns`` 非降序，所以任何读者看见的写入都是 ``ops`` 的一个前缀。
+    """
 
     def __init__(self, section: ClassicalSection) -> None:
         self._types = dict(section.vars)
-        self._writes: dict[str, list[ReadFproc | Assign]] = {}
-        for op in section.ops:
-            self._writes.setdefault(op.dest, []).append(op)
-        self._known: dict[str, tuple[int, int]] = {}
-        self._active: set[str] = set()
+        self._ops = section.ops
+        self._known: dict[tuple[str, int], tuple[int, int]] = {}
 
     def of(self, name: str, at_ns: int) -> tuple[int, int]:
-        """返回在 ``at_ns`` 读到的变量 ``name`` 的值域。
+        """返回 ``Play`` 在 ``at_ns`` 读到的变量 ``name`` 的值域。
 
-        读取早于首次写入、未写入或在依赖环上时取声明全范围。
+        ``Play`` 看见 ``at_ns`` 不晚于读取时刻的写入。
         """
-        full = value_range(Var(name), {}, self._types)
-        writes = self._writes.get(name)
-        if not writes or at_ns < min(op.at_ns for op in writes):
-            return full
-        if name in self._known:
-            return self._known[name]
-        if name in self._active:
-            return full
-        self._active.add(name)
-        spans: list[tuple[int, int]] = []
-        for op in writes:
-            if isinstance(op, ReadFproc):
-                spans = [full]
+        return self._before(name, sum(1 for op in self._ops if op.at_ns <= at_ns))
+
+    def _before(self, name: str, count: int) -> tuple[int, int]:
+        """返回 ``ops`` 前 ``count`` 项执行后变量 ``name`` 的值域。
+
+        取其中最后一次写入的值域。没有写入或由 ``ReadFproc`` 写入时取声明全范围。
+        """
+        key = (name, count)
+        if key not in self._known:
+            full = value_range(Var(name), {}, self._types)
+            self._known[key] = full
+            for index in range(count - 1, -1, -1):
+                op = self._ops[index]
+                if op.dest != name:
+                    continue
+                if isinstance(op, Assign):
+                    inputs = {var: self._before(var, index) for var in _expr_names(op.expr)}
+                    got = value_range(op.expr, inputs, self._types)
+                    self._known[key] = got if full[0] <= got[0] <= got[1] <= full[1] else full
                 break
-            inputs = {var: self.of(var, op.at_ns) for var in _expr_names(op.expr)}
-            got = value_range(op.expr, inputs, self._types)
-            spans.append(got if full[0] <= got[0] <= got[1] <= full[1] else full)
-        self._active.discard(name)
-        self._known[name] = (min(low for low, _ in spans), max(high for _, high in spans))
-        return self._known[name]
+        return self._known[key]
 
 
 def _expr_names(expr: ClassicalExpr) -> set[str]:

@@ -312,12 +312,14 @@ class ClassicalSection:
     """L1 程序的经典段：变量声明、经典操作、追踪帧与谓词绑定。
 
     ``vars`` 为 ``(name, type)``，``tracked_frames`` 为 ``(frame_id, 相位变量)``，
-    ``predicates`` 为 ``(condition_id, 位变量)``，三者都按首项严格递增。``ops`` 保持给定
-    顺序：``Assign.at_ns`` 不得早于它读的变量在此前最后一次写入的 ``at_ns``。
+    ``predicates`` 为 ``(condition_id, 位变量)``，三者都按首项严格递增。``ops`` 按
+    ``at_ns`` 非降序，同刻保持给定顺序。读者看见的写入为列表中排在它前面的写入。
+    ``Assign.at_ns`` 不得早于它读的变量在此前最后一次写入的 ``at_ns``。
 
     Raises:
         PulseContractError: 段为空（``NON_CANONICAL``）、引用未声明变量
-            （``UNDECLARED_VAR``）、``Assign`` 早于输入（``CLASSICAL_ORDER``），或记录不合法。
+            （``UNDECLARED_VAR``）、``Assign`` 早于输入（``CLASSICAL_ORDER``）、``ops`` 未按
+            时间排序（``ORDER``），或记录不合法。
     """
 
     vars: tuple[tuple[str, ClassicalType], ...]
@@ -348,6 +350,9 @@ class ClassicalSection:
                             path + "/at_ns",
                             f"Assign reads {name} before it is available.",
                         )
+            # 列表顺序即时间顺序，读者看见的写入恰为列在它前面的写入。
+            if index and op.at_ns < ops[index - 1].at_ns:
+                _fail("ORDER", path + "/at_ns", "Classical ops must be sorted by at_ns.")
             _declared(op.dest, names, path + "/dest")
             ready[op.dest] = op.at_ns
         for field, pairs in (("tracked_frames", tracked), ("predicates", predicates)):
