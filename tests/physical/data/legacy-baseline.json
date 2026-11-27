@@ -61,7 +61,6 @@
       "ClassicalBit",
       "ClassicalRegister",
       "Conditional",
-      "FprocRegister",
       "Gate",
       "GateType",
       "Measure"
