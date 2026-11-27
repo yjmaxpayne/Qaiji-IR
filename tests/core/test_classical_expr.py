@@ -1,9 +1,10 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""经典表达式：类型规则、拒收输入与参照求值器的真值表。
+"""经典表达式：类型规则、拒收输入、参照求值器的真值表、区间分析与能力查询。
 
 期望值一律在测试中用 Python 运算算出，不调用被测求值器。测试的回绕函数用
 「掩码后减 2^w」算法，实现用「减下界取模再加下界」算法，两侧不共用代码。
+期望区间由手算或 Python 枚举得出；实现取端点组合，测试枚举区间内全部取值。
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ from qaiji.core.classical_expr import (
     TimeType,
     Var,
     evaluate,
+    required_capabilities,
     type_of,
+    value_range,
 )
 from qaiji.exceptions import QaijiIRError
 
@@ -104,7 +107,7 @@ def test_type_of_follows_operand_types() -> None:
     assert type_of(Const(5, U8), {}) == U8
     assert type_of(Var("x"), types) == q83
     assert type_of(Binary("ADD", Var("x"), Var("y")), types) == q83
-    assert type_of(Binary("MUL", Var("x"), Var("y")), types) == q83
+    assert type_of(Binary("MUL", Var("u"), Const(3, U8)), types) == U8
     assert type_of(Binary("AND", Var("u"), Const(3, U8)), types) == U8
     assert type_of(Binary("LT", Var("x"), Var("y")), types) == BIT
     assert type_of(Binary("EQ", Var("u"), Const(3, U8)), types) == BIT
@@ -226,7 +229,7 @@ def test_word_bitwise_wraps_at_declared_width(signedness: str, op: str) -> None:
         (FixedType(5, 0, True), 5, True, "ADD", 15, 1),
         (FixedType(5, 0, True), 5, True, "SUB", -16, 1),
         (FixedType(5, 2, False), 5, False, "ADD", 31, 1),
-        (FixedType(5, 2, False), 5, False, "MUL", 7, 9),
+        (FixedType(5, 0, False), 5, False, "MUL", 7, 9),
         (TimeType(4), 4, False, "ADD", 15, 1),
         (TimeType(4), 4, False, "SUB", 0, 1),
         (BIT, 1, False, "ADD", 1, 1),
@@ -255,3 +258,220 @@ def test_nested_expression_evaluates_inner_results() -> None:
     assert evaluate(Not(Binary("GE", Var("a"), Var("b"))), env, types) == 1 - int(a >= b)
     scaled = Binary("ADD", Binary("MUL", Var("a"), Const(3, S8)), Var("b"))
     assert evaluate(scaled, env, types) == _wrap(_wrap(a * 3, 8, True) + b, 8, True)
+
+
+Q83 = FixedType(8, 3, True)
+
+
+def _width_and_sign(kind) -> tuple[int, bool]:
+    """返回类型的位宽与有无符号；只有有符号定点字含负数。"""
+    if isinstance(kind, BitType):
+        return 1, False
+    return kind.width, isinstance(kind, FixedType) and kind.signed
+
+
+def _reachable(op: str, kind, x_range, y_range) -> set[int]:
+    """枚举两个变量区间内的全部输入，返回回绕后的全部可达值。"""
+    width, signed = _width_and_sign(kind)
+    return {
+        _wrap(ARITHMETIC[op](a, b), width, signed)
+        for a in range(x_range[0], x_range[1] + 1)
+        for b in range(y_range[0], y_range[1] + 1)
+    }
+
+
+def _binary_range(op: str, kind, x_range, y_range) -> tuple[int, int]:
+    """求 ``op(x, y)`` 在给定变量区间下的区间。"""
+    expr = Binary(op, Var("x"), Var("y"))
+    return value_range(expr, {"x": x_range, "y": y_range}, {"x": kind, "y": kind})
+
+
+def test_fixed_point_multiplication_is_rejected() -> None:
+    types = {"q": Q83, "s": S8, "u": U8, "t": TimeType(4), "p": BIT}
+    # 正控：小数位为 0 的定点字、时间字与比特的乘法合法；带小数位的加减法合法。
+    for name in ("s", "u", "t", "p"):
+        assert type_of(Binary("MUL", Var(name), Var(name)), types) == types[name]
+    for op in ("ADD", "SUB"):
+        assert type_of(Binary(op, Var("q"), Var("q")), types) == Q83
+    product = Binary("MUL", Var("q"), Var("q"))
+    unsigned_fraction = FixedType(8, 2, False)
+    rejected = [
+        product,
+        Binary("MUL", Const(1, unsigned_fraction), Const(1, unsigned_fraction)),
+        Not(product),
+        Binary("LT", product, Var("q")),
+    ]
+    for expr in rejected:
+        with pytest.raises(ClassicalTypeError, match="frac_bits"):
+            type_of(expr, types)
+    with pytest.raises(ClassicalTypeError, match="frac_bits"):
+        evaluate(product, {"q": 1}, types)
+    with pytest.raises(ClassicalTypeError, match="frac_bits"):
+        value_range(product, {}, types)
+    with pytest.raises(ClassicalTypeError, match="frac_bits"):
+        required_capabilities(product, types)
+
+
+@pytest.mark.parametrize(
+    ("kind", "x_range", "y_range", "expected"),
+    [
+        (S8, (-10, 20), (3, 7), (-7, 27)),
+        (U8, (3, 40), (10, 200), (13, 240)),
+        (TimeType(6), (5, 9), (0, 50), (5, 59)),
+    ],
+)
+def test_add_range_is_exact_when_no_wrap(kind, x_range, y_range, expected) -> None:
+    reachable = _reachable("ADD", kind, x_range, y_range)
+    assert expected == (min(reachable), max(reachable))
+    assert _binary_range("ADD", kind, x_range, y_range) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "x_range", "y_range", "expected"),
+    [
+        (S8, (-10, 20), (3, 7), (-17, 17)),
+        (U8, (50, 90), (3, 40), (10, 87)),
+    ],
+)
+def test_sub_range_pairs_opposite_bounds(kind, x_range, y_range, expected) -> None:
+    reachable = _reachable("SUB", kind, x_range, y_range)
+    assert expected == (min(reachable), max(reachable))
+    assert _binary_range("SUB", kind, x_range, y_range) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "x_range", "y_range", "expected"),
+    [
+        (S8, (-5, 3), (-4, 6), (-30, 20)),
+        (S8, (-6, -2), (-5, 4), (-24, 30)),
+        (U8, (2, 5), (3, 40), (6, 200)),
+        (BIT, (0, 1), (0, 1), (0, 1)),
+    ],
+)
+def test_mul_range_takes_extreme_corner_products(kind, x_range, y_range, expected) -> None:
+    reachable = _reachable("MUL", kind, x_range, y_range)
+    assert expected == (min(reachable), max(reachable))
+    assert _binary_range("MUL", kind, x_range, y_range) == expected
+
+
+@pytest.mark.parametrize(
+    ("op", "kind", "x_range", "y_range", "expected"),
+    [
+        ("ADD", U8, (0, 100), (200, 200), (200, 300)),
+        ("ADD", U8, (0, 55), (200, 200), (200, 255)),
+        ("SUB", U8, (0, 5), (10, 10), (-10, -5)),
+        ("ADD", S8, (100, 120), (0, 10), (100, 130)),
+        ("SUB", S8, (-128, -120), (1, 1), (-129, -121)),
+        ("SUB", S8, (-127, -120), (1, 1), (-128, -121)),
+        ("MUL", S8, (10, 20), (10, 10), (100, 200)),
+        ("ADD", TimeType(4), (8, 9), (8, 8), (16, 17)),
+        ("ADD", BIT, (0, 1), (0, 1), (0, 2)),
+    ],
+)
+def test_range_is_unwrapped_when_result_leaves_declared_range(
+    op, kind, x_range, y_range, expected
+) -> None:
+    # 越出声明范围时返回不回绕的数学区间，目标侧据此判定溢出；恰好到 255 与 -128 的用例不越界。
+    unwrapped = {
+        ARITHMETIC[op](a, b)
+        for a in range(x_range[0], x_range[1] + 1)
+        for b in range(y_range[0], y_range[1] + 1)
+    }
+    assert expected == (min(unwrapped), max(unwrapped))
+    assert _binary_range(op, kind, x_range, y_range) == expected
+
+
+def test_comparison_and_bit_logic_ranges_are_zero_to_one() -> None:
+    for op in COMPARISONS:
+        assert _binary_range(op, S8, (50, 60), (-20, -10)) == (0, 1)
+        assert _binary_range(op, U8, (7, 7), (7, 7)) == (0, 1)
+    for op in BITWISE:
+        assert _binary_range(op, BIT, (0, 1), (1, 1)) == (0, 1)
+        # 字的位运算取声明类型的全范围。
+        assert _binary_range(op, U8, (3, 4), (5, 6)) == (0, 255)
+        assert _binary_range(op, S8, (3, 4), (5, 6)) == (-128, 127)
+
+
+@pytest.mark.parametrize(
+    ("kind", "operand_range", "expected"),
+    [
+        (S8, (-10, 20), (-21, 9)),
+        (U8, (3, 7), (248, 252)),
+        (TimeType(4), (0, 5), (10, 15)),
+        (BIT, (0, 0), (1, 1)),
+        (BIT, (0, 1), (0, 1)),
+    ],
+)
+def test_not_range_reflects_operand_range(kind, operand_range, expected) -> None:
+    width, signed = _width_and_sign(kind)
+    low, high = operand_range
+    flipped = {_wrap(~a, width, signed) for a in range(low, high + 1)}
+    assert expected == (min(flipped), max(flipped))
+    assert value_range(Not(Var("x")), {"x": operand_range}, {"x": kind}) == expected
+
+
+def test_variable_ranges_are_validated_and_default_to_declared_range() -> None:
+    types = {"x": S8, "y": S8, "u": U8}
+    assert value_range(Const(-7, S8), {}, types) == (-7, -7)
+    assert value_range(Var("x"), {"x": (-3, 9)}, types) == (-3, 9)
+    # 未给区间的变量取声明类型的全范围。
+    assert value_range(Var("x"), {}, types) == (-128, 127)
+    assert value_range(Var("u"), {}, types) == (0, 255)
+    # 缺省区间的变量参与运算时，结果仍是不回绕的数学区间。
+    assert value_range(Binary("ADD", Var("u"), Const(1, U8)), {}, types) == (1, 256)
+    with pytest.raises(ValueError, match="empty"):
+        value_range(Var("x"), {"x": (5, 1)}, types)
+    with pytest.raises(ValueError, match="empty"):
+        value_range(Binary("LT", Var("x"), Var("y")), {"x": (5, 1)}, types)
+    for bad in ((-129, 0), (0, 128)):
+        with pytest.raises(ClassicalTypeError, match="does not fit"):
+            value_range(Var("x"), {"x": bad}, types)
+    with pytest.raises(ClassicalTypeError, match="does not fit"):
+        value_range(Binary("AND", Var("u"), Var("u")), {"u": (-1, 3)}, types)
+    with pytest.raises(ClassicalTypeError, match="one type"):
+        value_range(Binary("ADD", Var("x"), Var("u")), {}, types)
+    with pytest.raises(ClassicalTypeError, match="'z'"):
+        value_range(Var("z"), {"z": (0, 1)}, types)
+
+
+def test_nested_ranges_use_inner_results() -> None:
+    types = {"x": S8, "y": S8, "u": U8}
+    ranges = {"x": (-3, 4), "y": (1, 2), "u": (0, 100)}
+    scaled = Binary("ADD", Binary("MUL", Var("x"), Const(2, S8)), Var("y"))
+    assert value_range(scaled, ranges, types) == (-5, 10)
+    # 内层越界时返回数学区间 [200, 300]，外层取反按 255 - x 反射这个区间。
+    overflowing = Not(Binary("ADD", Var("u"), Const(200, U8)))
+    assert value_range(overflowing, ranges, types) == (-45, 55)
+    flags = Binary("XOR", Binary("LT", Var("x"), Var("y")), Not(Binary("EQ", Var("x"), Var("y"))))
+    assert value_range(flags, ranges, types) == (0, 1)
+
+
+def test_required_capabilities_lists_operations_with_operand_types() -> None:
+    t4 = TimeType(4)
+    types = {"x": S8, "y": S8, "t": t4, "p": BIT, "u": U8}
+    expr = Binary(
+        "OR",
+        Binary("LT", Var("x"), Var("y")),
+        Not(Binary("EQ", Binary("ADD", Var("t"), Const(1, t4)), Var("t"))),
+    )
+    found = required_capabilities(expr, types)
+    assert type(found) is frozenset
+    assert found == frozenset(
+        {
+            ("OR", "BitType"),
+            ("LT", "FixedType"),
+            ("NOT", "BitType"),
+            ("EQ", "TimeType"),
+            ("ADD", "TimeType"),
+        }
+    )
+    words = Not(Binary("MUL", Binary("XOR", Var("u"), Var("u")), Var("u")))
+    assert required_capabilities(words, types) == frozenset(
+        {("NOT", "FixedType"), ("MUL", "FixedType"), ("XOR", "FixedType")}
+    )
+    repeated = Binary("ADD", Binary("ADD", Var("u"), Var("u")), Var("u"))
+    assert required_capabilities(repeated, types) == frozenset({("ADD", "FixedType")})
+    assert required_capabilities(Var("p"), types) == frozenset()
+    assert required_capabilities(Const(3, U8), types) == frozenset()
+    with pytest.raises(ClassicalTypeError, match="one type"):
+        required_capabilities(Binary("ADD", Var("x"), Var("u")), types)
