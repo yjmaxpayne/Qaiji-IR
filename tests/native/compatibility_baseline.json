@@ -139,7 +139,7 @@
     "src/qaiji/core/semantics/preservation.py": "8bc5b3040378a630931c33206bee39581dd0b25dc46a0fca4cf27f04fddd88ee",
     "src/qaiji/core/semantics/registry.py": "04f8cc635e04e2db6f53338cc1f96eb61f4b05808f89a1e6d275da75f5730201",
     "src/qaiji/core/semantics/summary.py": "7cc2db82af074f679aefba5c646cbfe2af7913f9551969877a0a65f70e4e32b1",
-    "src/qaiji/core/semantics/types.py": "6f2935054ee1329e7caa37d510d7d727541e6b5689da060fbfb8d011d7b55caf",
+    "src/qaiji/core/semantics/types.py": "447fca7cfc52775ce81c544bb766a76c6e201ce192febfc56be31f393386513a",
     "src/qaiji/exceptions.py": "20256139b7f3361989e7be1985ba870a08ae587f73f028bb24fcda50cdae56f8",
     "src/qaiji/version.py": "39a2fa1ba47a0d4e301aa1c241a6add1e95296a1b484947f0af4c14eec2b5adf",
     "src/qaiji/codec/_stdgates.py": "b1738a3335907d5475279edd952c98a91ffb254193cbeab867700909137fcda7",
@@ -777,6 +777,32 @@
         "src/qaiji/core/semantics/types.py": {
           "before": "819cfad698a45550f2b65b8d4a2d90147669dfcb591d55e7f34812a502854aa7",
           "after": "6f2935054ee1329e7caa37d510d7d727541e6b5689da060fbfb8d011d7b55caf"
+        }
+      }
+    },
+    {
+      "id": "L10-01",
+      "kind": "extend",
+      "surface": "semantics vocabulary",
+      "decision": "Name the feedback-processor condition model after the register it reads, and keep the new value-source type out of the frozen vocabulary file",
+      "before": "ConditionModel had the members REGISTER_ALU and FPROC_PLACEHOLDER. FPROC_PLACEHOLDER was a reserved name with no production path. qaiji.core had no type for the source of a feedback-processor register value.",
+      "after": "ConditionModel has the members REGISTER_ALU and FPROC_REGISTER, and each value equals its member name. FPROC_PLACEHOLDER no longer exists. qaiji.core exports FprocRegister(kind, key), defined in qaiji.core.classical_expr: kind must be exactly 'measurement' or 'extern' (else ValueError), and key must be str (else TypeError) and nonblank (else ValueError). The dataflow summary still writes only REGISTER_ALU, so existing summaries and hashes do not change.",
+      "tests_rewritten": [
+        "tests/semantics/test_types.py::test_fproc_register_replaces_the_reserved_member"
+      ],
+      "guard_tests": [
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract",
+        "tests/semantics/test_types.py::test_enum_member_set_is_the_frozen_contract",
+        "tests/semantics/test_types.py::test_literal_value_equals_member_name",
+        "tests/core/test_classical_expr.py::test_fproc_register_keeps_kind_and_key",
+        "tests/core/test_classical_expr.py::test_fproc_register_rejects_unknown_kinds",
+        "tests/core/test_classical_expr.py::test_fproc_register_rejects_blank_or_non_text_keys",
+        "tests/core/test_classical_expr.py::test_fproc_register_is_exported_from_core"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/types.py": {
+          "before": "6f2935054ee1329e7caa37d510d7d727541e6b5689da060fbfb8d011d7b55caf",
+          "after": "447fca7cfc52775ce81c544bb766a76c6e201ce192febfc56be31f393386513a"
         }
       }
     }

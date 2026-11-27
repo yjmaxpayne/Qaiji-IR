@@ -136,7 +136,7 @@ def test_old_and_new_public_sets():
         additions = {
             "qaiji": LOOP_PUBLIC_NAMES | LOOP_ERROR_PUBLIC_NAMES,
             "qaiji.codec": LOOPED_CODEC_PUBLIC_NAMES,
-            "qaiji.core": LOOP_PUBLIC_NAMES,
+            "qaiji.core": LOOP_PUBLIC_NAMES | {"FprocRegister"},
             "qaiji.core.program": PROGRAM_V1_PUBLIC_NAMES,
             "qaiji.core.semantics": REGION_PUBLIC_NAMES,
         }.get(name, frozenset())
@@ -288,6 +288,7 @@ def _ledger_errors(baseline, root):
         {f"L6-{i:02d}" for i in range(1, 11)}
         | {f"L7-{i:02d}" for i in range(1, 9)}
         | {"L8-01", "L8-02", "L9-01", "L9-02", "L9-03", "L9-04", "L9-05"}
+        | {"L10-01"}
     )
     # starts：每条链的起点，创建 hop 的起点是 None；touched：账本顺序中已经出现过的路径。
     seen, touched, starts = set(), set(), dict(origin)
@@ -1077,6 +1078,7 @@ def test_ledger_covers_all_planned_rows():
         {f"L6-{i:02d}" for i in range(1, 11)}
         | {f"L7-{i:02d}" for i in range(1, 9)}
         | {"L8-01", "L8-02", "L9-01", "L9-02", "L9-03", "L9-04", "L9-05"}
+        | {"L10-01"}
     )
     assert {row["id"] for row in baseline["ledger"]} == planned - _PENDING_L7
 

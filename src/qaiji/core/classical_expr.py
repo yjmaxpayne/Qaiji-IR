@@ -27,6 +27,7 @@ __all__ = [
     "ClassicalTypeError",
     "Const",
     "FixedType",
+    "FprocRegister",
     "Not",
     "TimeType",
     "Var",
@@ -175,6 +176,39 @@ class Binary:
 
 
 ClassicalExpr = Const | Var | Not | Binary
+
+FprocKind = Literal["measurement", "extern"]
+
+
+@dataclass(frozen=True, slots=True)
+class FprocRegister:
+    """反馈处理器寄存器中一个值的来源。
+
+    ``kind`` 为 ``"measurement"`` 时，``key`` 是产生该值的测量事件 id；为
+    ``"extern"`` 时，``key`` 是外部调用 id。寄存器槽号由目标绑定，不在此记录。
+    ``key`` 按原样保存，不去首尾空白。
+
+    Example:
+        >>> FprocRegister("measurement", "m0").kind
+        'measurement'
+
+    Raises:
+        ValueError: ``kind`` 不是两个取值之一（精确匹配），或 ``key`` 为空白文本。
+        TypeError: ``key`` 不是 ``str``。
+    """
+
+    kind: FprocKind
+    key: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in get_args(FprocKind):
+            raise ValueError(
+                f"FPROC register kind must be 'measurement' or 'extern', got {self.kind!r}"
+            )
+        if not isinstance(self.key, str):
+            raise TypeError(f"FPROC register key must be str, got {type(self.key).__name__}")
+        if not self.key.strip():
+            raise ValueError("FPROC register key must be nonblank text")
 
 
 def type_of(expr: ClassicalExpr, types: Mapping[str, ClassicalType]) -> ClassicalType:

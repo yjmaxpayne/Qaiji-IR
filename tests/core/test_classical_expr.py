@@ -20,6 +20,7 @@ from qaiji.core.classical_expr import (
     ClassicalTypeError,
     Const,
     FixedType,
+    FprocRegister,
     Not,
     TimeType,
     Var,
@@ -475,3 +476,46 @@ def test_required_capabilities_lists_operations_with_operand_types() -> None:
     assert required_capabilities(Const(3, U8), types) == frozenset()
     with pytest.raises(ClassicalTypeError, match="one type"):
         required_capabilities(Binary("ADD", Var("x"), Var("u")), types)
+
+
+def test_fproc_register_keeps_kind_and_key() -> None:
+    """两种值来源都可构造，key 按原样保存，对象冻结且按值相等。"""
+    measured = FprocRegister("measurement", " m0 ")
+    external = FprocRegister("extern", "读出-0")
+    assert (measured.kind, measured.key) == ("measurement", " m0 ")
+    assert (external.kind, external.key) == ("extern", "读出-0")
+    assert type(measured.key) is str and type(external.kind) is str
+    assert measured == FprocRegister("measurement", " m0 ")
+    assert measured != FprocRegister("extern", " m0 ")
+    assert hash(measured) == hash(FprocRegister("measurement", " m0 "))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        measured.key = "m1"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("kind", ["register", "Measurement", "EXTERN", "meas", "measurement ", ""])
+def test_fproc_register_rejects_unknown_kinds(kind: str) -> None:
+    """kind 精确匹配两个取值：大小写、前缀与首尾空白都不放宽。"""
+    assert FprocRegister("measurement", "m0").kind == "measurement"
+    with pytest.raises(ValueError, match="kind"):
+        FprocRegister(kind, "m0")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("key", "error"),
+    [("", ValueError), ("   ", ValueError), (7, TypeError), (None, TypeError), (b"m0", TypeError)],
+)
+def test_fproc_register_rejects_blank_or_non_text_keys(key: object, error: type) -> None:
+    """key 必须是非空白文本：空白串抛 ``ValueError``，非 ``str`` 抛 ``TypeError``。"""
+    assert FprocRegister("extern", "m0").key == "m0"
+    with pytest.raises(error, match="key") as raised:
+        FprocRegister("extern", key)  # type: ignore[arg-type]
+    other = TypeError if error is ValueError else ValueError
+    assert not isinstance(raised.value, other)
+
+
+def test_fproc_register_is_exported_from_core() -> None:
+    """``qaiji.core`` 导出的就是本模块中的同一个类。"""
+    import qaiji.core
+
+    assert qaiji.core.FprocRegister is FprocRegister
+    assert "FprocRegister" in qaiji.core.__all__

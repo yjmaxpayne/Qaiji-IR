@@ -12,6 +12,7 @@ from qaiji.core.circuit import (
     GateType,
 )
 from qaiji.core.classical import ClassicalBit, ClassicalRegister, Conditional, Measure
+from qaiji.core.classical_expr import FprocRegister
 from qaiji.core.loop import (
     BoundedLoop,
     ConditionalTemplate,
@@ -36,6 +37,7 @@ __all__ = [
     "Conditional",
     "ConditionalTemplate",
     "ExpandedCircuit",
+    "FprocRegister",
     "Gate",
     "GateTemplate",
     "GateType",

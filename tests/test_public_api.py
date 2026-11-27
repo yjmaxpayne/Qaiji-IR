@@ -61,6 +61,7 @@ CORE_PUBLIC_NAMES = LOOP_PUBLIC_NAMES | {
     "ClassicalBit",
     "ClassicalRegister",
     "Conditional",
+    "FprocRegister",
     "Gate",
     "GateType",
     "Measure",
