@@ -1,17 +1,28 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""L1 程序与 L2 原生调度的一致性检查。"""
+"""L1 程序与 L2 原生调度的一致性检查，以及经典变量与目标脉冲字段的宽度检查。"""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, NoReturn
 
+from qaiji.core.classical_expr import (
+    Binary,
+    BitType,
+    ClassicalExpr,
+    FixedType,
+    Not,
+    Var,
+    value_range,
+)
 from qaiji.core.native import NativeOperation, NativeScheduleIR
 
 from .codec import native_schedule_ref
 from .errors import _fail
-from .model import Acquire, Play, Port, PulseProgramIR
+from .model import Acquire, Assign, ClassicalSection, Play, Port, PulseProgramIR, ReadFproc
 from .phase import phases_equal
 
 _PULSED = ("RX90", "CZ", "MEASURE")
@@ -60,6 +71,151 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
         _mismatch("CONDITIONS", "/conditions", "Condition regions differ from the schedule.")
     plays, shifts = _check_records(program, schedule)
     _check_coverage(program, schedule, plays, shifts)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FieldSpec:
+    """目标的一个脉冲字段：位宽与是否取模。
+
+    Example:
+        >>> FieldSpec(width=17, modular=True).width
+        17
+
+    Raises:
+        PulseContractError: ``width`` 不是不小于 1 的 ``int``，或 ``modular`` 不是 ``bool``，
+            类别为 ``INVALID_PROGRAM``，诊断码 ``FIELD_SPEC``。
+    """
+
+    width: int
+    modular: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.width) is not int or self.width < 1:
+            _fail("FIELD_SPEC", "/width", "Expected an integer width of at least 1.")
+        if type(self.modular) is not bool:
+            _fail("FIELD_SPEC", "/modular", "Expected a bool.")
+
+
+def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec]) -> tuple[str, ...]:
+    """检查经典变量能否写入目标的脉冲字段。
+
+    用途为带 ``dynamic`` 的 ``Play``（字段为 ``dynamic.field``）与追踪帧的相位变量（字段为
+    ``phase``）。每个用途依次检查：
+
+    1. ``fields`` 描述了该字段。
+    2. 变量声明宽度等于字段宽度，比特宽度为 1。取模字段同样检查。
+    3. 取模字段不做值域检查，用途路径记入返回值。
+    4. ``amplitude`` 的变量值域按小数位换算后落在 [-1, 1]；``frequency``、``envelope`` 的
+       变量值域落在 ``table`` 的下标范围内。
+
+    变量值域：未写入或由 ``ReadFproc`` 写入的变量取声明全范围。``Assign`` 写入取
+    ``value_range`` 的结果，越出声明范围时取声明全范围，因为求值会回绕。多次写入取全部
+    写入区间与寄存器初值 0 的凸包，与 ``ops`` 的列表顺序无关。依赖成环时取声明全范围。
+
+    Args:
+        program: 待检查的 L1 程序。
+        fields: 字段名到目标字段描述的映射。
+
+    Returns:
+        取模用途的 JSON Pointer 路径，按检查顺序，即声明过的取模变换。
+
+    Raises:
+        PulseContractError: 类别为 ``INVALID_PROGRAM``。字段未描述时诊断码为 ``FIELD_SPEC``，
+            宽度不等时为 ``FIELD_WIDTH``，值域证明不了时为 ``FIELD_RANGE``。
+    """
+    if type(program) is not PulseProgramIR:
+        _fail("TYPE", "", "Expected PulseProgramIR.")
+    section = program.classical
+    if section is None:
+        return ()
+    types = dict(section.vars)
+    uses = [
+        (f"/instructions/{index}/dynamic", item.dynamic.field, item.dynamic.var, item.dynamic.table)
+        for index, item in enumerate(program.instructions)
+        if type(item) is Play and item.dynamic is not None
+    ]
+    uses += [
+        (f"/classical/tracked_frames/{index}/1", "phase", var, None)
+        for index, (_, var) in enumerate(section.tracked_frames)
+    ]
+    ranges = _VariableRanges(section)
+    recorded: list[str] = []
+    for path, field, var, table in uses:
+        spec = fields.get(field)
+        if spec is None:
+            _fail("FIELD_SPEC", path, f"Target describes no field {field}.")
+        var_path = path + "/var" if path.endswith("/dynamic") else path
+        kind = types[var]
+        width = 1 if isinstance(kind, BitType) else kind.width
+        if width != spec.width:
+            _fail(
+                "FIELD_WIDTH", var_path, f"Variable {var} has {width} bits, field has {spec.width}."
+            )
+        if spec.modular:
+            recorded.append(path)
+            continue
+        if field == "amplitude":
+            unit = 1 << (kind.frac_bits if isinstance(kind, FixedType) else 0)
+            limits = (-unit, unit)
+        elif field in ("frequency", "envelope"):
+            # DynamicParam 保证这两个字段的 table 非空。
+            limits = (0, len(table or ()) - 1)
+        else:
+            continue
+        low, high = ranges.of(var)
+        if not limits[0] <= low <= high <= limits[1]:
+            _fail(
+                "FIELD_RANGE",
+                var_path,
+                f"Cannot prove variable {var} in [{limits[0]}, {limits[1]}] for field {field}.",
+            )
+    return tuple(recorded)
+
+
+class _VariableRanges:
+    """按写入求经典变量的原始整数值域，区间运算全部交给 ``value_range``。"""
+
+    def __init__(self, section: ClassicalSection) -> None:
+        self._types = dict(section.vars)
+        self._writes: dict[str, list[ReadFproc | Assign]] = {}
+        for op in section.ops:
+            self._writes.setdefault(op.dest, []).append(op)
+        self._known: dict[str, tuple[int, int]] = {}
+        self._active: set[str] = set()
+
+    def of(self, name: str) -> tuple[int, int]:
+        """返回变量 ``name`` 的值域；环上的变量取声明全范围。"""
+        if name in self._known:
+            return self._known[name]
+        full = value_range(Var(name), {}, self._types)
+        writes = self._writes.get(name)
+        if name in self._active or not writes:
+            return full
+        self._active.add(name)
+        low, high = 0, 0  # 寄存器初值
+        for op in writes:
+            if isinstance(op, ReadFproc):
+                low, high = full
+                break
+            inputs = {var: self.of(var) for var in _expr_names(op.expr)}
+            got = value_range(op.expr, inputs, self._types)
+            if not full[0] <= got[0] <= got[1] <= full[1]:
+                got = full
+            low, high = min(low, got[0]), max(high, got[1])
+        self._active.discard(name)
+        self._known[name] = (low, high)
+        return low, high
+
+
+def _expr_names(expr: ClassicalExpr) -> set[str]:
+    """返回表达式读到的变量名。"""
+    if isinstance(expr, Var):
+        return {expr.name}
+    if isinstance(expr, Not):
+        return _expr_names(expr.operand)
+    if isinstance(expr, Binary):
+        return _expr_names(expr.lhs) | _expr_names(expr.rhs)
+    return set()
 
 
 def _mismatch(code: str, path: str, message: str) -> NoReturn:
