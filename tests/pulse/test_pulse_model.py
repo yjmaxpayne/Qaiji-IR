@@ -121,7 +121,7 @@ def _frame_path(frame_id: str, name: str) -> str:
 
 
 PROGRAM_CASES: list[tuple[str, Any, str, str]] = [
-    ("schema", lambda: program(schema="qaiji.pulse/0.2"), "SCHEMA", "/schema"),
+    ("schema", lambda: program(schema="qaiji.pulse/0.3"), "SCHEMA", "/schema"),
     (
         "reference",
         lambda: program(source_schedule_ref="sha256:XYZ"),

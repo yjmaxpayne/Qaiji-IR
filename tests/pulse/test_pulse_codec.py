@@ -226,7 +226,7 @@ NEGATIVE: list[tuple[str, Callable[[], bytes], str, str]] = [
         "BINARY64",
         "/instructions/1/phase_rad",
     ),
-    ("schema", lambda: _mutate(_set(("schema",), "qaiji.pulse/0.2")), "SCHEMA", "/schema"),
+    ("schema", lambda: _mutate(_set(("schema",), "qaiji.pulse/0.3")), "SCHEMA", "/schema"),
     (
         "duration",
         lambda: _mutate(_set(("instructions", 1, "duration_ns"), 0)),

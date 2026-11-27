@@ -18,6 +18,7 @@ from .errors import _fail
 from .phase import phases_equal
 
 PULSE_SCHEMA = "qaiji.pulse/0.1"
+PULSE_SCHEMA_CLASSICAL = "qaiji.pulse/0.2"
 _ROLES = ("drive", "readout", "acquire", "flux", "coupler_flux", "two_body_drive")
 _FLUX_ROLES = ("flux", "coupler_flux")
 _ORIGINS = ("gate", "correction")
@@ -237,8 +238,10 @@ class PulseProgramIR:
     __hash__: ClassVar[Any] = None
 
     def __post_init__(self) -> None:
-        if self.schema != PULSE_SCHEMA:
-            _fail("SCHEMA", "/schema", f"Expected schema {PULSE_SCHEMA}.")
+        if self.schema not in (PULSE_SCHEMA, PULSE_SCHEMA_CLASSICAL):
+            _fail(
+                "SCHEMA", "/schema", f"Expected schema {PULSE_SCHEMA} or {PULSE_SCHEMA_CLASSICAL}."
+            )
         ref = self.source_schedule_ref
         if type(ref) is not str or not _REFERENCE.fullmatch(ref):
             _fail("REFERENCE", "/source_schedule_ref", "Expected a lowercase sha256 reference.")
@@ -261,6 +264,29 @@ class PulseProgramIR:
         _set(self, "frames", frames)
         _set(self, "conditions", conditions)
         _set(self, "instructions", instructions)
+        expected = _schema_literal(self)
+        if self.schema != expected:
+            if self.schema == PULSE_SCHEMA_CLASSICAL:
+                _fail(
+                    "NON_CANONICAL",
+                    "/schema",
+                    f"Programs without classical features use {PULSE_SCHEMA}.",
+                )
+            _fail("SCHEMA", "/schema", f"Programs with classical features use {expected}.")
+
+
+def _has_classical_features(program: PulseProgramIR) -> bool:
+    """判定程序是否含经典特性。这是选择 schema 字面量的唯一判定。
+
+    编码器选字面量与构造入口（解码器经它）的字面量检查都经 ``_schema_literal`` 调用本函数。
+    当前程序没有可表示经典特性的字段，所以总是返回 False。
+    """
+    return False
+
+
+def _schema_literal(program: PulseProgramIR) -> str:
+    """按经典特性返回程序的规范 schema 字面量。"""
+    return PULSE_SCHEMA_CLASSICAL if _has_classical_features(program) else PULSE_SCHEMA
 
 
 def _declarations[T](value: Any, cls: type[T], path: str) -> tuple[T, ...]:

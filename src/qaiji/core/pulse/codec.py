@@ -23,7 +23,18 @@ from qaiji.core._codec import json_pointer as _at
 from qaiji.core.native import NativeScheduleIR
 
 from .errors import PulseContractError, _fail
-from .model import _SHAPES, Acquire, Envelope, Frame, Play, Port, PulseProgramIR, ShiftPhase
+from .model import (
+    _SHAPES,
+    PULSE_SCHEMA_CLASSICAL,
+    Acquire,
+    Envelope,
+    Frame,
+    Play,
+    Port,
+    PulseProgramIR,
+    ShiftPhase,
+    _schema_literal,
+)
 
 _ROOT = (
     "schema",
@@ -34,6 +45,8 @@ _ROOT = (
     "conditions",
     "end_ns",
 )
+# 每种字面量要求自己的精确根键集。未知字面量按 0.1 键集检查，再由构造入口报 SCHEMA。
+_ROOT_CLASSICAL = (*_ROOT, "classical")
 _CONDITION = ("condition_id", "start_ns", "end_ns")
 # 字段表。值为 "f64" 的字段编码为十六进制。"envelope" 为包络对象。其余字段原样编码。
 _FIELDS: dict[type, dict[str, str]] = {
@@ -75,7 +88,7 @@ def dump_pulse_program(program: PulseProgramIR) -> bytes:
     if type(program) is not PulseProgramIR:
         _fail("TYPE", "", "Expected PulseProgramIR.")
     tree = dict(
-        schema=program.schema,
+        schema=_schema_literal(program),
         source_schedule_ref=program.source_schedule_ref,
         end_ns=program.end_ns,
         ports=[_encode(port) for port in program.ports],
@@ -137,7 +150,9 @@ def load_pulse_program(data: bytes) -> PulseProgramIR:
         PulseContractError: 字节、键集、数值编码、记录或不变量不合法。诊断路径为 JSON Pointer。
     """
     root = _object(_parse(data), "")
-    _keys(root, _ROOT, "")
+    # 经典段的值尚无可解码的类型：0.2 文档都不含可表示的经典特性，构造入口按 NON_CANONICAL 拒收。
+    classical = root.get("schema") == PULSE_SCHEMA_CLASSICAL
+    _keys(root, _ROOT_CLASSICAL if classical else _ROOT, "")
     conditions = []
     for index, item in enumerate(_array(root["conditions"], "/conditions")):
         path = _at("/conditions", index)
