@@ -108,9 +108,11 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
     4. ``amplitude`` 的变量值域按小数位换算后落在 [-1, 1]；``frequency``、``envelope`` 的
        变量值域落在 ``table`` 的下标范围内。
 
-    变量值域：未写入或由 ``ReadFproc`` 写入的变量取声明全范围。``Assign`` 写入取
-    ``value_range`` 的结果，越出声明范围时取声明全范围，因为求值会回绕。多次写入取全部
-    写入区间与寄存器初值 0 的凸包，与 ``ops`` 的列表顺序无关。依赖成环时取声明全范围。
+    变量值域按读取时刻求：``Play`` 读于 ``start_ns``，``Assign`` 读其输入于 ``at_ns``。
+    未写入、由 ``ReadFproc`` 写入、或读取早于首次写入 ``at_ns`` 的变量取声明全范围，因为
+    寄存器初值未知。``Assign`` 写入取 ``value_range`` 的结果，越出声明范围时取声明全范围，
+    因为求值会回绕。多次写入取全部写入区间的凸包，与 ``ops`` 的列表顺序无关。依赖成环时
+    取声明全范围。
 
     Args:
         program: 待检查的 L1 程序。
@@ -130,17 +132,24 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
         return ()
     types = dict(section.vars)
     uses = [
-        (f"/instructions/{index}/dynamic", item.dynamic.field, item.dynamic.var, item.dynamic.table)
+        (
+            f"/instructions/{index}/dynamic",
+            item.dynamic.field,
+            item.dynamic.var,
+            item.dynamic.table,
+            item.start_ns,
+        )
         for index, item in enumerate(program.instructions)
         if type(item) is Play and item.dynamic is not None
     ]
+    # 追踪帧用途的字段为非取模 phase 时没有值域规则，读取时刻不影响结果。
     uses += [
-        (f"/classical/tracked_frames/{index}/1", "phase", var, None)
+        (f"/classical/tracked_frames/{index}/1", "phase", var, None, 0)
         for index, (_, var) in enumerate(section.tracked_frames)
     ]
     ranges = _VariableRanges(section)
     recorded: list[str] = []
-    for path, field, var, table in uses:
+    for path, field, var, table, at_ns in uses:
         spec = fields.get(field)
         if spec is None:
             _fail("FIELD_SPEC", path, f"Target describes no field {field}.")
@@ -162,7 +171,7 @@ def check_field_widths(program: PulseProgramIR, fields: Mapping[str, FieldSpec])
             limits = (0, len(table or ()) - 1)
         else:
             continue
-        low, high = ranges.of(var)
+        low, high = ranges.of(var, at_ns)
         if not limits[0] <= low <= high <= limits[1]:
             _fail(
                 "FIELD_RANGE",
@@ -183,28 +192,31 @@ class _VariableRanges:
         self._known: dict[str, tuple[int, int]] = {}
         self._active: set[str] = set()
 
-    def of(self, name: str) -> tuple[int, int]:
-        """返回变量 ``name`` 的值域；环上的变量取声明全范围。"""
-        if name in self._known:
-            return self._known[name]
+    def of(self, name: str, at_ns: int) -> tuple[int, int]:
+        """返回在 ``at_ns`` 读到的变量 ``name`` 的值域。
+
+        读取早于首次写入、未写入或在依赖环上时取声明全范围。
+        """
         full = value_range(Var(name), {}, self._types)
         writes = self._writes.get(name)
-        if name in self._active or not writes:
+        if not writes or at_ns < min(op.at_ns for op in writes):
+            return full
+        if name in self._known:
+            return self._known[name]
+        if name in self._active:
             return full
         self._active.add(name)
-        low, high = 0, 0  # 寄存器初值
+        spans: list[tuple[int, int]] = []
         for op in writes:
             if isinstance(op, ReadFproc):
-                low, high = full
+                spans = [full]
                 break
-            inputs = {var: self.of(var) for var in _expr_names(op.expr)}
+            inputs = {var: self.of(var, op.at_ns) for var in _expr_names(op.expr)}
             got = value_range(op.expr, inputs, self._types)
-            if not full[0] <= got[0] <= got[1] <= full[1]:
-                got = full
-            low, high = min(low, got[0]), max(high, got[1])
+            spans.append(got if full[0] <= got[0] <= got[1] <= full[1] else full)
         self._active.discard(name)
-        self._known[name] = (low, high)
-        return low, high
+        self._known[name] = (min(low for low, _ in spans), max(high for _, high in spans))
+        return self._known[name]
 
 
 def _expr_names(expr: ClassicalExpr) -> set[str]:

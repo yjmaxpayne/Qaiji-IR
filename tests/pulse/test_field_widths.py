@@ -235,6 +235,44 @@ def test_index_overflow_falls_back_to_declared_range() -> None:
 
 
 @pytest.mark.parametrize(
+    ("ops", "code"),
+    [
+        pytest.param(
+            (Assign(at_ns=100, dest="v", expr=Const(100, Q14)),),
+            "FIELD_RANGE",
+            id="play-before-write",
+        ),
+        pytest.param(
+            (_set("v", _add("x", "x")), Assign(at_ns=100, dest="x", expr=Const(8192, Q14))),
+            "FIELD_RANGE",
+            id="read-before-write",
+        ),
+        pytest.param(
+            (
+                _set("x", Const(1, Q14)),
+                _set("v", Binary(op="ADD", lhs=Var("x"), rhs=Const(-16385, Q14))),
+            ),
+            None,
+            id="no-zero-initial",
+        ),
+    ],
+)
+def test_initial_register_value_is_unknown(ops: tuple[Any, ...], code: str | None) -> None:
+    """寄存器可能保留上一次运行的值：早于首次写入的读取取声明全范围，初值不进凸包。
+
+    ``Play`` 在 0 ns 读 ``v``；写入 ``at_ns`` 等于读取时刻时读到写入值。
+    """
+    names = {op.dest for op in ops}
+    built = _program(
+        {name: Q14 for name in names | {"v"}}, ops, (DynamicParam(field="amplitude", var="v"),)
+    )
+    if code is None:
+        assert check_field_widths(built, TARGET) == ()
+    else:
+        rejects(code, "/instructions/0/dynamic/var", check_field_widths, built, TARGET)
+
+
+@pytest.mark.parametrize(
     ("changes", "path"),
     [
         pytest.param({"width": 0}, "/width", id="zero"),
