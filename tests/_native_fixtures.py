@@ -59,6 +59,7 @@ FIELDS = {
         "start_ns",
         "end_ns",
         "bit_index",
+        "predicate",
     ),
     NativeScheduleIR: (
         "schema_version",
@@ -71,6 +72,8 @@ FIELDS = {
         "events",
         "conditions",
         "end_ns",
+        "classical_vars",
+        "assignments",
     ),
     QubitResource: ("qubit", "resource"),
     OperationSpec: ("kind", "qubits", "duration_ns", "resources", "result_latency_ns"),

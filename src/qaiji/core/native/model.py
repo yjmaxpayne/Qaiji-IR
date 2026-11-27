@@ -10,9 +10,25 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import Any, ClassVar, NoReturn, cast
 
+from qaiji.core.classical import ClassicalVar
+from qaiji.core.classical_expr import (
+    Binary,
+    BitType,
+    ClassicalExpr,
+    ClassicalType,
+    ClassicalTypeError,
+    Const,
+    FixedType,
+    Not,
+    TimeType,
+    Var,
+    type_of,
+)
+
 from .errors import NativeInputError
 
 NATIVE_SCHEDULE_SCHEMA_VERSION = "qaiji.native_schedule.v0"
+NATIVE_SCHEDULE_SCHEMA_CLASSICAL = "qaiji.native_schedule.v1"
 NATIVE_RULESET_VERSION = "qaiji.cz_basis.v1"
 
 
@@ -114,6 +130,48 @@ def _operands(kind: str, qubits: tuple[int, ...]) -> None:
 def _duration(kind: str, duration: int) -> None:
     if (kind in ("I", "Z", "RZ")) != (duration == 0):
         _fail("duration", "$.duration_ns", "Duration does not match operation kind.")
+
+
+def _classical_type(value: Any, path: str) -> ClassicalType:
+    """检查经典类型的种类与各整数字段。"""
+    if type(value) is BitType:
+        return value
+    if type(value) is FixedType:
+        _uint(value.width, path + ".width", True)
+        _uint(value.frac_bits, path + ".frac_bits")
+        if type(value.signed) is not bool:
+            _fail("classical_type", path + ".signed", "Expected a built-in boolean.")
+        return value
+    if type(value) is TimeType:
+        _uint(value.width, path + ".width", True)
+        return value
+    _fail("classical_type", path, "Expected a classical type.")
+
+
+def _expr(value: Any, path: str) -> ClassicalExpr:
+    """逐层检查经典表达式的节点种类与叶子字段；类型推断在调度图检查中进行。"""
+    if type(value) is Const:
+        _classical_type(value.type, path + ".type")
+        if type(value.value) is not int:
+            _fail("integer", path + ".value", "Expected a built-in integer.")
+    elif type(value) is Var:
+        _text(value.name, path + ".name")
+    elif type(value) is Not:
+        _expr(value.operand, path + ".operand")
+    elif type(value) is Binary:
+        _expr(value.lhs, path + ".lhs")
+        _expr(value.rhs, path + ".rhs")
+    else:
+        _fail("classical_expr", path, "Expected a classical expression.")
+    return cast(ClassicalExpr, value)
+
+
+def _classical_var(value: Any, path: str) -> ClassicalVar:
+    if type(value) is not ClassicalVar:
+        _fail("type", path, "Expected ClassicalVar.")
+    _identifier(value.name, path + ".name")
+    _classical_type(value.type, path + ".type")
+    return value
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -229,27 +287,44 @@ class ConditionRead:
 class ConditionRegion:
     condition_id: str
     gate_index: int
-    register_name: str
-    width: int
-    value: int
+    register_name: str | None
+    width: int | None
+    value: int | None
     reads: tuple[ConditionRead, ...]
     op_start: int
     op_stop: int
     start_ns: int
     end_ns: int
     bit_index: int | None = None
+    predicate: ClassicalExpr | None = None
+    """结果为 ``BitType`` 的谓词；给出时寄存器字段与 ``bit_index`` 都为 ``None``。"""
     __hash__: ClassVar[Any] = None
 
     def __post_init__(self) -> None:
         _set(self, "condition_id", _text)
-        _set(self, "register_name", _identifier)
-        for name in ("gate_index", "value", "op_start", "op_stop", "start_ns", "end_ns"):
+        for name in ("gate_index", "op_start", "op_stop", "start_ns", "end_ns"):
             _set(self, name, _uint)
-        _set(self, "width", lambda v, p: _uint(v, p, True))
         _set(self, "reads", _objects(ConditionRead))
         if self.condition_id != f"c{self.gate_index}":
             _fail("condition_id", "$.condition_id", "Condition ID must match its source index.")
+        _set(self, "predicate", _optional(_expr))
+        register = (self.register_name, self.width, self.value, self.bit_index)
+        if self.predicate is not None or register == (None,) * 4:
+            if self.predicate is None or register != (None,) * 4:
+                _fail("condition_form", "$.predicate", "Give either a predicate or a register.")
+        else:
+            self._check_register_form()
+        if self.op_stop < self.op_start:
+            _fail("span", "$.op_stop", "Reversed operation span.")
+        if self.end_ns < self.start_ns:
+            _fail("span", "$.end_ns", "Reversed time span.")
+
+    def _check_register_form(self) -> None:
+        _set(self, "register_name", _identifier)
+        _set(self, "value", _uint)
+        _set(self, "width", lambda v, p: _uint(v, p, True))
         _set(self, "bit_index", _optional(_uint))
+        assert self.width is not None and self.value is not None
         if self.width == 1 and self.bit_index == 0:
             object.__setattr__(self, "bit_index", None)
         if self.bit_index is None:
@@ -264,10 +339,28 @@ class ConditionRegion:
                 _fail("condition_value", "$.value", "Bit condition value must be 0 or 1.")
             if tuple(read.bit_index for read in self.reads) != (self.bit_index,):
                 _fail("read_bits", "$.reads", "Reads must contain only the tested bit.")
-        if self.op_stop < self.op_start:
-            _fail("span", "$.op_stop", "Reversed operation span.")
-        if self.end_ns < self.start_ns:
-            _fail("span", "$.end_ns", "Reversed time span.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ClassicalAssignment:
+    """源序第 ``gate_index`` 个节点：把 ``expr`` 的值写入经典变量 ``target``。
+
+    ``reads`` 按比特序列出表达式引用的每个寄存器比特所读的测量事件；``at_ns`` 是值可用的时刻。
+    """
+
+    gate_index: int
+    target: str
+    expr: ClassicalExpr
+    reads: tuple[ConditionRead, ...]
+    at_ns: int
+    __hash__: ClassVar[Any] = None
+
+    def __post_init__(self) -> None:
+        _set(self, "gate_index", _uint)
+        _set(self, "target", _identifier)
+        _set(self, "expr", _expr)
+        _set(self, "reads", _objects(ConditionRead))
+        _set(self, "at_ns", _uint)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -282,6 +375,8 @@ class NativeScheduleIR:
     end_ns: int
     schema_version: str = NATIVE_SCHEDULE_SCHEMA_VERSION
     ruleset_version: str = NATIVE_RULESET_VERSION
+    classical_vars: tuple[ClassicalVar, ...] = ()
+    assignments: tuple[ClassicalAssignment, ...] = ()
     __hash__: ClassVar[Any] = None
 
     def to_json(self) -> str:
@@ -300,7 +395,10 @@ class NativeScheduleIR:
     def __post_init__(self) -> None:
         for name in ("schema_version", "ruleset_version", "source_kernel_ref"):
             _set(self, name, _text)
-        if self.schema_version != NATIVE_SCHEDULE_SCHEMA_VERSION:
+        if self.schema_version not in (
+            NATIVE_SCHEDULE_SCHEMA_VERSION,
+            NATIVE_SCHEDULE_SCHEMA_CLASSICAL,
+        ):
             _fail("enum", "$.schema_version", "Unknown schedule schema version.")
         if self.ruleset_version != NATIVE_RULESET_VERSION:
             _fail("enum", "$.ruleset_version", "Unknown native ruleset version.")
@@ -314,9 +412,39 @@ class NativeScheduleIR:
             ("groups", SourceGroup),
             ("events", MeasurementEvent),
             ("conditions", ConditionRegion),
+            ("assignments", ClassicalAssignment),
         ):
             _set(self, name, _objects(cls))
+        _set(self, "classical_vars", lambda v, p: _sequence(v, p, _classical_var))
+        # 字面量须等于规范字面量，不静默改写：旧字面量含经典特性报 SCHEMA，新字面量不含则报
+        # NON_CANONICAL。
+        if self.schema_version != _schema_literal(self):
+            if self.schema_version == NATIVE_SCHEDULE_SCHEMA_CLASSICAL:
+                _fail(
+                    "NON_CANONICAL", "$.schema_version", "Schema v1 requires a classical feature."
+                )
+            _fail(
+                "SCHEMA",
+                "$.schema_version",
+                f"Schedules with classical features use {NATIVE_SCHEDULE_SCHEMA_CLASSICAL}.",
+            )
         _schedule_graph(self)
+
+
+def _has_classical_features(schedule: NativeScheduleIR) -> bool:
+    """判定调度是否含经典变量、经典赋值或谓词条件；字面量选择与规范性检查都只调用本函数。"""
+    return bool(
+        schedule.classical_vars
+        or schedule.assignments
+        or any(region.predicate is not None for region in schedule.conditions)
+    )
+
+
+def _schema_literal(schedule: NativeScheduleIR) -> str:
+    """按经典特性返回调度的规范 schema 字面量。"""
+    if _has_classical_features(schedule):
+        return NATIVE_SCHEDULE_SCHEMA_CLASSICAL
+    return NATIVE_SCHEDULE_SCHEMA_VERSION
 
 
 def _schedule_graph(schedule: NativeScheduleIR) -> None:
@@ -334,6 +462,7 @@ def _schedule_graph(schedule: NativeScheduleIR) -> None:
     _group_graph(schedule)
     _event_graph(schedule, registers)
     _condition_graph(schedule, registers)
+    _classical_graph(schedule, registers)
     if not schedule.operations and schedule.end_ns != 0:
         _fail("span", "$.end_ns", "An empty schedule must end at zero.")
 
@@ -410,10 +539,13 @@ def _condition_graph(schedule: NativeScheduleIR, registers: dict[str, int]) -> N
         if region.condition_id in regions:
             _fail("duplicate_condition", path + ".condition_id", "Duplicate condition ID.")
         regions[region.condition_id] = region
-        if region.register_name not in registers:
-            _fail("register_reference", path + ".register_name", "Unknown register.")
-        if region.width != registers[region.register_name]:
-            _fail("register_reference", path + ".width", "Condition width differs from register.")
+        if region.register_name is not None:
+            if region.register_name not in registers:
+                _fail("register_reference", path + ".register_name", "Unknown register.")
+            if region.width != registers[region.register_name]:
+                _fail(
+                    "register_reference", path + ".width", "Condition width differs from register."
+                )
         if region.op_stop > len(schedule.operations):
             _fail("condition_reference", path + ".op_stop", "Condition span exceeds operations.")
         for j, read in enumerate(region.reads):
@@ -454,3 +586,116 @@ def _condition_graph(schedule: NativeScheduleIR, registers: dict[str, int]) -> N
                 path + ".source",
                 "Operation source differs from condition body.",
             )
+
+
+def _classical_types(
+    schedule: NativeScheduleIR, registers: dict[str, int]
+) -> dict[str, ClassicalType]:
+    """返回寄存器、寄存器比特与经典变量的类型表，规则与 L3 电路相同。"""
+    types: dict[str, ClassicalType] = {}
+    for name, size in registers.items():
+        types[name] = BitType() if size == 1 else FixedType(size, 0, signed=False)
+        types.update((f"{name}[{i}]", BitType()) for i in range(size))
+    for i, variable in enumerate(schedule.classical_vars):
+        if variable.name in types:
+            _fail("duplicate_register", f"$.classical_vars[{i}].name", "Duplicate classical name.")
+        types[variable.name] = variable.type
+    return types
+
+
+def _register_bit(name: str, registers: dict[str, int]) -> tuple[str, int | None] | None:
+    """把寄存器名或 ``名[i]`` 解析为 ``(寄存器, 比特)``；比特为 ``None`` 表示整个寄存器。"""
+    if name in registers:
+        return name, None
+    register, _, index = name.partition("[")
+    if register in registers and index[:-1].isdigit() and name == f"{register}[{index}":
+        return register, int(index[:-1])
+    return None
+
+
+def _referenced_bits(
+    expr: ClassicalExpr, registers: dict[str, int], order: dict[str, int]
+) -> list[tuple[str, int]]:
+    """按（寄存器声明序，比特）列出表达式引用的寄存器比特。"""
+    found: set[tuple[str, int]] = set()
+    stack: list[ClassicalExpr] = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Var):
+            reference = _register_bit(node.name, registers)
+            if reference is not None:
+                name, bit = reference
+                bits = range(registers[name]) if bit is None else (bit,)
+                found.update((name, b) for b in bits)
+        elif isinstance(node, Not):
+            stack.append(node.operand)
+        elif isinstance(node, Binary):
+            stack.extend((node.lhs, node.rhs))
+    return sorted(found, key=lambda item: (order[item[0]], item[1]))
+
+
+def _reducible(predicate: ClassicalExpr, registers: dict[str, int]) -> bool:
+    """谓词恰为「寄存器或比特等于常数」（含单独的比特引用）时可归一为等值形式。"""
+    candidates = [predicate]
+    if isinstance(predicate, Binary) and predicate.op == "EQ":
+        for side, other in ((predicate.lhs, predicate.rhs), (predicate.rhs, predicate.lhs)):
+            if isinstance(other, Const):
+                candidates.append(side)
+    return any(
+        isinstance(node, Var) and _register_bit(node.name, registers) is not None
+        for node in candidates
+    )
+
+
+def _check_typed(expr: ClassicalExpr, types: dict[str, ClassicalType], path: str) -> ClassicalType:
+    try:
+        return type_of(expr, types)
+    except ClassicalTypeError as error:
+        _fail("classical_type", path, str(error))
+
+
+def _check_reads(
+    schedule: NativeScheduleIR,
+    expr: ClassicalExpr,
+    reads: tuple[ConditionRead, ...],
+    registers: dict[str, int],
+    path: str,
+) -> None:
+    order = {register.name: i for i, register in enumerate(schedule.registers)}
+    bits = _referenced_bits(expr, registers, order)
+    if tuple(read.bit_index for read in reads) != tuple(bit for _, bit in bits):
+        _fail("read_bits", path, "Reads must list each referenced register bit in order.")
+    events = {event.event_id: event for event in schedule.events}
+    for j, (read, (name, bit)) in enumerate(zip(reads, bits, strict=True)):
+        event = events.get(read.event_id)
+        if event is None or (event.register_name, event.bit_index) != (name, bit):
+            _fail("read_bits", f"{path}[{j}]", "Read event does not write the referenced bit.")
+
+
+def _classical_graph(schedule: NativeScheduleIR, registers: dict[str, int]) -> None:
+    types = _classical_types(schedule, registers)
+    for i, region in enumerate(schedule.conditions):
+        if region.predicate is None:
+            continue
+        path = f"$.conditions[{i}]"
+        if _check_typed(region.predicate, types, path + ".predicate") != BitType():
+            _fail("classical_type", path + ".predicate", "Predicate must have type BitType.")
+        if _reducible(region.predicate, registers):
+            _fail(
+                "NON_CANONICAL",
+                path + ".predicate",
+                "Register-equality predicates use the register form.",
+            )
+        _check_reads(schedule, region.predicate, region.reads, registers, path + ".reads")
+    declared = {variable.name: variable.type for variable in schedule.classical_vars}
+    previous = -1
+    for i, assignment in enumerate(schedule.assignments):
+        path = f"$.assignments[{i}]"
+        if assignment.gate_index <= previous:
+            _fail("assignment_order", path + ".gate_index", "Assignments must follow source order.")
+        previous = assignment.gate_index
+        if assignment.target not in declared:
+            _fail("classical_reference", path + ".target", "Unknown classical variable.")
+        if _check_typed(assignment.expr, types, path + ".expr") != declared[assignment.target]:
+            _fail("classical_type", path + ".expr", "Expression type differs from its target.")
+        _check_reads(schedule, assignment.expr, assignment.reads, registers, path + ".reads")

@@ -12,8 +12,13 @@ from __future__ import annotations
 import json
 from typing import Any, cast
 
+from qaiji.core.classical import ClassicalVar
+from qaiji.core.classical_expr import Binary, BitType, Const, FixedType, Not, TimeType, Var
+
 from .errors import NativeInputError
 from .model import (
+    NATIVE_SCHEDULE_SCHEMA_CLASSICAL,
+    ClassicalAssignment,
     ConditionRead,
     ConditionRegion,
     MeasurementEvent,
@@ -24,6 +29,10 @@ from .model import (
     SourceLocation,
     _copy,
 )
+
+# 带 kind 标签的经典类型与表达式联合：描述符为「标签 → 记录类」的字典。
+_TYPE: dict[str, type] = {"bit": BitType, "fixed": FixedType, "time": TimeType}
+_EXPR: dict[str, type] = {"const": Const, "var": Var, "not": Not, "binary": Binary}
 
 # None denotes a scalar validated by the value constructor; a one-item tuple
 # denotes an array. Object descriptors always name the declared base class.
@@ -71,6 +80,7 @@ _SCHEMA: dict[type, dict[str, Any]] = {
         "start_ns": None,
         "end_ns": None,
         "bit_index": None,
+        "predicate": _EXPR,
     },
     NativeScheduleIR: {
         "schema_version": None,
@@ -83,11 +93,41 @@ _SCHEMA: dict[type, dict[str, Any]] = {
         "events": (MeasurementEvent,),
         "conditions": (ConditionRegion,),
         "end_ns": None,
+        "classical_vars": (ClassicalVar,),
+        "assignments": (ClassicalAssignment,),
     },
+}
+# 经典记录的字段表；类型与表达式按标签选记录，标签与字段名同 L1 经典段。
+_CLASSICAL_SCHEMA: dict[type, dict[str, Any]] = {
+    BitType: {},
+    FixedType: {"width": None, "frac_bits": None, "signed": None},
+    TimeType: {"width": None},
+    Const: {"value": None, "type": _TYPE},
+    Var: {"name": None},
+    Not: {"operand": _EXPR},
+    Binary: {"op": None, "lhs": _EXPR, "rhs": _EXPR},
+    ClassicalVar: {"name": None, "type": _TYPE},
+    ClassicalAssignment: {
+        "gate_index": None,
+        "target": None,
+        "expr": _EXPR,
+        "reads": (ConditionRead,),
+        "at_ns": None,
+    },
+}
+_TAGS = {cls: tag for union in (_TYPE, _EXPR) for tag, cls in union.items()}
+# 旧字面量文档没有这些键；新字面量文档的字段集是完整的 _SCHEMA。
+_CLASSICAL_KEYS: dict[type, frozenset[str]] = {
+    ConditionRegion: frozenset({"predicate"}),
+    NativeScheduleIR: frozenset({"classical_vars", "assignments"}),
 }
 
 # Keys written only when the value is not None; an explicit null is rejected.
 _OPTIONAL: dict[type, frozenset[str]] = {ConditionRegion: frozenset({"bit_index"})}
+# 新字面量中谓词条件省去寄存器字段，等值条件省去谓词。
+_OPTIONAL_CLASSICAL: dict[type, frozenset[str]] = {
+    ConditionRegion: frozenset({"bit_index", "register_name", "width", "value", "predicate"})
+}
 
 
 def _depth(text: str) -> None:
@@ -131,43 +171,66 @@ def _constant(text: str) -> Any:
     raise NativeInputError("json_number", "$", "Nonfinite JSON numeric constant.")
 
 
-def _construct(value: Any, descriptor: Any, path: str) -> Any:
+def _fields(cls: type, classical: bool) -> tuple[dict[str, Any], frozenset[str]]:
+    """返回记录在给定字面量下的字段表与可选键；旧字面量去掉经典键。"""
+    if cls in _CLASSICAL_SCHEMA:
+        return _CLASSICAL_SCHEMA[cls], frozenset()
+    if classical:
+        return _SCHEMA[cls], _OPTIONAL_CLASSICAL.get(cls, frozenset())
+    omitted = _CLASSICAL_KEYS.get(cls, frozenset())
+    schema = {name: child for name, child in _SCHEMA[cls].items() if name not in omitted}
+    return schema, _OPTIONAL.get(cls, frozenset())
+
+
+def _construct(value: Any, descriptor: Any, path: str, classical: bool) -> Any:
     if descriptor is None:
         return value
     if isinstance(descriptor, tuple):
         if type(value) is not list:
             raise NativeInputError("container", path, "Expected a JSON array.")
         return tuple(
-            _construct(item, descriptor[0], f"{path}[{index}]") for index, item in enumerate(value)
+            _construct(item, descriptor[0], f"{path}[{index}]", classical)
+            for index, item in enumerate(value)
         )
     if type(value) is not dict:
         raise NativeInputError("container", path, "Expected a JSON object.")
-    schema, optional = _SCHEMA[descriptor], _OPTIONAL.get(descriptor, frozenset())
+    if isinstance(descriptor, dict):
+        tag = value.get("kind")
+        if type(tag) is not str or tag not in descriptor:
+            raise NativeInputError("enum", path + ".kind", "Unknown classical record kind.")
+        value = {name: item for name, item in value.items() if name != "kind"}
+        descriptor = descriptor[tag]
+    schema, optional = _fields(descriptor, classical)
     present = {name for name in optional if value.get(name) is not None}
     if value.keys() != schema.keys() - optional | present:
         raise NativeInputError("keys", path, "JSON object fields differ from the schema.")
     kwargs = {
-        name: _construct(value[name], child, f"{path}.{name}")
+        name: _construct(value[name], child, f"{path}.{name}", classical) if name in value else None
         for name, child in schema.items()
-        if name in value
     }
     try:
         return descriptor(**kwargs)
     except NativeInputError as error:
         raise NativeInputError(error.code, path + error.path[1:], str(error)) from error
+    except (TypeError, ValueError) as error:
+        if descriptor not in _CLASSICAL_SCHEMA:
+            raise
+        raise NativeInputError("classical_value", path, str(error)) from error
 
 
-def _project(value: Any, descriptor: Any) -> Any:
+def _project(value: Any, descriptor: Any, classical: bool) -> Any:
     if descriptor is None:
         return value
     if isinstance(descriptor, tuple):
-        return [_project(item, descriptor[0]) for item in value]
-    optional = _OPTIONAL.get(descriptor, frozenset())
-    return {
-        name: _project(getattr(value, name), child)
-        for name, child in _SCHEMA[descriptor].items()
+        return [_project(item, descriptor[0], classical) for item in value]
+    cls = type(value) if isinstance(descriptor, dict) else descriptor
+    schema, optional = _fields(cls, classical)
+    result = {
+        name: _project(getattr(value, name), child, classical)
+        for name, child in schema.items()
         if name not in optional or getattr(value, name) is not None
     }
+    return {"kind": _TAGS[cls], **result} if isinstance(descriptor, dict) else result
 
 
 def from_json(text: str) -> NativeScheduleIR:
@@ -187,7 +250,11 @@ def from_json(text: str) -> NativeScheduleIR:
         raise NativeInputError(
             "json_parse", "$", "Invalid JSON or parser limit reached."
         ) from error
-    return cast(NativeScheduleIR, _construct(value, NativeScheduleIR, "$"))
+    # 字段集由文档的字面量决定；字面量与经典特性是否相符由构造器检查。
+    classical = type(value) is dict and value.get("schema_version") == (
+        NATIVE_SCHEDULE_SCHEMA_CLASSICAL
+    )
+    return cast(NativeScheduleIR, _construct(value, NativeScheduleIR, "$", classical))
 
 
 def to_json(schedule: NativeScheduleIR) -> str:
@@ -195,7 +262,11 @@ def to_json(schedule: NativeScheduleIR) -> str:
     try:
         value = _copy(schedule, NativeScheduleIR, "$")
         return json.dumps(
-            _project(value, NativeScheduleIR),
+            _project(
+                value,
+                NativeScheduleIR,
+                value.schema_version == NATIVE_SCHEDULE_SCHEMA_CLASSICAL,
+            ),
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=True,

@@ -61,6 +61,14 @@ def test_all_value_construction_protocol(cls):
             # Optional field: omitting it means a whole-register condition.
             assert cls(**kwargs).bit_index is None
             continue
+        if (cls, field) in (
+            (ConditionRegion, "predicate"),
+            (NativeScheduleIR, "classical_vars"),
+            (NativeScheduleIR, "assignments"),
+        ):
+            # 经典字段可省：省去即为不含经典特性的旧形式。
+            assert not getattr(cls(**kwargs), field)
+            continue
         del kwargs[field]
         with pytest.raises(TypeError):
             cls(**kwargs)
