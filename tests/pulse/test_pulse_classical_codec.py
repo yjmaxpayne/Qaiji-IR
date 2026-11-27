@@ -14,8 +14,18 @@ from typing import Any
 
 import pytest
 
-from _pulse_fixtures import DRAG, FLAT, GAUSS, acquire, play, program, rejects
-from pulse.test_pulse_codec import GOLDEN
+from _pulse_fixtures import (
+    DRAG,
+    FLAT,
+    GAUSS,
+    GOLDEN,
+    acquire,
+    play,
+    program,
+    rejects,
+    v2_bit_tree,
+    without_dynamics,
+)
 from qaiji.core.classical_expr import (
     Binary,
     BitType,
@@ -174,13 +184,6 @@ def _v2_tree() -> dict[str, Any]:
     return json.loads(dump_pulse_program(_full_program()))
 
 
-def _without_dynamics(tree: dict[str, Any]) -> dict[str, Any]:
-    for item in tree["instructions"]:
-        if item["kind"] == "play":
-            item["dynamic"] = None
-    return tree
-
-
 def _v1_with_section() -> dict[str, Any]:
     tree = json.loads(GOLDEN)
     tree["classical"] = _v2_tree()["classical"]
@@ -188,7 +191,7 @@ def _v1_with_section() -> dict[str, Any]:
 
 
 def _v2_empty_section() -> dict[str, Any]:
-    tree = _without_dynamics(_v2_tree())
+    tree = without_dynamics(_v2_tree())
     tree["classical"] = dict(vars=[], ops=[], tracked_frames=[], predicates=[])
     return tree
 
@@ -200,31 +203,9 @@ def _v2_without_section() -> dict[str, Any]:
 
 
 def _v2_declared_only() -> dict[str, Any]:
-    tree = _without_dynamics(_v2_tree())
+    tree = without_dynamics(_v2_tree())
     tree["classical"] = dict(
         vars=[{"name": "x", "type": {"kind": "bit"}}], ops=[], tracked_frames=[], predicates=[]
-    )
-    return tree
-
-
-def v2_bit_tree() -> dict[str, Any]:
-    """手写的合法 0.2 文档：以存档 0.1 金值文档为基，段只含比特类型，不经被测编码器。"""
-    tree = _without_dynamics(json.loads(GOLDEN))
-    bit = {"kind": "bit"}
-    tree["schema"] = V2
-    tree["classical"] = dict(
-        vars=[{"name": "x", "type": bit}],
-        ops=[
-            {
-                "kind": "assign",
-                "at_ns": 0,
-                "dest": "x",
-                "expr": {"kind": "const", "value": 1, "type": bit},
-                "source": None,
-            }
-        ],
-        tracked_frames=[],
-        predicates=[],
     )
     return tree
 

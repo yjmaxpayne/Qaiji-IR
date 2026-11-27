@@ -12,10 +12,7 @@ from typing import Any
 
 import pytest
 
-from _pulse_fixtures import play, program, rejects
-from pulse.test_pulse_classical_codec import v2_bit_tree
-from pulse.test_pulse_codec import GOLDEN, full_program
-from pulse.test_two_body_drive import _two_body
+from _pulse_fixtures import GOLDEN, full_program, play, program, rejects, two_body, v2_bit_tree
 from qaiji.core.pulse import (
     PulseContractError,
     PulseProgramIR,
@@ -43,7 +40,7 @@ FROZEN: dict[str, Callable[[], bytes]] = {
 BUILT: dict[str, Callable[[], PulseProgramIR]] = {
     "full": full_program,
     "model": lambda: program([play(amplitude=-1.0), play(frame="d1", amplitude=1.0)]),
-    "two_body": lambda: _two_body()[1],
+    "two_body": lambda: two_body()[1],
 }
 
 
