@@ -104,6 +104,8 @@ def _schedule_source(
 
     for gate_index, node in enumerate(snapshot.gates):
         if isinstance(node, Conditional):
+            # 源快照入口已拒收谓词形式，快照内的条件都是等值形式。
+            assert node.register is not None and node.value is not None
             source = SourceLocation(gate_index=gate_index, body_offset=None)
             reads = []
             bits = range(node.register.size) if node.bit_index is None else (node.bit_index,)

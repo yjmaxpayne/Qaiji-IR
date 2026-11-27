@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from qaiji.core.circuit import Gate
-from qaiji.core.classical import Conditional, Measure
+from qaiji.core.classical import ClassicalAssign, Conditional, Measure
 from qaiji.core.semantics.dataflow import build_dataflow_summary
 
 if TYPE_CHECKING:
@@ -51,13 +51,15 @@ def _encode_gate_triple(gate: Gate) -> list[Any]:
     ]
 
 
-def _encode_operation(operation: Gate | Measure | Conditional) -> list[Any]:
+def _encode_operation(operation: Gate | Measure | Conditional | ClassicalAssign) -> list[Any]:
     """将一个顶层节点编码进 ``operations`` schema（ARCH §2.2）。"""
     if isinstance(operation, Gate):
         return ["gate", *_encode_gate_triple(operation)]
     if isinstance(operation, Measure):
         return ["measure", operation.qubit, operation.target.register.name, operation.target.index]
     if isinstance(operation, Conditional):
+        if operation.register is None:
+            raise TypeError("Predicate conditionals are not encoded into operations")
         encoded = [
             "conditional",
             operation.register.name,
@@ -68,6 +70,8 @@ def _encode_operation(operation: Gate | Measure | Conditional) -> list[Any]:
         if operation.bit_index is not None:
             encoded.append(operation.bit_index)
         return encoded
+    if isinstance(operation, ClassicalAssign):
+        raise TypeError("Classical assignments are not encoded into operations")
     raise TypeError(f"Cannot encode {type(operation).__name__} into operations")
 
 

@@ -54,6 +54,9 @@ def build_dataflow_summary(circuit: Circuit) -> dict[str, Any]:
         归它所有。另含 ``condition_model``，取值为 ``ConditionModel.REGISTER_ALU.value``
         或 ``None``，始终存在；以及 ``unitary_segment_count``，即顶层 measure 数量
         加一。
+
+    Raises:
+        TypeError: 电路含谓词形式的条件节点。
     """
     handles: list[MeasurementHandle] = []
     for operation in circuit.gates:
@@ -71,12 +74,15 @@ def build_dataflow_summary(circuit: Circuit) -> dict[str, Any]:
     has_conditional = False
     for index, operation in enumerate(circuit.gates):
         if isinstance(operation, Conditional):
+            register = operation.register
+            if register is None:
+                raise TypeError("Predicate conditionals are not supported by the dataflow summary")
             has_conditional = True
             target = f"cond{index}"
             edges.extend(
                 ClassicalEdge(source_handle=handle.measurement_id, target=target)
                 for handle in handles
-                if handle.creg_name == operation.register.name
+                if handle.creg_name == register.name
                 and operation.bit_index in (None, handle.creg_index)
             )
 

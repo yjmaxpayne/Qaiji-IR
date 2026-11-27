@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from qaiji.core.circuit import Gate, GateType, _tau_multiple_exponent
-from qaiji.core.classical import Conditional, Measure
+from qaiji.core.classical import ClassicalAssign, Conditional, Measure
 from qaiji.core.semantics.annotation import SENTINEL_GATE_INDEX, SemanticAnnotation
 from qaiji.core.semantics.types import CartanRole, EquivLevel, MorphismType
 
@@ -91,7 +91,7 @@ def _classify_gate(gate: Gate, gate_index: int, body_offset: int | None) -> Sema
 
 
 def classify_operation(
-    op: Gate | Measure | Conditional, *, gate_index: int = SENTINEL_GATE_INDEX
+    op: Gate | Measure | Conditional | ClassicalAssign, *, gate_index: int = SENTINEL_GATE_INDEX
 ) -> tuple[SemanticAnnotation, ...]:
     """将一个操作节点分类为一条或多条标注。
 
@@ -110,7 +110,7 @@ def classify_operation(
 
     Raises:
         KeyError: 该门类型不在分类表中。
-        TypeError: ``op`` 不属于三种操作节点类型之一。
+        TypeError: ``op`` 不属于三种操作节点类型之一；经典赋值暂无语义分类，同样拒收。
     """
     if isinstance(op, Gate):
         return (_classify_gate(op, gate_index, None),)
@@ -136,6 +136,9 @@ def classify_operation(
             _classify_gate(gate, gate_index, offset) for offset, gate in enumerate(op.body)
         )
         return (node, *body)
+
+    if isinstance(op, ClassicalAssign):
+        raise TypeError("Classical assignments have no semantic classification")
 
     raise TypeError(f"Cannot classify {type(op).__name__}: expected Gate, Measure, or Conditional")
 

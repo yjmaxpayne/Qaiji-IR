@@ -50,6 +50,8 @@ def _check_source_layout(snapshot: _SourceSnapshot, schedule: NativeScheduleIR) 
             operation_index = schedule.groups[group_index].op_stop
             group_index += 1
             continue
+        # 源快照入口已拒收谓词形式，快照内的条件都是等值形式。
+        assert node.register is not None and node.value is not None
         source = SourceLocation(gate_index=gate_index, body_offset=None)
         start = operation_index
         for _ in node.body:
@@ -186,6 +188,8 @@ def _check_timing(
 
     for gate_index, node in enumerate(snapshot.gates):
         if isinstance(node, Conditional):
+            # 源快照入口已拒收谓词形式，快照内的条件都是等值形式。
+            assert node.register is not None and node.value is not None
             region = schedule.conditions[condition_index]
             path = f"$.conditions[{condition_index}]"
             source = SourceLocation(gate_index=gate_index, body_offset=None)

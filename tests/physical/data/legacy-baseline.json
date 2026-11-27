@@ -157,7 +157,7 @@
     },
     "compatibility_baseline": {
       "path": "tests/native/compatibility_baseline.json",
-      "sha256": "58220a5c993dc5887afd9707c00d42557caca5bfeea2c0b0c61e45896a4f7b23"
+      "sha256": "802975f4257f929f4793c0deff7c337e3124e621ecbc603a80b6e4a30ffb110e"
     },
     "kernel_ref_cases": [
       {
@@ -178,22 +178,22 @@
   "source_digests": {
     "src/qaiji/__init__.py": "93fc5646dd76bb1e18e35e861df09811aca3d798bf793deea330393710693667",
     "src/qaiji/codec/__init__.py": "cbe4e75bc1024e24075ba1f7909871438e78d2b93205cc8f08b9430654fbb670",
-    "src/qaiji/codec/qasm3.py": "f7a7d69cd99d9f83487c24246094a87b266b7b4de5835c552ad6d470f0a4e7e4",
+    "src/qaiji/codec/qasm3.py": "05c4c3272370ba08381fb0b379a7b64421a209ea9e1d11b62f58a414ba6eae3e",
     "src/qaiji/constants.py": "c38d491059de235ae71c4351e9dc355a87b6eb450fe46c8a46055f0c365aadd0",
     "src/qaiji/core/__init__.py": "af33db4a43be455b0394cde31526b9506e3574a2043bf3b26cf921c00bd3ea19",
-    "src/qaiji/core/circuit.py": "be98a50d34446ae9d3c3a5766b3273d721c6fbd6aa803d4408b08dec2f04cd12",
-    "src/qaiji/core/classical.py": "f4f664356f64a6bb2dd788bde5fb40a5a24eaef810044eb1718a953100177f0e",
+    "src/qaiji/core/circuit.py": "c1fe253318311e4044a797a25d2882d114cd82e50341b308aaf530a473cdef44",
+    "src/qaiji/core/classical.py": "ec2ba51821e74b3bc05b2b096138718e6dcc0dd4f44093a780ea8cdf3a1e0044",
     "src/qaiji/core/conventions.py": "df921285b3dbef49d379fc023d0e0a6e77b9630481548f9ac3a0ee01b8a1954f",
     "src/qaiji/core/program/__init__.py": "5e1e1bcbacb85d3034c4b093a3fb129feef8481b84891b13b7a71754c8e38ca2",
     "src/qaiji/core/program/model.py": "7ee988d7e8ee5c87e04c39ed5e63aa005eb5e630270c28fe6c9f34ffdf073f95",
     "src/qaiji/core/program/validation.py": "9da3c91089a0945e252151ba732a54cdfac7786514de4cbe9ab2ee83d3431f19",
     "src/qaiji/core/semantics/__init__.py": "f5715a714dd3e79cb61592a587a7b0a7db988cb13022b55e00ff5af9fbc9c5c1",
     "src/qaiji/core/semantics/annotation.py": "ca3f8fea48d01d87611e5cb7e476976d85ff94b403a0526d0ad0dabfa31834d3",
-    "src/qaiji/core/semantics/dataflow.py": "701f4f525eb263c8bcc1f59277137aac82458dba664e298e984a04186f4edf8e",
+    "src/qaiji/core/semantics/dataflow.py": "ee89b917c049be403c1965ee805caa3e2067292ded0298856ce566382c41a5c6",
     "src/qaiji/core/semantics/handle.py": "0c21f817e3adf027b70bc316e3c7faa71774b88f87a543f10c97c97c03cc1a64",
-    "src/qaiji/core/semantics/preservation.py": "8bc5b3040378a630931c33206bee39581dd0b25dc46a0fca4cf27f04fddd88ee",
-    "src/qaiji/core/semantics/registry.py": "04f8cc635e04e2db6f53338cc1f96eb61f4b05808f89a1e6d275da75f5730201",
-    "src/qaiji/core/semantics/summary.py": "7cc2db82af074f679aefba5c646cbfe2af7913f9551969877a0a65f70e4e32b1",
+    "src/qaiji/core/semantics/preservation.py": "c57cc5954649b646d2e06251fd7087777d196c90fd25852132d32f55bc665787",
+    "src/qaiji/core/semantics/registry.py": "37296d44ab63291cfa4a25edae38cc5fcce6ef1d739e66a9983b2932ea26dbd4",
+    "src/qaiji/core/semantics/summary.py": "a2f3e8a3a846bbd052e5c73ff5f1d5e9dea8f93bb322247851cb9ee9754cb049",
     "src/qaiji/core/semantics/types.py": "447fca7cfc52775ce81c544bb766a76c6e201ce192febfc56be31f393386513a",
     "src/qaiji/exceptions.py": "20256139b7f3361989e7be1985ba870a08ae587f73f028bb24fcda50cdae56f8",
     "src/qaiji/version.py": "39a2fa1ba47a0d4e301aa1c241a6add1e95296a1b484947f0af4c14eec2b5adf",

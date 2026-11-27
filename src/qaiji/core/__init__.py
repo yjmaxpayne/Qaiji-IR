@@ -11,7 +11,14 @@ from qaiji.core.circuit import (
     Gate,
     GateType,
 )
-from qaiji.core.classical import ClassicalBit, ClassicalRegister, Conditional, Measure
+from qaiji.core.classical import (
+    ClassicalAssign,
+    ClassicalBit,
+    ClassicalRegister,
+    ClassicalVar,
+    Conditional,
+    Measure,
+)
 from qaiji.core.classical_expr import FprocRegister
 from qaiji.core.loop import (
     BoundedLoop,
@@ -32,8 +39,10 @@ __all__ = [
     "TWO_QUBIT_GATES",
     "BoundedLoop",
     "Circuit",
+    "ClassicalAssign",
     "ClassicalBit",
     "ClassicalRegister",
+    "ClassicalVar",
     "Conditional",
     "ConditionalTemplate",
     "ExpandedCircuit",

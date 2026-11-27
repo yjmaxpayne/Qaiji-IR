@@ -5,14 +5,21 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING
 
 from qaiji.constants import DEFAULT_TOLERANCE
 
 if TYPE_CHECKING:
-    from qaiji.core.classical import ClassicalRegister, Conditional, Measure
+    from qaiji.core.classical import (
+        ClassicalAssign,
+        ClassicalRegister,
+        ClassicalVar,
+        Conditional,
+        Measure,
+    )
+    from qaiji.core.classical_expr import ClassicalExpr, ClassicalType
 
 __all__ = [
     "CANONICAL_ALIASES",
@@ -178,11 +185,11 @@ class Gate:
 
 
 def _node_eq(
-    left: Gate | Measure | Conditional,
-    right: Gate | Measure | Conditional,
+    left: Gate | Measure | Conditional | ClassicalAssign,
+    right: Gate | Measure | Conditional | ClassicalAssign,
 ) -> bool:
     """比较操作节点，并在所有门体内部一致地施加容差。"""
-    from qaiji.core.classical import Conditional, Measure
+    from qaiji.core.classical import ClassicalAssign, Conditional, Measure
 
     if isinstance(left, Gate) and isinstance(right, Gate):
         return (
@@ -196,11 +203,14 @@ def _node_eq(
         )
     if isinstance(left, Measure) and isinstance(right, Measure):
         return left == right
+    if isinstance(left, ClassicalAssign) and isinstance(right, ClassicalAssign):
+        return left == right
     if isinstance(left, Conditional) and isinstance(right, Conditional):
         return (
             left.register == right.register
             and left.value == right.value
             and left.bit_index == right.bit_index
+            and left.predicate == right.predicate
             and len(left.body) == len(right.body)
             and all(
                 _node_eq(left_gate, right_gate)
@@ -220,8 +230,9 @@ class Circuit:
             raise ValueError("Circuit must have at least one qubit")
 
         self.num_qubits = num_qubits
-        self.gates: list[Gate | Measure | Conditional] = []
+        self.gates: list[Gate | Measure | Conditional | ClassicalAssign] = []
         self.cregs: list[ClassicalRegister] = []
+        self.cvars: list[ClassicalVar] = []
 
     def _validate_gate_qubits(self, gate: Gate) -> None:
         for qubit in gate.qubits:
@@ -234,11 +245,78 @@ class Circuit:
     def _has_register(self, register: ClassicalRegister) -> bool:
         return any(existing is register or existing == register for existing in self.cregs)
 
+    def _declared_names(self) -> set[str]:
+        return {register.name for register in self.cregs} | {var.name for var in self.cvars}
+
+    def _classical_types(self) -> dict[str, ClassicalType]:
+        """返回谓词与赋值可引用的名字到类型的映射。
+
+        整个寄存器按无符号整数字定型（1 位寄存器为 ``BitType``），``名[i]`` 为 ``BitType``，
+        经典变量取其声明类型。
+        """
+        from qaiji.core.classical_expr import BitType, FixedType
+
+        types: dict[str, ClassicalType] = {}
+        for register in self.cregs:
+            whole = BitType() if register.size == 1 else FixedType(register.size, 0, signed=False)
+            types[register.name] = whole
+            types.update((f"{register.name}[{i}]", BitType()) for i in range(register.size))
+        types.update((variable.name, variable.type) for variable in self.cvars)
+        return types
+
+    def _register_reference(self, expr: ClassicalExpr) -> tuple[ClassicalRegister, int | None]:
+        """把指向寄存器或其比特的 ``Var`` 解析为 ``(寄存器, 比特下标)``；否则抛 ``LookupError``。"""
+        from qaiji.core.classical_expr import Var
+
+        if isinstance(expr, Var):
+            for register in self.cregs:
+                if expr.name == register.name:
+                    return register, None
+                for index in range(register.size):
+                    if expr.name == f"{register.name}[{index}]":
+                        return register, index
+        raise LookupError(expr)
+
+    def _normalize_conditional(self, conditional: Conditional) -> Conditional:
+        """检查谓词的结果类型，并把「寄存器或比特等于常数」的谓词改写为等值形式。
+
+        归一覆盖 ``Var EQ Const``、``Const EQ Var`` 与单独的比特引用（等价于该比特为 1）。
+        其余写法与引用经典变量的谓词保留谓词形式。
+        """
+        from qaiji.core.classical_expr import Binary, BitType, ClassicalTypeError, Const, type_of
+
+        predicate = conditional.predicate
+        if predicate is None:
+            return conditional
+        kind = type_of(predicate, self._classical_types())
+        if kind != BitType():
+            raise ClassicalTypeError(f"Conditional predicate must have type BitType, got {kind}")
+        candidates = [(predicate, 1)]
+        if isinstance(predicate, Binary) and predicate.op == "EQ":
+            for side, constant in ((predicate.lhs, predicate.rhs), (predicate.rhs, predicate.lhs)):
+                if isinstance(constant, Const):
+                    candidates.append((side, constant.value))
+        for reference, value in candidates:
+            try:
+                register, bit_index = self._register_reference(reference)
+            except LookupError:
+                continue
+            return replace(
+                conditional, register=register, value=value, bit_index=bit_index, predicate=None
+            )
+        return conditional
+
     def add_register(self, register: ClassicalRegister) -> None:
-        """追加一个寄存器，同时保证声明名称唯一。"""
-        if any(existing.name == register.name for existing in self.cregs):
+        """追加一个寄存器，同时保证它不与已声明的寄存器或经典变量重名。"""
+        if register.name in self._declared_names():
             raise ValueError(f"Classical register {register.name!r} is already declared")
         self.cregs.append(register)
+
+    def add_classical_var(self, variable: ClassicalVar) -> None:
+        """声明一个经典变量，同时保证它不与已声明的寄存器或经典变量重名。"""
+        if variable.name in self._declared_names():
+            raise ValueError(f"Classical variable {variable.name!r} is already declared")
+        self.cvars.append(variable)
 
     def add_gate(self, gate: Gate) -> None:
         """追加一个作用比特落在电路范围内的门。"""
@@ -257,8 +335,17 @@ class Circuit:
         self.gates.append(measurement)
 
     def add_conditional(self, conditional: Conditional) -> None:
-        """追加一个条件节点，其寄存器须已声明、体内门须在范围内。"""
-        if not self._has_register(conditional.register):
+        """追加一个条件节点，其寄存器须已声明、体内门须在范围内。
+
+        谓词按本电路的寄存器与经典变量做类型检查，恰为「寄存器或比特等于常数」时归一为
+        等值形式，所以电路内同一条件只有一种编码。
+
+        Raises:
+            ClassicalTypeError: 谓词引用未声明的名字，或其结果类型不是 ``BitType``。
+            ValueError: 寄存器未声明，或体内门越界。
+        """
+        conditional = self._normalize_conditional(conditional)
+        if conditional.register is not None and not self._has_register(conditional.register):
             raise ValueError("Conditional register is not declared by this circuit")
         for gate in conditional.body:
             self._validate_gate_qubits(gate)
@@ -324,37 +411,70 @@ class Circuit:
         """追加一个受控 Z 门。"""
         self.add_gate(Gate(GateType.CZ, (control, target)))
 
+    def add_classical_assign(self, assign: ClassicalAssign) -> None:
+        """追加一次经典赋值，其目标须是已声明的经典变量，表达式类型须与目标类型相同。
+
+        Raises:
+            ValueError: 目标不是已声明的经典变量。
+            ClassicalTypeError: 表达式引用未声明的名字，或其类型与目标类型不同。
+        """
+        from qaiji.core.classical_expr import ClassicalTypeError, type_of
+
+        variable = next((var for var in self.cvars if var.name == assign.target), None)
+        if variable is None:
+            raise ValueError(
+                f"Assignment target {assign.target!r} is not a declared classical variable"
+            )
+        kind = type_of(assign.expr, self._classical_types())
+        if kind != variable.type:
+            raise ClassicalTypeError(
+                f"Assignment to {assign.target!r} needs type {variable.type}, got {kind}"
+            )
+        self.gates.append(assign)
+
     def copy(self) -> Circuit:
         """复制可变容器，同时安全地共享不可变节点。"""
         copied = Circuit(self.num_qubits)
         copied.gates = list(self.gates)
         copied.cregs = list(self.cregs)
+        copied.cvars = list(self.cvars)
         return copied
 
     def canonicalize(self) -> Circuit:
         """返回一个新电路，其中每个门都被约化为规范形式。
 
-        测量原样透传；每个 Conditional 都会用规范化后的体内门重建。``qaiji.codec``
+        测量与经典赋值原样透传；每个 Conditional 都会用规范化后的体内门重建，并像
+        :meth:`add_conditional` 一样归一谓词。``qaiji.codec``
         不消费本方法 —— OpenQASM 往返始终是结构性的，绝不做隐式归一化。
 
         Returns:
             一个新电路，其宽度、寄存器声明、节点数量与节点种类序列都与当前电路
             逐位置一致。
         """
-        from qaiji.core.classical import Conditional, Measure
+        from qaiji.core.classical import ClassicalAssign, Conditional, Measure
 
         canonical = Circuit(self.num_qubits)
         for register in self.cregs:
             canonical.add_register(register)
+        for variable in self.cvars:
+            canonical.add_classical_var(variable)
         for operation in self.gates:
             if isinstance(operation, Gate):
                 canonical.add_gate(operation.canonicalize())
             elif isinstance(operation, Measure):
                 canonical.add_measure(operation)
+            elif isinstance(operation, ClassicalAssign):
+                canonical.add_classical_assign(operation)
             else:
                 body = tuple(gate.canonicalize() for gate in operation.body)
                 canonical.add_conditional(
-                    Conditional(operation.register, operation.value, body, operation.bit_index)
+                    Conditional(
+                        operation.register,
+                        operation.value,
+                        body,
+                        operation.bit_index,
+                        predicate=operation.predicate,
+                    )
                 )
         return canonical
 
@@ -364,6 +484,7 @@ class Circuit:
             isinstance(other, Circuit)
             and self.num_qubits == other.num_qubits
             and self.cregs == other.cregs
+            and self.cvars == other.cvars
             and len(self.gates) == len(other.gates)
             and all(
                 _node_eq(left, right) for left, right in zip(self.gates, other.gates, strict=True)

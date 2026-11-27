@@ -8,7 +8,7 @@ import copy
 import math
 import operator
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, fields
 from functools import partial
 from typing import Any, Literal, Never, overload
@@ -19,7 +19,13 @@ from openqasm3.parser import QASM3ParsingError
 
 from qaiji.codec._stdgates import _EXPANSIONS, _Expansion
 from qaiji.core.circuit import CANONICAL_ALIASES, Circuit, Gate, GateType
-from qaiji.core.classical import ClassicalBit, ClassicalRegister, Conditional, Measure
+from qaiji.core.classical import (
+    ClassicalAssign,
+    ClassicalBit,
+    ClassicalRegister,
+    Conditional,
+    Measure,
+)
 from qaiji.core.loop import (
     MAX_LOOP_ITERATIONS,
     BodyNode,
@@ -1135,6 +1141,20 @@ def _looped_statement(statement: object, state: _ParseState) -> bool:
     return False
 
 
+def _codec_operations(
+    nodes: Iterable[Gate | Measure | Conditional | ClassicalAssign],
+) -> list[Operation]:
+    """返回电路节点的操作列表；OpenQASM 编解码尚不支持经典赋值，遇到时拒收。"""
+    operations: list[Operation] = []
+    for node in nodes:
+        if isinstance(node, ClassicalAssign):
+            raise Qasm3UnsupportedConstructError(
+                "Classical assignments are not supported by the OpenQASM codec"
+            )
+        operations.append(node)
+    return operations
+
+
 def _looped_circuit(state: _ParseState, circuit: Circuit) -> LoopedCircuit:
     """检查计数器与 const 都已使用，再把每个循环的平坦操作段换成循环节点。"""
     if state.counter is not None:
@@ -1145,10 +1165,10 @@ def _looped_circuit(state: _ParseState, circuit: Circuit) -> LoopedCircuit:
     operations: list[Operation] = []
     position = 0
     for begin, end, loop in state.loops:
-        operations.extend(circuit.gates[position:begin])
+        operations.extend(_codec_operations(circuit.gates[position:begin]))
         operations.append(loop)
         position = end
-    operations.extend(circuit.gates[position:])
+    operations.extend(_codec_operations(circuit.gates[position:]))
     return LoopedCircuit(circuit.num_qubits, tuple(state.registers.values()), tuple(operations))
 
 
@@ -1281,7 +1301,12 @@ def _operation_to_ast(operation: Operation, qubit_name: str) -> ast.Statement:
         target = operation.target
         return _measure_to_ast(operation.qubit, (target.register.name, target.index), qubit_name)
     if isinstance(operation, Conditional):
-        condition = (operation.register.name, operation.bit_index, operation.value)
+        register, value = operation.register, operation.value
+        if register is None or value is None:
+            raise Qasm3UnsupportedConstructError(
+                "Predicate conditionals are not serializable to OpenQASM"
+            )
+        condition = (register.name, operation.bit_index, value)
         return _conditional_to_ast(condition, operation.body, qubit_name)
     if isinstance(operation, BoundedLoop):
         return _loop_to_ast(operation, qubit_name)
@@ -1441,7 +1466,7 @@ def to_qasm3(circuit: Circuit | LoopedCircuit) -> str:
         _check_writable(circuit)
         operations: tuple[Operation, ...] = circuit.operations
     else:
-        operations = tuple(circuit.gates)
+        operations = tuple(_codec_operations(circuit.gates))
     loops = [operation for operation in operations if isinstance(operation, BoundedLoop)]
     reserved = {register.name for register in circuit.cregs}
     reserved.update(loop.variable for loop in loops)

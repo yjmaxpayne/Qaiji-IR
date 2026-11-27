@@ -42,7 +42,7 @@ def test_p_final_public_exports_are_exact() -> None:
         additions = {
             "qaiji": LOOP_PUBLIC_NAMES | LOOP_ERROR_PUBLIC_NAMES,
             "qaiji.codec": LOOPED_CODEC_PUBLIC_NAMES,
-            "qaiji.core": LOOP_PUBLIC_NAMES | {"FprocRegister"},
+            "qaiji.core": LOOP_PUBLIC_NAMES | {"ClassicalAssign", "ClassicalVar", "FprocRegister"},
             "qaiji.core.program": PROGRAM_V1_PUBLIC_NAMES,
             "qaiji.core.semantics": REGION_PUBLIC_NAMES,
         }.get(name, frozenset())

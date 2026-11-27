@@ -136,7 +136,7 @@ def test_old_and_new_public_sets():
         additions = {
             "qaiji": LOOP_PUBLIC_NAMES | LOOP_ERROR_PUBLIC_NAMES,
             "qaiji.codec": LOOPED_CODEC_PUBLIC_NAMES,
-            "qaiji.core": LOOP_PUBLIC_NAMES | {"FprocRegister"},
+            "qaiji.core": LOOP_PUBLIC_NAMES | {"ClassicalAssign", "ClassicalVar", "FprocRegister"},
             "qaiji.core.program": PROGRAM_V1_PUBLIC_NAMES,
             "qaiji.core.semantics": REGION_PUBLIC_NAMES,
         }.get(name, frozenset())
@@ -288,7 +288,7 @@ def _ledger_errors(baseline, root):
         {f"L6-{i:02d}" for i in range(1, 11)}
         | {f"L7-{i:02d}" for i in range(1, 9)}
         | {"L8-01", "L8-02", "L9-01", "L9-02", "L9-03", "L9-04", "L9-05"}
-        | {"L10-01"}
+        | {f"L10-{i:02d}" for i in range(1, 9)}
     )
     # starts：每条链的起点，创建 hop 的起点是 None；touched：账本顺序中已经出现过的路径。
     seen, touched, starts = set(), set(), dict(origin)
@@ -393,7 +393,7 @@ def _ledger_errors(baseline, root):
 
 
 def _origin_errors(origin):
-    """origin 必须恰为 11 个钉住的路径，且每个值等于钉住时的字面哈希。"""
+    """origin 必须恰为 12 个钉住的路径，且每个值等于钉住时的字面哈希。"""
     pins = {
         "src/qaiji/codec/qasm3.py": (
             "231237a1bee5a2a480e90dde0a662fdec6753312f921a6e5d96a3886f63964ac"
@@ -427,6 +427,9 @@ def _origin_errors(origin):
         ),
         "src/qaiji/core/semantics/preservation.py": (
             "ed8c912cc533a931aa5540c00223069db021ee090049238855b6738e9f4edfda"
+        ),
+        "src/qaiji/core/semantics/registry.py": (
+            "04f8cc635e04e2db6f53338cc1f96eb61f4b05808f89a1e6d275da75f5730201"
         ),
     }
     for path, value in origin.items():
@@ -1011,7 +1014,7 @@ def test_ledger_guards_detect_tampering(tmp_path, tamper):
 
 
 def test_ledger_origin_is_pinned_to_the_qm5_baseline():
-    """钉住已发布源文件的初始哈希与允许纳入账本的 11 个路径；每个路径的改值与缺失都须报出。"""
+    """钉住已发布源文件的初始哈希与允许纳入账本的 12 个路径；每个路径的改值与缺失都须报出。"""
     baseline = json.loads(CASES.read_text())
     origin = baseline["origin"]
     assert "src/qaiji/codec/qasm3.py" in origin
@@ -1078,7 +1081,7 @@ def test_ledger_covers_all_planned_rows():
         {f"L6-{i:02d}" for i in range(1, 11)}
         | {f"L7-{i:02d}" for i in range(1, 9)}
         | {"L8-01", "L8-02", "L9-01", "L9-02", "L9-03", "L9-04", "L9-05"}
-        | {"L10-01"}
+        | {f"L10-{i:02d}" for i in range(1, 9)}
     )
     assert {row["id"] for row in baseline["ledger"]} == planned - _PENDING_L7
 

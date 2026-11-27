@@ -326,6 +326,8 @@ def _operation_tree(node: Operation) -> dict[str, Any]:
             "bit": node.target.index,
         }
     if isinstance(node, Conditional):
+        if node.register is None:
+            raise LoopedCircuitError("Predicate conditionals are not supported in looped circuits")
         return {
             "kind": "if",
             "register": _register_tree(node.register),

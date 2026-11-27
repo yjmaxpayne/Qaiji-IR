@@ -147,6 +147,12 @@ def _node(
             _fail("source_reference", path + ".target.index", "Bit is outside its register.")
         return Measure(qubit, ClassicalBit(register, index))
     if isinstance(value, Conditional):
+        if value.predicate is not None:
+            _fail(
+                "source_condition",
+                path + ".predicate",
+                "Predicate conditions are not supported by native lowering.",
+            )
         register = _reference(value.register, path + ".register", registers)
         condition = _integer(value.value, path + ".value", "source_condition")
         if condition.bit_length() > register.size:

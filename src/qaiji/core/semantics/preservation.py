@@ -23,7 +23,7 @@ from qaiji.core.circuit import (
     _node_eq,
     _tau_multiple_exponent,
 )
-from qaiji.core.classical import Conditional, Measure
+from qaiji.core.classical import ClassicalAssign, Conditional, Measure
 from qaiji.core.gate_matrix import _Matrix, source_operator
 from qaiji.core.loop import BoundedLoop, ConditionalTemplate, GateTemplate, LoopedCircuit
 from qaiji.core.semantics.region import regions_of
@@ -126,8 +126,10 @@ def _first_measure_mismatch(
 
 
 def _same_node_kind(
-    left: Gate | Measure | Conditional, right: Gate | Measure | Conditional
+    left: Gate | Measure | Conditional | ClassicalAssign,
+    right: Gate | Measure | Conditional | ClassicalAssign,
 ) -> bool:
+    """判断两节点种类相同；经典赋值不属于可判定的种类，恒返回 False。"""
     return (
         (isinstance(left, Gate) and isinstance(right, Gate))
         or (isinstance(left, Measure) and isinstance(right, Measure))
@@ -559,8 +561,11 @@ def check_preservation(
         else:
             assert isinstance(left, Conditional)
             assert isinstance(right, Conditional)
+            # 谓词形式的条件尚不在可判定集合内，记为违例，绝不判为保持。
             if (
-                left.register != right.register
+                left.predicate is not None
+                or right.predicate is not None
+                or left.register != right.register
                 or left.value != right.value
                 or left.bit_index != right.bit_index
                 or len(left.body) != len(right.body)
