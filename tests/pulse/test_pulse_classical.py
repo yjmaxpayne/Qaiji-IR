@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from _pulse_fixtures import GAUSS, acquire, play, program, rejects
-from qaiji.core.classical_expr import Binary, BitType, FixedType, FprocRegister, Not, Var
+from qaiji.core.classical_expr import Binary, BitType, Const, FixedType, FprocRegister, Not, Var
 from qaiji.core.pulse import (
     Assign,
     ClassicalSection,
@@ -200,6 +200,18 @@ def test_dynamic_tables_are_stored_as_tuples() -> None:
 )
 def test_classical_records_check_types(build: Callable[[], Any], path: str) -> None:
     rejects("TYPE", path, build)
+
+
+@pytest.mark.parametrize(
+    "const",
+    [
+        pytest.param(Const(1 << 100, FixedType(128, 0)), id="wide-signed"),
+        pytest.param(Const(1 << 63, FixedType(64, 0, signed=False)), id="unsigned64-top"),
+    ],
+)
+def test_constants_fit_the_interchange_integer(const: Const) -> None:
+    """常量在自身类型内合法，但超出交换格式的 signed64 整数：构造即拒收，不等到解码。"""
+    rejects("INTEGER", "/expr", lambda: _assign(expr=const))
 
 
 def test_play_without_dynamic_is_unchanged() -> None:

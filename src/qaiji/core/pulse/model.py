@@ -385,9 +385,14 @@ def _pairs(value: Any, path: str, check: Callable[[Any, str], Any]) -> tuple[tup
 
 
 def _expr_vars(expr: Any, path: str) -> tuple[str, ...]:
-    """返回表达式读的变量名（按出现顺序）。节点不是经典表达式时报 ``TYPE``。"""
+    """返回表达式读的变量名（按出现顺序）。
+
+    节点不是经典表达式时报 ``TYPE``。常量超出交换格式的 signed64 整数时报 ``INTEGER``，
+    使编码结果总能被解码。
+    """
     match expr:
         case Const():
+            _int(expr.value, path, -_INT64)
             return ()
         case Var():
             return (_text(expr.name, path),)
