@@ -1,6 +1,6 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""检查条件帧追踪形式的独立认证，以及它与源电路的幺正等价。
+"""检查条件帧追踪形式的降级与独立认证，以及它与源电路的幺正等价。
 
 源电路与原生调度都是手写的，开始时刻由手算给出。期望值不由降级代码生成。
 测量占 0–1000 ns，结果在 1200 ns 就绪，所以条件区间从 1200 ns 开始。
@@ -14,10 +14,14 @@ import pytest
 from qaiji.core.circuit import Circuit, Gate, GateType
 from qaiji.core.classical import ClassicalBit, ClassicalRegister, Conditional, Measure
 from qaiji.core.native import (
+    NativeInputError,
     NativeScheduleIR,
+    NativeValidationError,
     OperationSpec,
     QubitResource,
     ScheduleConfig,
+    lower_to_native,
+    qubic_mapping,
     validate_native_schedule,
 )
 from qaiji.core.native.model import (
@@ -154,11 +158,11 @@ def schedule(circuit, tracked, groups, regions, end_ns):
     )
 
 
-# 条件门 → (源参数, 组相位, 追踪形式的槽, 区间结束时刻)。
+# 条件门 → (源参数, 组相位, 追踪形式的槽)。
 TRACKED = {
-    "z": ((), 0.0, [("Z", (1,), (), 1200)], 1200),
-    "rz": ((THIRD,), 0.0, [("RZ", (1,), (THIRD,), 1200)], 1200),
-    "s": ((), -PI / 4, [("RZ", (1,), (PI / 2,), 1200)], 1200),
+    "z": ((), 0.0, [("Z", (1,), (), 1200)]),
+    "rz": ((THIRD,), 0.0, [("RZ", (1,), (THIRD,), 1200)]),
+    "s": ((), -PI / 4, [("RZ", (1,), (PI / 2,), 1200)]),
     "h": (
         (),
         -PI / 2,
@@ -167,14 +171,13 @@ TRACKED = {
             ("RX90", (1,), (0.0,), 1200),
             ("RZ", (1,), (PI / 2,), 1240),
         ],
-        1240,
     ),
 }
 
 
 def program(kind, *, slots=None, phase=None, after=0.3):
     """条件门(q1) 后接无条件 RX90(0.3)(q1)。关键字参数各改动调度中的一处。"""
-    params, right_phase, right_slots, stop = TRACKED[kind]
+    params, right_phase, right_slots = TRACKED[kind]
     slots = right_slots if slots is None else slots
     circuit = source(when(gate(GateType[kind.upper()].value, (1,), *params)), rx90_after())
     name = kind.upper()
@@ -232,6 +235,7 @@ def u3_template(qubit, start):
 
 def zero_net_program(qubit, slots):
     """条件体依次为 Z(q1) 与净帧为 0 的 U3(qubit)。只追踪 q1。"""
+    assert U3_PARAMS[1] + U3_PARAMS[2] == 0.0
     circuit = source(when(gate("Z", (1,)), gate("U3", (qubit,), *U3_PARAMS)))
     groups = [
         (1, 0, "Z", 0.0, [("Z", (1,), (), 1200)]),
@@ -259,30 +263,32 @@ def cx_program():
 
 def cancelling_program():
     """两个条件门的帧互相抵消；每个门单独的净帧都非零，所以仍追踪 q1。"""
-    circuit = source(when(gate("RZ", (1,), 0.5), gate("RZ", (1,), -0.5)))
+    first, second = 0.5, -0.5
+    assert first + second == 0.0
+    circuit = source(when(gate("RZ", (1,), first), gate("RZ", (1,), second)))
     groups = [
-        (1, 0, "RZ", 0.0, [("RZ", (1,), (0.5,), 1200)]),
-        (1, 1, "RZ", 0.0, [("RZ", (1,), (-0.5,), 1200)]),
+        (1, 0, "RZ", 0.0, [("RZ", (1,), (first,), 1200)]),
+        (1, 1, "RZ", 0.0, [("RZ", (1,), (second,), 1200)]),
     ]
     return circuit, schedule(circuit, (1,), groups, [(1, 1, 3, 1200, 1200)], 1200)
 
 
-@pytest.mark.parametrize(
-    "build",
-    [
-        pytest.param(
-            lambda: zero_net_program(1, u3_template(1, 1200)), id="zero_net_group_on_tracked_qubit"
+PER_QUBIT = [
+    pytest.param(
+        lambda: zero_net_program(1, u3_template(1, 1200)), id="zero_net_group_on_tracked_qubit"
+    ),
+    pytest.param(
+        lambda: zero_net_program(
+            2, [("RX90", (2,), (math.remainder(PI / 2 - 0.25, math.tau),), 1200)]
         ),
-        pytest.param(
-            lambda: zero_net_program(
-                2, [("RX90", (2,), (math.remainder(PI / 2 - 0.25, math.tau),), 1200)]
-            ),
-            id="untracked_qubit_is_frame_free",
-        ),
-        pytest.param(cx_program, id="target_of_two_qubit_gate"),
-        pytest.param(cancelling_program, id="frames_cancel_across_groups"),
-    ],
-)
+        id="untracked_qubit_is_frame_free",
+    ),
+    pytest.param(cx_program, id="target_of_two_qubit_gate"),
+    pytest.param(cancelling_program, id="frames_cancel_across_groups"),
+]
+
+
+@pytest.mark.parametrize("build", PER_QUBIT)
 def test_tracking_applies_per_qubit(build):
     """追踪按比特判定，对该比特的每个条件组都有效。"""
     report = check(*build())
@@ -379,9 +385,8 @@ def test_retained_frame_without_tracking_is_rejected():
 
 
 def multiply(left, right):
-    return tuple(
-        tuple(sum(left[i][k] * right[k][j] for k in range(2)) for j in range(2)) for i in range(2)
-    )
+    size = range(len(left))
+    return tuple(tuple(sum(left[i][k] * right[k][j] for k in size) for j in size) for i in size)
 
 
 def rz(angle):
@@ -445,3 +450,196 @@ def test_interpretation_detects_a_shifted_phase():
     _, candidate = program("rz", after=0.3 - THIRD)
     assert deviation("rz", 0, candidate) > 0.1
     assert deviation("rz", 1, candidate) > 0.1
+
+
+# 「测 q0，再条件 Z(q1)」的 v0 文档全文：4 个 RX90 尾部，组相位 −π/2。
+PHYSICAL_Z_DOCUMENT = (
+    '{"conditions":[{"condition_id":"c1","end_ns":1360,"gate_index":1,"op_start":1,"op_stop":5,'
+    '"reads":[{"bit_index":0,"event_id":"m0"}],"register_name":"c","start_ns":1200,"value":1,'
+    '"width":1}],"end_ns":1360,"events":[{"bit_index":0,"end_ns":1000,"event_id":"m0",'
+    '"operation_index":0,"qubit":0,"ready_ns":1200,"register_name":"c",'
+    '"source":{"body_offset":null,"gate_index":0}}],"groups":[{"op_start":0,"op_stop":1,'
+    '"phase_rad":0.0,"rule_id":"cz.v1.MEASURE","source":{"body_offset":null,"gate_index":0}},'
+    '{"op_start":1,"op_stop":5,"phase_rad":-1.5707963267948966,"rule_id":"cz.v1.Z",'
+    '"source":{"body_offset":0,"gate_index":1}}],"num_qubits":3,"operations":['
+    '{"condition_id":null,"duration_ns":1000,"kind":"MEASURE","ordinal":0,"params":[],'
+    '"qubits":[0],"resources":["q0"],"source":{"body_offset":null,"gate_index":0},'
+    '"start_ns":0},{"condition_id":"c1","duration_ns":40,"kind":"RX90","ordinal":0,'
+    '"params":[3.141592653589793],"qubits":[1],"resources":["q1"],'
+    '"source":{"body_offset":0,"gate_index":1},"start_ns":1200},'
+    '{"condition_id":"c1","duration_ns":40,"kind":"RX90","ordinal":1,'
+    '"params":[3.141592653589793],"qubits":[1],"resources":["q1"],'
+    '"source":{"body_offset":0,"gate_index":1},"start_ns":1240},'
+    '{"condition_id":"c1","duration_ns":40,"kind":"RX90","ordinal":2,'
+    '"params":[1.5707963267948966],"qubits":[1],"resources":["q1"],'
+    '"source":{"body_offset":0,"gate_index":1},"start_ns":1280},'
+    '{"condition_id":"c1","duration_ns":40,"kind":"RX90","ordinal":3,'
+    '"params":[1.5707963267948966],"qubits":[1],"resources":["q1"],'
+    '"source":{"body_offset":0,"gate_index":1},"start_ns":1320}],'
+    '"registers":[{"name":"c","size":1}],"ruleset_version":"qaiji.cz_basis.v1",'
+    '"schema_version":"qaiji.native_schedule.v0","source_kernel_ref":'
+    '"sha256:5c6990265e2e0054f3388f7775d345886de1e188d9cdb2537ab99bfc82756f86"}'
+)
+
+
+def lower(circuit, mode):
+    return lower_to_native(circuit, config(), conditional_frame=mode)
+
+
+def test_default_lowering_keeps_the_physical_bytes():
+    """默认路径的字节属于已发布行为。追踪形式只在显式请求时产生。"""
+    circuit = source(when(gate("Z", (1,))))
+    assert lower_to_native(circuit, config()).to_json() == PHYSICAL_Z_DOCUMENT
+    assert lower(circuit, "physical").to_json() == PHYSICAL_Z_DOCUMENT
+    assert lower(circuit, "tracked").to_json() != PHYSICAL_Z_DOCUMENT
+
+
+@pytest.mark.parametrize(
+    "build", [*(pytest.param(lambda k=k: program(k), id=k) for k in TRACKED), *PER_QUBIT]
+)
+def test_tracked_lowering_matches_the_hand_written_schedule(build):
+    """输出逐字节等于手写调度：追踪比特保留模板槽，没有 4 个 RX90 尾部。"""
+    circuit, expected = build()
+    lowered = lower(circuit, "tracked")
+    assert lowered.tracked_qubits == expected.tracked_qubits
+    assert lowered.operations == expected.operations
+    assert lowered.to_json() == expected.to_json()
+
+
+def lift(matrix, qubit):
+    """把 q1 或 q2 上的 2×2 矩阵放入 4×4 空间，下标为 2·b(q1) + b(q2)。"""
+    left, right = (matrix, IDENTITY) if qubit == 1 else (IDENTITY, matrix)
+    return tuple(
+        tuple(left[i // 2][j // 2] * right[i % 2][j % 2] for j in range(4)) for i in range(4)
+    )
+
+
+CZ = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, -1))
+CX = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 0, 1), (0, 0, 1, 0))
+
+
+def u3(theta, phi, lam):
+    c, s = math.cos(theta / 2), math.sin(theta / 2)
+    return (
+        (c, -cmath.exp(1j * lam) * s),
+        (cmath.exp(1j * phi) * s, cmath.exp(1j * (phi + lam)) * c),
+    )
+
+
+def ideal_pair(circuit, outcome):
+    """由源门的定义矩阵求 (q1, q2) 的幺正。结果为 0 时跳过条件体。"""
+    total = lift(IDENTITY, 1)
+    for node in circuit.gates[1:]:
+        conditional = isinstance(node, Conditional)
+        for inner in node.body if conditional else (node,):
+            if conditional and outcome == 0:
+                continue
+            name = inner.gate_type.value
+            if name == "CX":
+                assert inner.qubits == (1, 2)
+                total = multiply(CX, total)
+                continue
+            build = {"RZ": rz, "RX90": rx90, "U3": u3}.get(name)
+            matrix = IDEAL[name.lower()] if build is None else build(*inner.params)
+            total = multiply(lift(matrix, inner.qubits[0]), total)
+    return total
+
+
+def played_pair(candidate, outcome):
+    """按追踪解释求 (q1, q2) 的幺正。未追踪比特的操作直接相乘，追踪比特在末尾剩余 RZ(F)。"""
+    frames = dict.fromkeys(candidate.tracked_qubits, 0.0)
+    total = lift(IDENTITY, 1)
+    for op in candidate.operations:
+        q = op.qubits[0]
+        if op.kind == "MEASURE" or (op.condition_id is not None and outcome == 0):
+            continue
+        if op.kind == "CZ":
+            total = multiply(CZ, total)
+        elif op.kind == "RX90":
+            total = multiply(lift(rx90(op.params[0] - frames.get(q, 0.0)), q), total)
+        elif q in frames:
+            frames[q] += PI if op.kind == "Z" else op.params[0]
+        else:
+            total = multiply(lift(IDEAL["z"] if op.kind == "Z" else rz(op.params[0]), q), total)
+    for q, frame in frames.items():
+        total = multiply(lift(rz(frame), q), total)
+    return total
+
+
+def distance(actual, ideal):
+    """返回对齐全局相位后的最大元素偏差。重叠接近 0 时两个幺正明显不同，不对齐相位。"""
+    size = range(len(ideal))
+    overlap = sum(ideal[i][j].conjugate() * actual[i][j] for i in size for j in size)
+    phase = overlap / abs(overlap) if abs(overlap) > 0.1 else 1.0
+    return max(abs(actual[i][j] - phase * ideal[i][j]) for i in size for j in size)
+
+
+def two_region_source():
+    """第一个区间的帧须保留到第二个区间之后。净帧为 0 的 U3 也在已有帧的比特上。"""
+    return source(
+        when(gate("RZ", (1,), THIRD), gate("U3", (1,), *U3_PARAMS)),
+        rx90_after(),
+        gate("RZ", (1,), -0.4),
+        when(gate("S", (1,)), gate("CX", (1, 2))),
+        rx90_after(),
+        gate("RX90", (2,), 1.1),
+    )
+
+
+SOURCES = {
+    **{kind: lambda kind=kind: program(kind)[0] for kind in TRACKED},
+    "cx": lambda: cx_program()[0],
+    "two_regions": two_region_source,
+}
+
+
+@pytest.mark.parametrize("mode", ["physical", "tracked"])
+@pytest.mark.parametrize("outcome", [0, 1])
+@pytest.mark.parametrize("name", list(SOURCES))
+def test_lowered_output_matches_the_source_unitary(name, outcome, mode):
+    """降级的真实输出在两种分支结果下都等于源幺正，所以两种形式也互相等价。"""
+    circuit = SOURCES[name]()
+    assert distance(ideal_pair(circuit, 1), ideal_pair(circuit, 0)) > 0.1
+    lowered = lower(circuit, mode)
+    assert bool(lowered.tracked_qubits) is (mode == "tracked")
+    assert distance(played_pair(lowered, outcome), ideal_pair(circuit, outcome)) <= 1e-10
+
+
+def test_modes_agree_without_conditional_frames():
+    """没有非零条件净帧时不需要追踪，文档仍为 v0。无条件帧与门内抵消的帧都不计入。"""
+    assert U3_PARAMS[1] + U3_PARAMS[2] == 0.0
+    circuit = source(
+        gate("RZ", (1,), 0.7),
+        when(gate("RX90", (1,), 0.2), gate("U3", (2,), *U3_PARAMS)),
+        gate("Z", (2,)),
+    )
+    lowered = lower(circuit, "tracked")
+    assert lowered.tracked_qubits == ()
+    assert lowered.schema_version == "qaiji.native_schedule.v0"
+    assert lowered.to_json() == lower(circuit, "physical").to_json()
+
+
+def test_unknown_conditional_frame_is_rejected():
+    """未知的取值不得静默选用任何一种形式。"""
+    with pytest.raises(NativeInputError) as caught:
+        lower(source(when(gate("Z", (1,)))), "virtual")
+    assert (caught.value.code, caught.value.path) == ("enum", "$.conditional_frame")
+
+
+def test_validation_error_lists_the_tracked_mismatch():
+    """程序级规则问题不属于任何组，也须出现在异常的问题列表中。"""
+    report = check(*extra_qubit_program())
+    assert issues(report.rules) == [("tracked_mismatch", "$.tracked_qubits")]
+    assert all(group.rule.issues == group.hp.issues == () for group in report.groups)
+    assert issues(NativeValidationError(report)) == [("tracked_mismatch", "$.tracked_qubits")]
+
+
+def test_projection_rejects_tracked_schedules():
+    """投影不携带追踪集合，静默丢失它会改变后续 RX90 的相位。"""
+    circuit, candidate = program("z")
+    assert check(circuit, candidate).valid
+    with pytest.raises(NativeInputError) as caught:
+        qubic_mapping(circuit, candidate, config())
+    assert (caught.value.code, caught.value.path) == ("tracked_qubits", "$.tracked_qubits")
+    physical = lower_to_native(circuit, config())
+    assert len(qubic_mapping(circuit, physical, config()).operations) == len(physical.operations)

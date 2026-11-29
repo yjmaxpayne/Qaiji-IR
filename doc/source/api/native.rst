@@ -9,10 +9,15 @@ L2 原生调度接口
 入口与异常
 ----------
 
-``lower_to_native(circuit, config)`` 返回已独立认证的 ``NativeScheduleIR``。
+``lower_to_native(circuit, config, *, conditional_frame="physical")`` 返回已独立认证的
+``NativeScheduleIR``。``conditional_frame`` 只能用关键字传入，取值为 ``"physical"`` 或
+``"tracked"``；其他取值抛出 ``NativeInputError``。``"physical"`` 在条件体内用 RX90 补偿净帧。
+``"tracked"`` 保留净帧非零的比特上的 RZ 与 Z，并把这些比特列入 ``tracked_qubits``。
 ``validate_native_schedule(circuit, schedule, config)`` 返回 ``NativeValidationReport``；
 语义失败由报告表达，结构或输入类型错误仍可能抛出异常。
 ``qubic_mapping(circuit, schedule, config)`` 重新认证后返回 ``NativeProjection``。
+投影记录不携带追踪比特，所以认证通过后，``tracked_qubits`` 非空的调度仍会被拒收，
+并抛出 ``NativeInputError``。
 配置始终由调用者提供，没有设备默认值。
 
 ``NativeInputError`` 继承 ``QaijiIRError`` 与 ``ValueError``，含 ``code``、``path``；构造记录时，

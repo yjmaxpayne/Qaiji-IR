@@ -8,6 +8,8 @@ from qaiji.core.classical import Conditional, Measure
 
 from .config import ScheduleConfig
 from .model import (
+    NATIVE_SCHEDULE_SCHEMA_CLASSICAL,
+    NATIVE_SCHEDULE_SCHEMA_VERSION,
     ConditionRead,
     ConditionRegion,
     MeasurementEvent,
@@ -39,7 +41,10 @@ class _SchedulingError(ValueError):
 
 
 def _schedule_source(
-    snapshot: _SourceSnapshot, config: ScheduleConfig, groups: tuple[_UnscheduledGroup, ...]
+    snapshot: _SourceSnapshot,
+    config: ScheduleConfig,
+    groups: tuple[_UnscheduledGroup, ...],
+    tracked: tuple[int, ...] = (),
 ) -> NativeScheduleIR:
     """消费与快照配套的规则展开；条件和测量目标直接来自完整源序。"""
     specs = {(spec.kind, spec.qubits): spec for spec in config.operation_specs}
@@ -159,6 +164,9 @@ def _schedule_source(
                 events.append(event)
                 latest[node.target.register.name, node.target.index] = event
     return NativeScheduleIR(
+        schema_version=(
+            NATIVE_SCHEDULE_SCHEMA_CLASSICAL if tracked else NATIVE_SCHEDULE_SCHEMA_VERSION
+        ),
         source_kernel_ref=snapshot.source_kernel_ref,
         num_qubits=snapshot.num_qubits,
         registers=tuple(RegisterDecl(name=reg.name, size=reg.size) for reg in snapshot.cregs),
@@ -167,4 +175,5 @@ def _schedule_source(
         events=tuple(events),
         conditions=tuple(conditions),
         end_ns=cursor,
+        tracked_qubits=tracked,
     )

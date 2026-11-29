@@ -374,7 +374,7 @@ def test_report_group_completion_and_issue_order():
     report = make(
         NativeValidationReport,
         source=fail(issues[0]),
-        rules=fail(issues[1]),
+        rules=make(CheckResult, status="fail", issues=tuple(issues[1:3])),
         hp=fail(issues[3]),
         schedule=fail(issues[5]),
         groups=groups,

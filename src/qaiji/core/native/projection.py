@@ -83,13 +83,22 @@ def _labels(kind: str) -> tuple[str, ...]:
 def qubic_mapping(
     circuit: Circuit, schedule: NativeScheduleIR, config: ScheduleConfig
 ) -> NativeProjection:
-    """重新捕获并认证电路来源，再构造中性操作记录。"""
+    """重新捕获并认证电路来源，再构造中性操作记录。
+
+    记录不携带追踪比特，所以认证通过后仍拒收 `tracked_qubits` 非空的调度。
+    """
     snapshot = _capture_source(circuit)
     candidate = _copy(schedule, NativeScheduleIR, "$")
     configuration = _copy(config, ScheduleConfig, "$")
     report = _validate_snapshot(snapshot, candidate, configuration)
     if not report.valid:
         raise NativeValidationError(report)
+    if candidate.tracked_qubits:
+        _fail(
+            "tracked_qubits",
+            "$.tracked_qubits",
+            "The projection cannot represent tracked conditional frames.",
+        )
     events = {event.operation_index: event for event in candidate.events}
     operations = []
     for index, operation in enumerate(candidate.operations):
