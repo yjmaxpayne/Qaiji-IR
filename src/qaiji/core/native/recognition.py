@@ -27,15 +27,19 @@ def _recognize_group(
     source: SourceLocation,
     group: SourceGroup,
     operations: tuple[NativeOperation, ...],
+    tracked: tuple[int, ...] = (),
 ) -> _RuleCheck:
-    """检查单组切片；调用方负责源组对应关系及完整产物分组。"""
+    """检查单组切片；调用方负责源组对应关系及完整产物分组。
+
+    `tracked` 是追踪条件帧的比特。条件体中，这些比特按无条件产生式消费。
+    """
     name = "MEASURE" if isinstance(node, Measure) else node.gate_type.value
     if group.rule_id != "cz.v1." + name:
         return _RuleCheck(code="rule_id")
     if group.source != source or group.op_stop - group.op_start != len(operations):
         return _RuleCheck(code="rule_instance")
     conditional = source.body_offset is not None
-    cursor = _Cursor(operations, source)
+    cursor = _Cursor(operations, source, tracked)
     if isinstance(node, Measure):
         cursor.slot("MEASURE", (node.qubit,))
         phase = 0.0
@@ -44,7 +48,7 @@ def _recognize_group(
             cursor.frames = {}
         cursor.gate(name, node.qubits, tuple(float(x) for x in node.params))
         cursor.close(node.qubits)
-        phase = _phase_expected(node, conditional)
+        phase = _phase_expected(node, conditional and node.qubits[0] not in tracked)
     if cursor.failure is not None:
         return _RuleCheck(code="rule_instance", operation_index=group.op_start + cursor.failure)
     if cursor.index != len(operations):
@@ -54,24 +58,39 @@ def _recognize_group(
     return _RuleCheck(expected_phase_rad=phase)
 
 
+def _net_frame_qubits(node: Gate, source: SourceLocation) -> frozenset[int]:
+    """按产生式累加条件体门的帧，返回净帧非零的比特。只读源门，不读产物操作。"""
+    cursor = _Cursor((), source)
+    frames = cursor.frames = {}
+    cursor.gate(node.gate_type.value, node.qubits, tuple(float(x) for x in node.params))
+    return frozenset(q for q, frame in frames.items() if frame != 0.0)
+
+
 class _Cursor:
     """直接消费实际槽。只保存首个不符位置，不构造期望操作流。
 
     `frames` 为 None 时按无条件产生式消费。条件体中它记录每个比特的帧：产生式的 RZ 与 Z
-    只累加帧，不消费槽。有帧比特上的 RX90 先按帧平移相位，再消费。
+    只累加帧，不消费槽。有帧比特上的 RX90 先按帧平移相位，再消费。`tracked` 中的比特例外：
+    它们的帧在运行时累加，RX90 的相位也在运行时减去该帧，所以槽保持产生式原值，没有尾部。
     """
 
-    def __init__(self, operations: tuple[NativeOperation, ...], source: SourceLocation) -> None:
+    def __init__(
+        self,
+        operations: tuple[NativeOperation, ...],
+        source: SourceLocation,
+        tracked: tuple[int, ...] = (),
+    ) -> None:
         self.operations = operations
         self.source = source
+        self.tracked = tracked
         self.index = 0
         self.failure: int | None = None
         self.frames: dict[int, float] | None = None
 
     def slot(self, kind: str, qubits: tuple[int, ...], *params: float) -> None:
-        """消费一个产生式槽。条件体中先按帧改写，再检查。"""
+        """消费一个产生式槽。条件体中先按帧改写未追踪比特的槽，再检查。"""
         frames = self.frames
-        if frames is not None:
+        if frames is not None and qubits[0] not in self.tracked:
             q = qubits[0]
             if kind == "Z":
                 frames[q] = frames.get(q, 0.0) + math.pi
@@ -195,10 +214,10 @@ class _Cursor:
             raise ValueError("Unknown source gate kind.")
 
 
-def _phase_expected(node: Gate, conditional: bool) -> float:
-    """单独固定相位表达式，不沿产生式累计或取模。条件体中 Z 的相位为 −π/2。"""
+def _phase_expected(node: Gate, compensated: bool) -> float:
+    """单独固定相位表达式，不沿产生式累计或取模。条件体中以 RX90 补偿的 Z 相位为 −π/2。"""
     name = node.gate_type.value
-    if conditional and name == "Z":
+    if compensated and name == "Z":
         return -math.pi / 2
     if name == "U3":
         _, phi, lam = (float(x) for x in node.params)

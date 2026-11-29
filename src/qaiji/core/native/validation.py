@@ -11,7 +11,7 @@ from .config import ScheduleConfig
 from .diagnostics import CheckResult, GroupEvidence, NativeIssue, NativeValidationReport
 from .matrix import _check_local_matrix
 from .model import NativeScheduleIR, RegisterDecl, SourceLocation, _copy
-from .recognition import _recognize_group
+from .recognition import _net_frame_qubits, _recognize_group
 from .source import _capture_source, _SourceSnapshot
 from .timing import _check_source_layout, _check_timing
 
@@ -66,6 +66,26 @@ def _source_check(snapshot: _SourceSnapshot, schedule: NativeScheduleIR) -> Chec
     return _result(layout.code, layout.path, layout.source, layout.operation_index)
 
 
+def _tracked_check(snapshot: _SourceSnapshot, schedule: NativeScheduleIR) -> CheckResult:
+    """追踪集合非空时，须等于源中至少一个条件体门留下非零净帧的比特集合。
+
+    空集表示全部条件帧都用 RX90 补偿，不做比较。所以两种形式不能在一个程序中混用。
+    """
+    if not schedule.tracked_qubits:
+        return CheckResult(status="not_applicable", issues=())
+    expected: set[int] = set()
+    for gate_index, node in enumerate(snapshot.gates):
+        if not isinstance(node, Conditional):
+            continue
+        for offset, inner in enumerate(node.body):
+            if isinstance(inner, Gate):
+                location = SourceLocation(gate_index=gate_index, body_offset=offset)
+                expected |= _net_frame_qubits(inner, location)
+    if schedule.tracked_qubits != tuple(sorted(expected)):
+        return _result("tracked_mismatch", "$.tracked_qubits")
+    return _result()
+
+
 def _group_evidence(
     snapshot: _SourceSnapshot, schedule: NativeScheduleIR
 ) -> tuple[GroupEvidence, ...]:
@@ -77,7 +97,7 @@ def _group_evidence(
             node = node.body[group.source.body_offset]
         assert isinstance(node, (Gate, Measure))
         operations = schedule.operations[group.op_start : group.op_stop]
-        rule = _recognize_group(node, group.source, group, operations)
+        rule = _recognize_group(node, group.source, group, operations, schedule.tracked_qubits)
         path = f"$.groups[{index}]"
         if rule.code == "rule_id":
             path += ".rule_id"
@@ -85,7 +105,9 @@ def _group_evidence(
             path += ".phase_rad"
         elif rule.operation_index is not None:
             path = f"$.operations[{rule.operation_index}]"
-        hp = _check_local_matrix(node, operations, group.source.body_offset is not None)
+        hp = _check_local_matrix(
+            node, operations, group.source.body_offset is not None, schedule.tracked_qubits
+        )
         hp_result = (
             _result(hp.code, f"$.groups[{index}]", group.source)
             if hp.code is not None
@@ -120,7 +142,7 @@ def _validate_snapshot(
             all_results_ready_ns=None,
         )
     groups = _group_evidence(snapshot, schedule)
-    rules = _aggregate(tuple(group.rule for group in groups))
+    rules = _aggregate((_tracked_check(snapshot, schedule), *(group.rule for group in groups)))
     hp = _aggregate(tuple(group.hp for group in groups))
     timing = _check_timing(snapshot, schedule, config)
     schedule_result = _result(timing.code, timing.path, timing.source, timing.operation_index)

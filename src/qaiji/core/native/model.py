@@ -377,6 +377,7 @@ class NativeScheduleIR:
     ruleset_version: str = NATIVE_RULESET_VERSION
     classical_vars: tuple[ClassicalVar, ...] = ()
     assignments: tuple[ClassicalAssignment, ...] = ()
+    tracked_qubits: tuple[int, ...] = ()
     __hash__: ClassVar[Any] = None
 
     def to_json(self) -> str:
@@ -416,6 +417,7 @@ class NativeScheduleIR:
         ):
             _set(self, name, _objects(cls))
         _set(self, "classical_vars", lambda v, p: _sequence(v, p, _classical_var))
+        _set(self, "tracked_qubits", _qubits)
         # 字面量须等于规范字面量，不静默改写：旧字面量含经典特性报 SCHEMA，新字面量不含则报
         # NON_CANONICAL。
         if self.schema_version != _schema_literal(self):
@@ -432,10 +434,11 @@ class NativeScheduleIR:
 
 
 def _has_classical_features(schedule: NativeScheduleIR) -> bool:
-    """判定调度是否含经典变量、经典赋值或谓词条件；字面量选择与规范性检查都只调用本函数。"""
+    """判定调度是否含经典变量、经典赋值、追踪比特或谓词条件；字面量选择与规范性检查都只调用本函数。"""
     return bool(
         schedule.classical_vars
         or schedule.assignments
+        or schedule.tracked_qubits
         or any(region.predicate is not None for region in schedule.conditions)
     )
 
@@ -459,6 +462,11 @@ def _schedule_graph(schedule: NativeScheduleIR) -> None:
                 _fail(
                     "qubit_range", f"$.operations[{i}].qubits[{j}]", "Qubit outside the schedule."
                 )
+    for i, qubit in enumerate(schedule.tracked_qubits):
+        if qubit >= schedule.num_qubits:
+            _fail("qubit_range", f"$.tracked_qubits[{i}]", "Qubit outside the schedule.")
+    if list(schedule.tracked_qubits) != sorted(set(schedule.tracked_qubits)):
+        _fail("tracked_order", "$.tracked_qubits", "Tracked qubits must be sorted and distinct.")
     _group_graph(schedule)
     _event_graph(schedule, registers)
     _condition_graph(schedule, registers)

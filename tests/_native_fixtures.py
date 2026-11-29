@@ -74,6 +74,7 @@ FIELDS = {
         "end_ns",
         "classical_vars",
         "assignments",
+        "tracked_qubits",
     ),
     QubitResource: ("qubit", "resource"),
     OperationSpec: ("kind", "qubits", "duration_ns", "resources", "result_latency_ns"),

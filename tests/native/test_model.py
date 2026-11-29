@@ -65,6 +65,7 @@ def test_all_value_construction_protocol(cls):
             (ConditionRegion, "predicate"),
             (NativeScheduleIR, "classical_vars"),
             (NativeScheduleIR, "assignments"),
+            (NativeScheduleIR, "tracked_qubits"),
         ):
             # 经典字段可省：省去即为不含经典特性的旧形式。
             assert not getattr(cls(**kwargs), field)

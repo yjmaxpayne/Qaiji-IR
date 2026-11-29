@@ -115,6 +115,7 @@ def v1_document():
             "at_ns": 70,
         }
     ]
+    document["tracked_qubits"] = []
     region = document["conditions"][0]
     for key in ("register_name", "width", "value"):
         del region[key]
@@ -174,6 +175,7 @@ def test_v1_document_without_features_is_non_canonical():
     document["schema_version"] = V1
     document["classical_vars"] = []
     document["assignments"] = []
+    document["tracked_qubits"] = []
     reject(document, "NON_CANONICAL", "$.schema_version")
 
 
@@ -271,3 +273,54 @@ def test_fixed_constant_round_trips():
     schedule = NativeScheduleIR.from_json(canonical(document))
     assert schedule.assignments[0].expr == Const(3, FixedType(2, 0, signed=False))
     assert schedule.to_json() == canonical(document)
+
+
+def tracked_document(qubits):
+    """在 v0 文档中只加入追踪比特，不加入其他经典特性。"""
+    document = v0_document()
+    document["schema_version"] = V1
+    document["classical_vars"] = []
+    document["assignments"] = []
+    document["tracked_qubits"] = qubits
+    return document
+
+
+def test_tracked_qubits_roundtrip_byte_for_byte():
+    """只有追踪比特时也取 v1；重编码与输入的规范字节一致。"""
+    text = canonical(tracked_document([0, 1]))
+    schedule = NativeScheduleIR.from_json(text)
+    assert schedule.tracked_qubits == (0, 1)
+    assert schedule.to_json() == text
+
+
+def test_tracked_qubits_require_v1():
+    """给 v0 对象加入追踪比特时报错，不静默升级字面量。"""
+    schedule = NativeScheduleIR.from_json(canonical(v0_document()))
+    assert schedule.tracked_qubits == ()
+    with pytest.raises(NativeInputError) as caught:
+        replace(schedule, tracked_qubits=(1,))
+    assert (caught.value.code, caught.value.path) == ("SCHEMA", "$.schema_version")
+
+
+def test_tracked_qubits_key_follows_the_literal():
+    """v0 文档不得带追踪比特的键，v1 文档不得缺这个键。"""
+    in_v0 = v0_document()
+    in_v0["tracked_qubits"] = []
+    reject(in_v0, "keys", "$")
+    missing = tracked_document([1])
+    del missing["tracked_qubits"]
+    reject(missing, "keys", "$")
+
+
+@pytest.mark.parametrize(
+    ("qubits", "code", "path"),
+    [
+        ([1, 0], "tracked_order", "$.tracked_qubits"),
+        ([1, 1], "tracked_order", "$.tracked_qubits"),
+        ([0, 2], "qubit_range", "$.tracked_qubits[1]"),
+        ([True], "integer", "$.tracked_qubits[0]"),
+    ],
+)
+def test_tracked_qubits_are_sorted_unique_and_in_range(qubits, code, path):
+    """同一集合只有一种写法，每个元素都是程序中的比特。"""
+    reject(tracked_document(qubits), code, path)

@@ -95,6 +95,7 @@ _SCHEMA: dict[type, dict[str, Any]] = {
         "end_ns": None,
         "classical_vars": (ClassicalVar,),
         "assignments": (ClassicalAssignment,),
+        "tracked_qubits": None,
     },
 }
 # 经典记录的字段表；类型与表达式按标签选记录，标签与字段名同 L1 经典段。
@@ -119,7 +120,7 @@ _TAGS = {cls: tag for union in (_TYPE, _EXPR) for tag, cls in union.items()}
 # 旧字面量文档没有这些键；新字面量文档的字段集是完整的 _SCHEMA。
 _CLASSICAL_KEYS: dict[type, frozenset[str]] = {
     ConditionRegion: frozenset({"predicate"}),
-    NativeScheduleIR: frozenset({"classical_vars", "assignments"}),
+    NativeScheduleIR: frozenset({"classical_vars", "assignments", "tracked_qubits"}),
 }
 
 # Keys written only when the value is not None; an explicit null is rejected.
