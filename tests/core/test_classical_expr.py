@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import subprocess
+import sys
 
 import pytest
 
@@ -511,6 +513,156 @@ def test_fproc_register_rejects_blank_or_non_text_keys(key: object, error: type)
         FprocRegister("extern", key)  # type: ignore[arg-type]
     other = TypeError if error is ValueError else ValueError
     assert not isinstance(raised.value, other)
+
+
+# ---- 构造时的整数规则 ----
+
+
+class _Index:
+    """只实现 ``__index__`` 的整数对象。"""
+
+    def __init__(self, value: int) -> None:
+        self._value = value
+
+    def __index__(self) -> int:
+        return self._value
+
+    def __lt__(self, other: int) -> bool:
+        return self._value < other
+
+    def __le__(self, other: int) -> bool:
+        return self._value <= other
+
+    def __ge__(self, other: int) -> bool:
+        return self._value >= other
+
+
+@pytest.mark.parametrize(
+    ("build", "field", "expected"),
+    [
+        pytest.param(lambda: Const(True, BIT), "value", 1, id="boolean-value"),  # type: ignore[arg-type]
+        pytest.param(lambda: Const(_Index(7), U8), "value", 7, id="index-value"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(True, 0), "width", 1, id="boolean-width"),
+        pytest.param(lambda: FixedType(_Index(8), 0), "width", 8, id="index-width"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8, _Index(3)), "frac_bits", 3, id="index-fraction"),  # type: ignore[arg-type]
+        pytest.param(lambda: TimeType(_Index(5)), "width", 5, id="index-time-width"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8, 0, 1), "signed", True, id="signed-one"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8, 0, 0), "signed", False, id="signed-zero"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8, 0, _Index(0)), "signed", False, id="signed-index"),  # type: ignore[arg-type]
+    ],
+)
+def test_integer_like_fields_are_stored_as_integers(build, field: str, expected) -> None:
+    """相等的节点须有相同的字段类型，否则写出的文本与字节不同。"""
+    stored = getattr(build(), field)
+    assert (type(stored), stored) == (type(expected), expected)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: Const(1.0, BIT), id="float-value"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8.0, 0), id="float-width"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8, 0.0), id="float-fraction"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8, 0, 1.0), id="float-signed"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8, 0, "no"), id="text-signed"),  # type: ignore[arg-type]
+        pytest.param(lambda: FixedType(8, 0, None), id="none-signed"),  # type: ignore[arg-type]
+        pytest.param(lambda: TimeType(4.0), id="float-time-width"),  # type: ignore[arg-type]
+    ],
+)
+def test_non_integer_fields_are_rejected(build) -> None:
+    with pytest.raises(TypeError, match="cannot be interpreted as an integer"):
+        build()
+
+
+@pytest.mark.parametrize(
+    "signed",
+    [
+        pytest.param(2, id="two"),
+        pytest.param(-1, id="minus-one"),
+        pytest.param(10**5000, id="many-digits"),
+    ],
+)
+def test_signedness_outside_zero_and_one_is_rejected(signed: int) -> None:
+    with pytest.raises(ClassicalTypeError, match="signed must be 0 or 1"):
+        FixedType(8, 0, signed)  # type: ignore[arg-type]
+
+
+# ---- 范围检查不构造 2 的位宽次幂 ----
+
+
+@pytest.mark.parametrize(
+    ("kind", "low", "high"),
+    [
+        (FixedType(1, 0, True), -1, 0),
+        (FixedType(2, 0, True), -2, 1),
+        (FixedType(3, 0, True), -4, 3),
+        (FixedType(1, 0, False), 0, 1),
+        (FixedType(2, 0, False), 0, 3),
+        (FixedType(3, 0, False), 0, 7),
+        (TimeType(1), 0, 1),
+        (TimeType(2), 0, 3),
+        (TimeType(3), 0, 7),
+        (BIT, 0, 1),
+    ],
+)
+def test_every_small_constant_is_checked_against_hand_written_bounds(kind, low, high) -> None:
+    for value in range(-10, 11):
+        if low <= value <= high:
+            assert Const(value, kind).value == value
+        else:
+            with pytest.raises(ClassicalTypeError, match="does not fit"):
+                Const(value, kind)
+
+
+_HUGE_WIDTH_SCRIPT = """
+import resource, sys
+resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+from qaiji.core.classical_expr import ClassicalTypeError, Const, FixedType, TimeType
+base, exponent = map(int, sys.argv[1:])
+width = base**exponent
+signed, unsigned, time = FixedType(width, 0), FixedType(width, 0, False), TimeType(width)
+for value, kind in ((5, signed), (-5, signed), (5, unsigned), (5, time), (-1, unsigned), (-1, time)):
+    try:
+        print("accepted", Const(value, kind).value)
+    except Exception as error:
+        print(type(error).__name__)
+"""
+
+
+@pytest.mark.parametrize("exponent", [18, 30, 5000])
+def test_huge_widths_are_checked_without_building_bounds(exponent: int) -> None:
+    """超大位宽在限制内存与时间的子进程中检查，失败时不影响测试进程。"""
+    finished = subprocess.run(
+        [sys.executable, "-c", _HUGE_WIDTH_SCRIPT, "10", str(exponent)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert finished.stdout.splitlines() == [
+        "accepted 5",
+        "accepted -5",
+        "accepted 5",
+        "accepted 5",
+        "ClassicalTypeError",
+        "ClassicalTypeError",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        pytest.param(2**64, "18446744073709551616", id="65-bits"),
+        pytest.param(10**5000, "16610-bit", id="many-digits"),
+        pytest.param(-(10**5000), "16610-bit", id="many-negative-digits"),
+    ],
+)
+def test_range_error_omits_the_bounds_and_survives_huge_values(value: int, shown: str) -> None:
+    with pytest.raises(ClassicalTypeError, match="does not fit") as raised:
+        Const(value, FixedType(64, 0, False))
+    assert shown in str(raised.value)
+    # 无符号 64 位的上界。
+    assert "18446744073709551615" not in str(raised.value)
 
 
 def test_fproc_register_is_exported_from_core() -> None:

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from dataclasses import KW_ONLY, dataclass, field, fields, replace
 from typing import Any, Never
 
@@ -22,6 +23,7 @@ from qaiji.core.classical_expr import (
     Binary,
     BitType,
     ClassicalExpr,
+    ClassicalTypeError,
     Const,
     FixedType,
     Not,
@@ -98,7 +100,10 @@ class ConditionalTemplate:
     bit: BitRef | None = None
     _: KW_ONLY
     predicate: ClassicalExpr | None = None
-    """结果类型须为 ``BitType`` 的经典表达式；名字按迭代改名后再检查类型。"""
+    """结果类型须为 ``BitType`` 的经典表达式。
+
+    构造 :class:`LoopedCircuit` 时按原名检查类型，``expand()`` 再把循环内名字改名。
+    """
 
     def __post_init__(self) -> None:
         if self.predicate is not None:
@@ -191,6 +196,9 @@ class LoopedCircuit:
         ...                    SourceSpan(1, 0, 1, 0))
         >>> len(LoopedCircuit(2, (), (loop,)).expand().circuit.gates)
         2
+
+    Raises:
+        LoopedCircuitError: 谓词的类型不合法，或谓词可见的寄存器与变量的声明不合法（如重名）。
     """
 
     num_qubits: int
@@ -214,7 +222,8 @@ class LoopedCircuit:
             return Conditional(condition.register, condition.value, node.body, condition.bit_index)
         if not isinstance(node, BoundedLoop):
             return node
-        registers, variables = self.cregs + node.registers, self.cvars + node.cvars
+        registers = (*self.cregs, *node.registers)
+        variables = (*self.cvars, *node.cvars)
         body = list(node.body)
         for position, template in enumerate(body):
             if not isinstance(template, ConditionalTemplate) or template.predicate is None:
@@ -238,12 +247,15 @@ class LoopedCircuit:
         相同。表达式、谓词与赋值目标中的循环内名字 ``n`` 与 ``n[i]`` 改写为 ``n__k`` 与
         ``n__k[i]``；顶层寄存器与顶层变量不改名。
 
+        赋值的目标与表达式只能使用可见的名字：顶层名字，以及赋值所在循环声明的名字。展开名
+        不可见。迭代 0 次的循环也检查。
+
         Returns:
             平坦电路，以及与 ``circuit.gates`` 对齐的来源。
 
         Raises:
             LoopedCircuitError: 展开名与已声明名称或其他展开名相同，循环寄存器或循环变量与
-                顶层寄存器或顶层变量同名，或循环体引用未声明的寄存器。
+                顶层寄存器或顶层变量同名，循环体引用未声明的寄存器，或赋值使用不可见的名字。
             ValueError: 门、测量、条件体或赋值不合法，例如比特越界（由 ``Circuit``、``Gate``、
                 ``ClassicalBit`` 校验）。
             ClassicalTypeError: 谓词或赋值表达式的类型不合法。
@@ -254,6 +266,7 @@ class LoopedCircuit:
         for variable in self.cvars:
             circuit.add_classical_var(variable)
         scopes = self._declare_loop_registers(circuit)
+        self._check_assignment_scopes()
 
         provenance: list[OperationProvenance] = []
         for position, node in enumerate(self.operations):
@@ -272,6 +285,18 @@ class LoopedCircuit:
             provenance.append(OperationProvenance(region_id, None))
         return ExpandedCircuit(circuit, tuple(provenance))
 
+    def _check_assignment_scopes(self) -> None:
+        """检查每个赋值的目标与表达式只使用可见的名字，与迭代次数无关。"""
+        top_level = _declared_names(self.cregs, self.cvars)
+        for node in self.operations:
+            if isinstance(node, BoundedLoop):
+                visible = top_level | _declared_names(node.registers, node.cvars)
+                for template in node.body:
+                    if isinstance(template, ClassicalAssignTemplate):
+                        _check_names(template, visible)
+            elif isinstance(node, ClassicalAssign):
+                _check_names(node, top_level)
+
     def _declare_loop_registers(
         self, circuit: Circuit
     ) -> dict[tuple[int, int], tuple[dict[str, ClassicalRegister], dict[str, str]]]:
@@ -280,7 +305,7 @@ class LoopedCircuit:
         改名表只含循环内声明的名字，所以顶层寄存器与顶层变量在表达式中保持原名。
         """
         top_level = {register.name: register for register in self.cregs}
-        top_names = set(top_level) | {variable.name for variable in self.cvars}
+        top_names = _declared_names(self.cregs, self.cvars)
         loops = [
             (position, node)
             for position, node in enumerate(self.operations)
@@ -288,9 +313,10 @@ class LoopedCircuit:
         ]
         for _, loop in loops:
             for register in loop.registers:
-                if register.name in top_level:
+                if register.name in top_names:
                     raise LoopedCircuitError(
-                        f"Loop register {register.name!r} has the name of a top-level register"
+                        f"Loop register {register.name!r} has the name of a top-level "
+                        "register or variable"
                     )
             for variable in loop.cvars:
                 if variable.name in top_names:
@@ -329,12 +355,26 @@ class LoopedCircuit:
         不含经典特性的电路写 ``qaiji.looped_circuit/0.1``，字节与只支持 0.1 时相同。含经典
         变量、经典赋值或谓词条件的电路写 ``qaiji.looped_circuit/0.2``：顶层与循环节点加
         ``cvars``，条件节点加 ``predicate``，赋值节点为 ``assign``。表达式与类型的标签同 L2。
-        浮点参数写成 binary64 十六进制。``span`` 写入输出，尽管它不参与相等比较。
+        浮点参数写成 binary64 十六进制。``span`` 写入输出，尽管它不参与相等比较。0.2 的输出
+        在返回前经 :meth:`from_json` 解码一次。
 
         Returns:
             UTF-8 字节；同一电路在任何进程中得到相同字节。
+
+        Raises:
+            LoopedCircuitError: 含经典特性的电路无法编码，或 :meth:`from_json` 拒收编码结果，
+                例如表达式嵌套过深，或整数超出解析器的范围。
         """
-        v2 = _has_classical_features(self)
+        if not _has_classical_features(self):
+            return canonical_json(self._tree(False))
+        try:
+            data = canonical_json(self._tree(True))
+            LoopedCircuit.from_json(data)
+        except (ValueError, RecursionError) as exc:
+            raise LoopedCircuitError(f"circuit cannot be encoded: {exc}") from exc
+        return data
+
+    def _tree(self, v2: bool) -> dict[str, Any]:
         tree: dict[str, Any] = {
             "schema": LOOPED_CIRCUIT_SCHEMA_V2 if v2 else LOOPED_CIRCUIT_SCHEMA,
             "num_qubits": self.num_qubits,
@@ -343,7 +383,7 @@ class LoopedCircuit:
         }
         if v2:
             tree["cvars"] = [_variable_tree(variable) for variable in self.cvars]
-        return canonical_json(tree)
+        return tree
 
     @classmethod
     def from_json(cls, data: bytes) -> LoopedCircuit:
@@ -359,7 +399,8 @@ class LoopedCircuit:
         Raises:
             LoopedCircuitError: 严格解析器拒收文档（重复键、嵌套过深、非整数数值等），schema
                 不同，某个对象有未知键或缺键，字段类型或值不合法，参数非有限，
-                循环迭代数超过上限，或 0.2 文档在归一后不含经典特性。
+                循环迭代数超过上限，谓词的类型或作用域不合法，0.2 文档在归一后不含经典特性，
+                或归一改变了 0.2 文档的操作。
         """
         try:
             tree = parse_json(data)
@@ -376,14 +417,13 @@ class LoopedCircuit:
         tree = _object("circuit", tree, keys)
         table = _KEYS_V2 if v2 else _KEYS
         try:
-            circuit = cls(
-                _int("num_qubits", tree["num_qubits"]),
-                tuple(_register_of(item) for item in _list("cregs", tree["cregs"])),
-                tuple(
-                    _operation_of(item, table) for item in _list("operations", tree["operations"])
-                ),
-                tuple(_variable_of(item) for item in _list("cvars", tree.get("cvars", []))),
+            num_qubits = _int("num_qubits", tree["num_qubits"])
+            cregs = tuple(_register_of(item) for item in _list("cregs", tree["cregs"]))
+            operations = tuple(
+                _operation_of(item, table) for item in _list("operations", tree["operations"])
             )
+            cvars = tuple(_variable_of(item) for item in _list("cvars", tree.get("cvars", [])))
+            circuit = cls(num_qubits, cregs, operations, cvars)
         except LoopedCircuitError:
             raise
         except (ValueError, TypeError, KeyError) as exc:
@@ -393,6 +433,11 @@ class LoopedCircuit:
                 f"{LOOPED_CIRCUIT_SCHEMA_V2!r} document has no classical features after "
                 f"normalization; write {LOOPED_CIRCUIT_SCHEMA!r}"
             )
+        if v2 and circuit.operations != operations:
+            raise LoopedCircuitError(
+                f"normalization changes the operations of the {LOOPED_CIRCUIT_SCHEMA_V2!r} "
+                "document; write each condition in its equality form if it has one"
+            )
         return circuit
 
 
@@ -400,6 +445,30 @@ def _is_classical(node: Operation | BodyNode) -> bool:
     if isinstance(node, ClassicalAssign | ClassicalAssignTemplate):
         return True
     return isinstance(node, Conditional | ConditionalTemplate) and node.predicate is not None
+
+
+def _declared_names(
+    registers: tuple[ClassicalRegister, ...], variables: tuple[ClassicalVar, ...]
+) -> set[str]:
+    return {register.name for register in registers} | {variable.name for variable in variables}
+
+
+def _names_in(expr: ClassicalExpr) -> Iterator[str]:
+    """按从左到右的顺序给出表达式中的变量名。"""
+    if isinstance(expr, Var):
+        yield expr.name
+    elif isinstance(expr, Not):
+        yield from _names_in(expr.operand)
+    elif isinstance(expr, Binary):
+        yield from _names_in(expr.lhs)
+        yield from _names_in(expr.rhs)
+
+
+def _check_names(node: ClassicalAssign | ClassicalAssignTemplate, visible: set[str]) -> None:
+    """完整名字与 ``[`` 之前的部分都不可见时，抛 ``LoopedCircuitError``。"""
+    for name in (node.target, *_names_in(node.expr)):
+        if name not in visible and name.partition("[")[0] not in visible:
+            raise LoopedCircuitError(f"Assignment uses {name!r}, which is not in its scope")
 
 
 def _has_classical_features(circuit: LoopedCircuit) -> bool:
@@ -421,14 +490,18 @@ def _normal_condition(
 ) -> Conditional:
     """经 :class:`Circuit` 的公开接口检查并归一谓词，返回体为空的条件。
 
-    归一规则只在 :meth:`Circuit.add_conditional` 中；此处只声明可见的名字。
+    归一规则只在 :meth:`Circuit.add_conditional` 中；此处只声明可见的名字，并把
+    :class:`Circuit` 的错误转为 ``LoopedCircuitError``。
     """
     scratch = Circuit(1)
-    for register in registers:
-        scratch.add_register(register)
-    for variable in variables:
-        scratch.add_classical_var(variable)
-    scratch.add_conditional(Conditional(None, None, (), predicate=predicate))
+    try:
+        for register in registers:
+            scratch.add_register(register)
+        for variable in variables:
+            scratch.add_classical_var(variable)
+        scratch.add_conditional(Conditional(None, None, (), predicate=predicate))
+    except (ValueError, ClassicalTypeError) as exc:
+        raise LoopedCircuitError(f"invalid condition predicate: {exc}") from exc
     condition = scratch.gates[-1]
     assert isinstance(condition, Conditional)
     return condition

@@ -42,6 +42,18 @@ class ClassicalTypeError(QaijiIRError, TypeError):
     """经典表达式的操作数类型不一致、变量未声明，或值超出声明类型的范围。"""
 
 
+def _store_integers(instance: object, *names: str) -> None:
+    """把冻结实例的整数类字段存为 ``int``，非整数抛 ``TypeError``。"""
+    for name in names:
+        object.__setattr__(instance, name, operator.index(getattr(instance, name)))
+
+
+def _shown(value: int) -> str:
+    """返回消息中的整数；长整数只写位数，因为解释器限制十进制转换的长度。"""
+    bits = value.bit_length()
+    return str(value) if bits <= 256 else f"<{bits}-bit integer>"
+
+
 @dataclass(frozen=True, slots=True)
 class BitType:
     """单个比特，取值 0 或 1。"""
@@ -54,6 +66,11 @@ class FixedType:
     Example:
         >>> FixedType(8, 0).signed
         True
+
+    Raises:
+        TypeError: 某个字段不是整数。
+        ValueError: ``width`` 小于 1，或 ``frac_bits`` 为负。
+        ClassicalTypeError: ``signed`` 不等于 0 或 1。
     """
 
     width: int
@@ -61,21 +78,31 @@ class FixedType:
     signed: bool = True
 
     def __post_init__(self) -> None:
+        _store_integers(self, "width", "frac_bits", "signed")
         if self.width < 1:
-            raise ValueError(f"width must be at least 1, got {self.width}")
+            raise ValueError(f"width must be at least 1, got {_shown(self.width)}")
         if self.frac_bits < 0:
-            raise ValueError(f"frac_bits must not be negative, got {self.frac_bits}")
+            raise ValueError(f"frac_bits must not be negative, got {_shown(self.frac_bits)}")
+        if self.signed not in (0, 1):
+            raise ClassicalTypeError(f"signed must be 0 or 1, got {_shown(self.signed)}")
+        object.__setattr__(self, "signed", bool(self.signed))
 
 
 @dataclass(frozen=True, slots=True)
 class TimeType:
-    """无符号时间字，单位为 ns 整数。"""
+    """无符号时间字，单位为 ns 整数。
+
+    Raises:
+        TypeError: ``width`` 不是整数。
+        ValueError: ``width`` 小于 1。
+    """
 
     width: int
 
     def __post_init__(self) -> None:
+        _store_integers(self, "width")
         if self.width < 1:
-            raise ValueError(f"width must be at least 1, got {self.width}")
+            raise ValueError(f"width must be at least 1, got {_shown(self.width)}")
 
 
 ClassicalType = BitType | FixedType | TimeType
@@ -117,10 +144,16 @@ def _bounds(kind: ClassicalType) -> tuple[int, int]:
 
 
 def _check_fits(value: int, kind: ClassicalType) -> None:
-    """值超出类型范围时抛 ``ClassicalTypeError``。"""
-    low, high = _bounds(kind)
-    if not low <= value <= high:
-        raise ClassicalTypeError(f"value {value} does not fit {kind} (range [{low}, {high}])")
+    """值超出类型范围时抛 ``ClassicalTypeError``。只比较位数，所以位宽不受内存限制。"""
+    code = operator.index(value)
+    signed = isinstance(kind, FixedType) and kind.signed
+    width = _width(kind)
+    magnitude = ~code if signed and code < 0 else code
+    if magnitude < 0 or magnitude.bit_length() > width - signed:
+        raise ClassicalTypeError(
+            f"value {_shown(code)} does not fit {'signed' if signed else 'unsigned'} "
+            f"{type(kind).__name__} of width {_shown(width)}"
+        )
 
 
 def _wrap(value: int, kind: ClassicalType) -> int:
@@ -134,6 +167,7 @@ class Const:
     """常量。``value`` 为存储码，构造时检查是否在 ``type`` 的范围内。
 
     Raises:
+        TypeError: ``value`` 不是整数。
         ClassicalTypeError: ``value`` 超出 ``type`` 的范围。
     """
 
@@ -141,6 +175,7 @@ class Const:
     type: ClassicalType
 
     def __post_init__(self) -> None:
+        _store_integers(self, "value")
         _check_fits(self.value, self.type)
 
 

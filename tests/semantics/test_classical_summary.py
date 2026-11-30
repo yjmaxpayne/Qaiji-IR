@@ -9,6 +9,7 @@ from collections.abc import Iterable
 import pytest
 
 from factories import bell_circuit, feedforward_circuit
+from qaiji.codec import parse_qasm3, to_qasm3
 from qaiji.core.circuit import Circuit, Gate, GateType
 from qaiji.core.classical import (
     ClassicalAssign,
@@ -289,12 +290,36 @@ def test_equal_nodes_share_an_identity(left, right):
     assert canonical_summary_hash(_summary(left)) == canonical_summary_hash(_summary(right))
 
 
+def test_boolean_constant_normalizes_to_an_integer_condition():
+    """归一后的条件与整数常量的条件相等，所以身份与写出的文本也须相同。"""
+    circuits = []
+    for value in (True, 1):
+        predicate = Binary("EQ", Var("f"), Const(value, BIT))
+        circuits.append(_build((), (Measure(0, ClassicalBit(F, 0)), _when(predicate))))
+    boolean, integer = circuits
+
+    stored = boolean.gates[-1]
+    assert (type(stored.value), stored.value) == (int, 1)
+    assert boolean == integer
+    assert compute_kernel_ref(boolean) == compute_kernel_ref(integer)
+    assert parse_qasm3(to_qasm3(boolean)).circuit == boolean
+
+
+def _constant_with_float_value() -> Const:
+    """先合法构造，再绕过构造函数改常数值，使编码器收到非整数。"""
+    constant = Const(1, BIT)
+    object.__setattr__(constant, "value", 1.0)
+    return constant
+
+
 @pytest.mark.parametrize(
     ("expr", "message"),
     [
         pytest.param("m[0]", "Cannot encode str as a classical expression", id="expression"),
         pytest.param(Not("m[0]"), "Cannot encode str as a classical expression", id="nested"),
-        pytest.param(Const(1.0, BIT), "cannot be interpreted as an integer", id="constant"),
+        pytest.param(
+            _constant_with_float_value(), "cannot be interpreted as an integer", id="constant"
+        ),
     ],
 )
 def test_unknown_expression_content_is_rejected(expr, message):

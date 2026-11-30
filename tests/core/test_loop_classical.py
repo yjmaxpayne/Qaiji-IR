@@ -3,6 +3,7 @@
 """循环电路中的经典变量、经典赋值与谓词：逐迭代改名、归一与 JSON 版本。"""
 
 import json
+import re
 
 import pytest
 
@@ -15,7 +16,16 @@ from qaiji.core.classical import (
     ClassicalVar,
     Conditional,
 )
-from qaiji.core.classical_expr import Binary, BitType, Const, FixedType, Var, evaluate
+from qaiji.core.classical_expr import (
+    Binary,
+    BitType,
+    Const,
+    FixedType,
+    Not,
+    TimeType,
+    Var,
+    evaluate,
+)
 from qaiji.core.loop import (
     BoundedLoop,
     ClassicalAssignTemplate,
@@ -245,6 +255,376 @@ def test_0_1_document_with_a_classical_key_is_rejected():
 
     with pytest.raises(LoopedCircuitError, match="unknown"):
         LoopedCircuit.from_json(canonical_json(tree))
+
+
+BIT = BitType()
+S, T = ClassicalVar("s", BIT), ClassicalVar("t", BIT)
+ONE_BIT = ClassicalRegister("m", 1)
+GATE_TREE = {"kind": "gate", "gate_type": "X", "qubits": [0], "params": []}
+
+
+def _when(predicate) -> ConditionalTemplate:
+    return ConditionalTemplate(None, None, (X0,), predicate=predicate)
+
+
+def _document(**changes) -> bytes:
+    """手写的 0.2 文档：一个顶层变量 ``s``，其余字段由参数替换。"""
+    tree = {
+        "schema": "qaiji.looped_circuit/0.2",
+        "num_qubits": 1,
+        "cregs": [],
+        "cvars": [{"name": "s", "type": {"kind": "bit"}}],
+        "operations": [],
+    }
+    return canonical_json({**tree, **changes})
+
+
+@pytest.mark.parametrize(
+    "looped",
+    [
+        pytest.param(LoopedCircuit(1, (), (), (S,)), id="top-level-variable"),
+        pytest.param(LoopedCircuit(1, (), (_loop((), cvars=(S,)),)), id="loop-variable"),
+        pytest.param(
+            LoopedCircuit(
+                1,
+                (),
+                (
+                    _loop(
+                        (_when(Binary("XOR", Var("m[0]"), Var("m[1]"))),),
+                        registers=(ClassicalRegister("m", 2),),
+                    ),
+                ),
+            ),
+            id="loop-predicate",
+        ),
+    ],
+)
+def test_each_classical_feature_alone_selects_0_2(looped):
+    """每种特性单独出现时都须写 0.2，否则该特性会从文档中丢失。"""
+    data = looped.to_json()
+
+    assert json.loads(data)["schema"] == "qaiji.looped_circuit/0.2"
+    assert LoopedCircuit.from_json(data) == looped
+
+
+def test_time_variable_round_trips():
+    data = _document(cvars=[{"name": "w", "type": {"kind": "time", "width": 24}}])
+
+    looped = LoopedCircuit.from_json(data)
+
+    assert looped.cvars == (ClassicalVar("w", TimeType(24)),)
+    assert looped.to_json() == data
+
+
+@pytest.mark.parametrize(
+    ("value", "kind", "message"),
+    [
+        (True, {"kind": "bit"}, "const value must be int"),
+        (
+            1,
+            {"kind": "fixed", "width": "4", "frac_bits": 0, "signed": False},
+            "fixed width must be int",
+        ),
+        (
+            1,
+            {"kind": "fixed", "width": 4, "frac_bits": 0, "signed": 1},
+            "fixed signed must be bool",
+        ),
+    ],
+    ids=["boolean-value", "text-width", "integer-signed"],
+)
+def test_scalar_fields_of_a_wrong_type_are_rejected(value, kind, message):
+    """解码器检查 JSON 的字段类型，不依赖构造函数的整数规则。"""
+    constant = {"kind": "const", "value": value, "type": kind}
+    data = _document(operations=[{"kind": "assign", "target": "s", "expr": constant}])
+
+    with pytest.raises(LoopedCircuitError, match=message):
+        LoopedCircuit.from_json(data)
+
+
+@pytest.mark.parametrize("place", ["top-level", "loop"])
+def test_document_changed_by_normalization_is_rejected(place):
+    """可归一的谓词只能写成等值形式。文档含其他经典特性时也是如此。"""
+    condition = {
+        "kind": "if",
+        "register": None,
+        "value": None,
+        "bit": None,
+        "predicate": {"kind": "var", "name": "c"},
+        "body": [GATE_TREE],
+    }
+    loop = {
+        "kind": "loop",
+        "variable": "i",
+        "start": 0,
+        "stop": 1,
+        "registers": [],
+        "cvars": [],
+        "body": [condition],
+        "span": {"line": 1, "column": 0, "end_line": 1, "end_column": 1},
+    }
+    operation = condition if place == "top-level" else loop
+    data = _document(cregs=[{"name": "c", "size": 1}], operations=[operation])
+
+    with pytest.raises(LoopedCircuitError, match="normalization changes"):
+        LoopedCircuit.from_json(data)
+
+
+# ---- 编码器只写出解码器接受的 0.2 文档 ----
+
+
+def _xor_chain(operators: int):
+    """左嵌套的 XOR 链；每个运算符使 JSON 多一层。"""
+    expr = Var("s")
+    for _ in range(operators):
+        expr = Binary("XOR", expr, Var("s"))
+    return expr
+
+
+@pytest.mark.parametrize(
+    ("build", "deepest"),
+    [
+        # 解析器接受 32 层。根、operations、assign 占 3 层，最深的变量占 1 层。
+        pytest.param(lambda expr: ClassicalAssign("s", expr), 28, id="assignment"),
+        # 根、operations、loop、body、if 占 5 层，最深的变量占 1 层。
+        pytest.param(lambda expr: _loop((_when(expr),)), 26, id="loop-predicate"),
+    ],
+)
+def test_expression_depth_limit_of_the_encoder(build, deepest):
+    accepted = LoopedCircuit(1, (), (build(_xor_chain(deepest)),), (S,))
+    rejected = LoopedCircuit(1, (), (build(_xor_chain(deepest + 1)),), (S,))
+
+    assert LoopedCircuit.from_json(accepted.to_json()) == accepted
+    with pytest.raises(LoopedCircuitError, match="DEPTH"):
+        rejected.to_json()
+
+
+def _equality(value, size: int) -> tuple[ClassicalRegister, Conditional]:
+    register = ClassicalRegister("c", size)
+    return register, Conditional(register, value, (Gate(GateType.X, (0,)),))
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        pytest.param(
+            lambda: ClassicalAssign("s", Const(2**63, FixedType(64, 0, signed=False))),
+            "INTEGER",
+            id="unsigned-64-bit",
+        ),
+        pytest.param(
+            lambda: ClassicalAssign("s", Const(10**5000, FixedType(20000, 0))),
+            "cannot be encoded",
+            id="many-digits",
+        ),
+        pytest.param(
+            lambda: ClassicalAssign("s", _xor_chain(5000)), "cannot be encoded", id="very-deep"
+        ),
+        pytest.param(
+            lambda: _equality(True, 1)[1], "value must be an integer", id="boolean-equality"
+        ),
+    ],
+)
+def test_content_the_decoder_rejects_is_not_encoded(build, message):
+    looped = LoopedCircuit(1, (ClassicalRegister("c", 1),), (build(),), (S,))
+
+    with pytest.raises(LoopedCircuitError, match=message):
+        looped.to_json()
+
+
+@pytest.mark.parametrize(
+    ("value", "size", "encoded"),
+    [(True, 1, b'"value":true'), (2**63, 64, b'"value":9223372036854775808')],
+    ids=["boolean", "unsigned-64-bit"],
+)
+def test_0_1_encoding_of_an_equality_value_is_unchanged(value, size, encoded):
+    """0.1 的字节不变，所以这两种值仍写出解码器拒收的文档。"""
+    register, conditional = _equality(value, size)
+
+    data = LoopedCircuit(1, (register,), (conditional,)).to_json()
+
+    assert data == (
+        b'{"cregs":[{"name":"c","size":%d}],"num_qubits":1,"operations":[{"bit":null,'
+        b'"body":[{"gate_type":"X","kind":"gate","params":[],"qubits":[0]}],'
+        b'"kind":"if","register":{"name":"c","size":%d},%s}],'
+        b'"schema":"qaiji.looped_circuit/0.1"}' % (size, size, encoded)
+    )
+    with pytest.raises(LoopedCircuitError):
+        LoopedCircuit.from_json(data)
+
+
+# ---- 名字与作用域 ----
+
+
+@pytest.mark.parametrize("stop", [-1, 1])
+def test_loop_register_with_a_top_level_variable_name_is_rejected(stop):
+    """循环寄存器不得遮挡顶层变量，0 次迭代时也是如此。"""
+    body = (ClassicalAssignTemplate("t", Var("m")),)
+    loop = _loop(body, registers=(ONE_BIT,), stop=stop)
+    looped = LoopedCircuit(1, (), (loop,), (ClassicalVar("m", BIT), T))
+
+    with pytest.raises(LoopedCircuitError, match=r"Loop register 'm' .*top-level"):
+        looped.expand()
+
+
+@pytest.mark.parametrize(
+    ("variables", "name", "message"),
+    [
+        pytest.param((ClassicalVar("m", BIT), T), "m", "'m' is already declared", id="duplicate"),
+        pytest.param((T,), "absent", "absent", id="undeclared"),
+        pytest.param((T,), "m__1", "m__1", id="expanded-name"),
+    ],
+)
+def test_invalid_loop_predicate_scope_is_a_container_error(variables, name, message):
+    loop = _loop((_when(Binary("XOR", Var(name), Var("t"))),), registers=(ONE_BIT,))
+
+    with pytest.raises(LoopedCircuitError, match=message):
+        LoopedCircuit(1, (), (loop,), variables)
+
+
+N = ClassicalVar("n", BIT)
+
+
+@pytest.mark.parametrize(
+    ("operations", "name"),
+    [
+        pytest.param(
+            (_loop((ClassicalAssignTemplate("t", Var("m__1[0]")),), registers=(ONE_BIT,)),),
+            "m__1[0]",
+            id="other-iteration",
+        ),
+        pytest.param(
+            (
+                _loop(
+                    (
+                        ClassicalAssignTemplate(
+                            "t", Binary("XOR", Var("m"), Binary("AND", Var("t"), Var("m__1")))
+                        ),
+                    ),
+                    registers=(ONE_BIT,),
+                ),
+            ),
+            "m__1",
+            id="nested-right-operand",
+        ),
+        pytest.param(
+            (
+                _loop(
+                    (ClassicalAssignTemplate("t", Not(Binary("XOR", Var("m__0"), Var("t")))),),
+                    registers=(ONE_BIT,),
+                ),
+            ),
+            "m__0",
+            id="nested-left-operand-under-not",
+        ),
+        pytest.param(
+            (ClassicalAssign("t", Var("n__1")), _loop((), cvars=(N,))),
+            "n__1",
+            id="top-level-read",
+        ),
+        pytest.param(
+            (_loop((), cvars=(N,)), ClassicalAssign("n__0", Const(1, BIT))),
+            "n__0",
+            id="top-level-write",
+        ),
+        pytest.param(
+            (
+                _loop((), cvars=(N,)),
+                _loop((ClassicalAssignTemplate("n__0", Const(1, BIT)),)),
+            ),
+            "n__0",
+            id="write-to-another-loop",
+        ),
+        pytest.param(
+            (
+                _loop((), cvars=(N,)),
+                _loop((ClassicalAssignTemplate("t", Var("n__0")),)),
+            ),
+            "n__0",
+            id="read-from-another-loop",
+        ),
+        pytest.param(
+            (
+                _loop((), cvars=(N,)),
+                _loop((ClassicalAssignTemplate("t", Var("n__0")),), stop=-1),
+            ),
+            "n__0",
+            id="no-iterations",
+        ),
+    ],
+)
+def test_assignment_outside_its_scope_is_rejected(operations, name):
+    """展开名只由展开过程产生；赋值不得按展开名读写其他迭代或其他循环的数据。"""
+    looped = LoopedCircuit(1, (), operations, (T,))
+
+    with pytest.raises(LoopedCircuitError, match=f"{re.escape(repr(name))}.*scope"):
+        looped.expand()
+
+
+def test_similar_names_in_their_own_scopes_still_expand():
+    """形如展开名的顶层名字仍可用；顶层等值条件仍可引用展开寄存器。"""
+    expanded_register = ClassicalRegister("m__0", 2)
+    condition = Conditional(expanded_register, 1, (Gate(GateType.X, (0,)),))
+    first = _loop(
+        (
+            ClassicalAssignTemplate("n", Binary("XOR", Var("m[1]"), Var("n__7"))),
+            ClassicalAssignTemplate("n__7", Binary("AND", Var("n"), Var("m__x[0]"))),
+        ),
+        registers=(ClassicalRegister("m", 2),),
+        cvars=(N,),
+    )
+    second = _loop((ClassicalAssignTemplate("p", Var("n__7")),), cvars=(ClassicalVar("p", BIT),))
+    looped = LoopedCircuit(
+        1,
+        (ClassicalRegister("m__x", 1),),
+        (first, condition, second, ClassicalAssign("n__7", Var("m__x"))),
+        (ClassicalVar("n__7", BIT),),
+    )
+
+    assert looped.expand().circuit.gates == [
+        ClassicalAssign("n__0", Binary("XOR", Var("m__0[1]"), Var("n__7"))),
+        ClassicalAssign("n__7", Binary("AND", Var("n__0"), Var("m__x[0]"))),
+        ClassicalAssign("n__1", Binary("XOR", Var("m__1[1]"), Var("n__7"))),
+        ClassicalAssign("n__7", Binary("AND", Var("n__1"), Var("m__x[0]"))),
+        condition,
+        ClassicalAssign("p__0", Var("n__7")),
+        ClassicalAssign("p__1", Var("n__7")),
+        ClassicalAssign("n__7", Var("m__x")),
+    ]
+
+
+def test_negated_loop_names_are_renamed():
+    body = (ClassicalAssignTemplate("t", Not(Var("m[0]"))),)
+    looped = LoopedCircuit(1, (), (_loop(body, registers=(ONE_BIT,)),), (T,))
+
+    assert looped.expand().circuit.gates == [
+        ClassicalAssign("t", Not(Var("m__0[0]"))),
+        ClassicalAssign("t", Not(Var("m__1[0]"))),
+    ]
+
+
+def test_expanded_variable_name_of_another_loop_variable_is_rejected():
+    """``a`` 的第 1 次迭代名与循环变量 ``a__1`` 的声明名相同。"""
+    loop = _loop((), cvars=(ClassicalVar("a", BIT), ClassicalVar("a__1", BIT)))
+
+    with pytest.raises(LoopedCircuitError, match="'a__1' is already declared"):
+        LoopedCircuit(1, (), (loop,)).expand()
+
+
+@pytest.mark.parametrize(
+    ("body", "cvars"),
+    [
+        pytest.param((X0,), (), id="no-predicate"),
+        pytest.param((_when(Binary("XOR", Var("m"), Var("s"))),), (S,), id="predicate"),
+    ],
+)
+def test_register_list_encodes_like_a_tuple(body, cvars):
+    from_list, from_tuple = (
+        LoopedCircuit(1, (), (_loop(body, registers=registers),), cvars)
+        for registers in ([ONE_BIT], (ONE_BIT,))
+    )
+
+    assert from_list.to_json() == from_tuple.to_json()
 
 
 # ---- OpenQASM 写出 ----
