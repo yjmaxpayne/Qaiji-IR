@@ -642,6 +642,18 @@ def _referenced_bits(
     return sorted(found, key=lambda item: (order[item[0]], item[1]))
 
 
+def _referenced_variables(expr: ClassicalExpr, registers: dict[str, int]) -> set[str]:
+    """收集表达式引用的经典变量名，即不指向寄存器或其比特的名字。"""
+    if isinstance(expr, Var):
+        return {expr.name} if _register_bit(expr.name, registers) is None else set()
+    if isinstance(expr, Not):
+        return _referenced_variables(expr.operand, registers)
+    if isinstance(expr, Binary):
+        left = _referenced_variables(expr.lhs, registers)
+        return left | _referenced_variables(expr.rhs, registers)
+    return set()
+
+
 def _reducible(predicate: ClassicalExpr, registers: dict[str, int]) -> bool:
     """谓词恰为「寄存器或比特等于常数」（含单独的比特引用）时可归一为等值形式。"""
     candidates = [predicate]

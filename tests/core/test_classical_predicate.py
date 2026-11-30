@@ -9,12 +9,14 @@ from qaiji.codec import to_qasm3
 from qaiji.core import (
     Circuit,
     ClassicalAssign,
+    ClassicalBit,
     ClassicalRegister,
     ClassicalVar,
     Conditional,
     Gate,
     GateType,
     LoopedCircuit,
+    Measure,
 )
 from qaiji.core.classical_expr import (
     Binary,
@@ -25,7 +27,7 @@ from qaiji.core.classical_expr import (
     Not,
     Var,
 )
-from qaiji.core.native import NativeInputError, QubitResource, ScheduleConfig, lower_to_native
+from qaiji.core.native import OperationSpec, QubitResource, ScheduleConfig, lower_to_native
 from qaiji.core.program import compute_kernel_ref
 from qaiji.core.semantics import (
     EquivLevel,
@@ -276,15 +278,38 @@ def test_loop_encoding_keeps_a_predicate():
     assert LoopedCircuit.from_json(looped.to_json()) == looped
 
 
-def test_native_lowering_rejects_a_predicate():
+def test_native_lowering_keeps_a_predicate():
+    circuit = _circuit()
+    for index in range(2):
+        circuit.add_measure(Measure(0, ClassicalBit(circuit.cregs[0], index)))
+    predicate = Binary("XOR", Var("c[0]"), Var("c[1]"))
+    circuit.add_conditional(_predicate_conditional(predicate))
+    durations = {"I": 0, "Z": 0, "RZ": 0, "RX90": 40, "MEASURE": 1000}
     config = ScheduleConfig(
         qubit_resources=(QubitResource(qubit=0, resource="q0"),),
-        operation_specs=(),
+        operation_specs=tuple(
+            OperationSpec(
+                kind=kind,
+                qubits=(0,),
+                duration_ns=duration,
+                resources=("q0",),
+                result_latency_ns=5 if kind == "MEASURE" else 0,
+            )
+            for kind, duration in durations.items()
+        ),
         cz_couplings=(),
     )
-    with pytest.raises(NativeInputError, match="Predicate") as caught:
-        lower_to_native(_xor_circuit(), config)
-    assert caught.value.code == "source_condition"
+    lowered = lower_to_native(circuit, config)
+    (condition,) = lowered.conditions
+    assert lowered.schema_version == "qaiji.native_schedule.v1"
+    assert condition.predicate == predicate
+    assert condition.register_name is None
+    assert condition.width is None
+    assert condition.value is None
+    assert condition.bit_index is None
+    assert [(r.bit_index, r.event_id) for r in condition.reads] == [(0, "m0"), (1, "m1")]
+    # 两次测量在 1000 与 2000 ns 结束，结果各再延迟 5 ns。
+    assert condition.start_ns == 2005
 
 
 def _assign_circuit() -> Circuit:

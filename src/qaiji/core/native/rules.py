@@ -8,7 +8,7 @@ import math
 from dataclasses import dataclass
 
 from qaiji.core.circuit import Gate, GateType
-from qaiji.core.classical import Conditional, Measure
+from qaiji.core.classical import ClassicalAssign, Conditional, Measure
 
 from .model import SourceLocation
 from .source import _SourceSnapshot
@@ -74,7 +74,7 @@ def _tracked_qubits(snapshot: _SourceSnapshot) -> tuple[int, ...]:
 def _expand_source(
     snapshot: _SourceSnapshot, tracked: tuple[int, ...] = ()
 ) -> tuple[_UnscheduledGroup, ...]:
-    """按快照源序展开；空条件仍由后续排程消费同一快照处理。
+    """按快照源序展开；空条件与经典赋值不产生分组，由后续排程消费同一快照处理。
 
     `tracked` 中的比特在条件体内保留模板槽，其余比特改写为无帧形式。
     """
@@ -84,7 +84,7 @@ def _expand_source(
             for body_offset, gate in enumerate(node.body):
                 source = SourceLocation(gate_index=gate_index, body_offset=body_offset)
                 groups.append(_group(gate, source, tracked))
-        else:
+        elif not isinstance(node, ClassicalAssign):
             source = SourceLocation(gate_index=gate_index, body_offset=None)
             groups.append(_group(node, source))
     return tuple(groups)

@@ -62,6 +62,8 @@ def _source_check(snapshot: _SourceSnapshot, schedule: NativeScheduleIR) -> Chec
     registers = tuple(RegisterDecl(name=r.name, size=r.size) for r in snapshot.cregs)
     if registers != schedule.registers:
         return _result("source_header", "$.registers")
+    if snapshot.cvars != schedule.classical_vars:
+        return _result("source_header", "$.classical_vars")
     layout = _check_source_layout(snapshot, schedule)
     return _result(layout.code, layout.path, layout.source, layout.operation_index)
 
