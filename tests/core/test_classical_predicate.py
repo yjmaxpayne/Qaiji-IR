@@ -28,6 +28,7 @@ from qaiji.core.classical_expr import (
 from qaiji.core.native import NativeInputError, QubitResource, ScheduleConfig, lower_to_native
 from qaiji.core.program import compute_kernel_ref
 from qaiji.core.semantics import (
+    EquivLevel,
     annotate_circuit,
     build_dataflow_summary,
     build_semantic_summary,
@@ -323,9 +324,11 @@ def test_operation_encoding_encodes_a_predicate():
     ]
 
 
-def test_preservation_does_not_pass_predicate_conditionals():
+def test_preservation_compares_predicates():
     # 两侧谓词不同而等值字段都为 None：只比较等值字段的判定会误判为保持。
     other = _circuit()
     other.add_conditional(_predicate_conditional(Binary("AND", Var("c[0]"), Var("c[1]"))))
-    assert check_preservation(_xor_circuit(), other).status == "unsupported"
-    assert check_preservation(_xor_circuit(), _xor_circuit()).status == "unsupported"
+    different = check_preservation(_xor_circuit(), other)
+    assert (different.status, different.failed_gate_indices) == ("unsupported", (0,))
+    same = check_preservation(_xor_circuit(), _xor_circuit())
+    assert (same.status, same.equiv_level) == ("passed", EquivLevel.EXACT)

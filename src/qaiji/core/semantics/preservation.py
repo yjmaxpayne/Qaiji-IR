@@ -129,11 +129,12 @@ def _same_node_kind(
     left: Gate | Measure | Conditional | ClassicalAssign,
     right: Gate | Measure | Conditional | ClassicalAssign,
 ) -> bool:
-    """判断两节点种类相同；经典赋值不属于可判定的种类，恒返回 False。"""
+    """判断两节点种类相同。"""
     return (
         (isinstance(left, Gate) and isinstance(right, Gate))
         or (isinstance(left, Measure) and isinstance(right, Measure))
         or (isinstance(left, Conditional) and isinstance(right, Conditional))
+        or (isinstance(left, ClassicalAssign) and isinstance(right, ClassicalAssign))
     )
 
 
@@ -173,20 +174,27 @@ def _top_nodes(circuit: Circuit | LoopedCircuit) -> tuple[object, ...]:
 def _same_node(left: object, right: object) -> bool:
     if isinstance(left, BoundedLoop) or isinstance(right, BoundedLoop):
         return left == right
-    assert isinstance(left, Gate | Measure | Conditional)
-    assert isinstance(right, Gate | Measure | Conditional)
+    assert isinstance(left, Gate | Measure | Conditional | ClassicalAssign)
+    assert isinstance(right, Gate | Measure | Conditional | ClassicalAssign)
     return _node_eq(left, right)
 
 
 def _same_condition(left: object, right: object) -> bool:
+    """判断两个条件相同，不比较条件体；谓词按结构相等判断，不做代数化简。"""
     if isinstance(left, Conditional) and isinstance(right, Conditional):
-        return (left.register, left.value, left.bit_index) == (
+        return (left.register, left.value, left.bit_index, left.predicate) == (
             right.register,
             right.value,
             right.bit_index,
+            right.predicate,
         )
     if isinstance(left, ConditionalTemplate) and isinstance(right, ConditionalTemplate):
-        return (left.register, left.value, left.bit) == (right.register, right.value, right.bit)
+        return (left.register, left.value, left.bit, left.predicate) == (
+            right.register,
+            right.value,
+            right.bit,
+            right.predicate,
+        )
     return False
 
 
@@ -232,6 +240,7 @@ def _region_instances(
     if (
         original.num_qubits != transformed.num_qubits
         or original.cregs != transformed.cregs
+        or original.cvars != transformed.cvars
         or regions != regions_of(transformed)
         or region not in {candidate.id for candidate in regions}
     ):
@@ -511,7 +520,7 @@ def check_preservation(
             original_morphism=original_morphism,
             lowered_morphism=lowered_morphism,
         )
-    if original.cregs != transformed.cregs:
+    if original.cregs != transformed.cregs or original.cvars != transformed.cvars:
         return PreservationSummary(
             stage=stage,
             status="unsupported",
@@ -555,21 +564,13 @@ def check_preservation(
                 violations.append(index)
             else:
                 phase_exponent += exponent
-        elif isinstance(left, Measure):
+        elif isinstance(left, Measure | ClassicalAssign):
             if left != right:
                 violations.append(index)
         else:
             assert isinstance(left, Conditional)
             assert isinstance(right, Conditional)
-            # 谓词形式的条件尚不在可判定集合内，记为违例，绝不判为保持。
-            if (
-                left.predicate is not None
-                or right.predicate is not None
-                or left.register != right.register
-                or left.value != right.value
-                or left.bit_index != right.bit_index
-                or len(left.body) != len(right.body)
-            ):
+            if not _same_condition(left, right) or len(left.body) != len(right.body):
                 violations.append(index)
                 continue
             body_violation = False
