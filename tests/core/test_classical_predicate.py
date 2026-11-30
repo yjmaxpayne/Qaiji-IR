@@ -255,7 +255,7 @@ def test_assign_rejects_a_register_as_target():
         circuit.add_classical_assign(ClassicalAssign("f", Var("c[0]")))
 
 
-# ---- 尚未支持谓词的消费方 ----
+# ---- 谓词与赋值的消费方 ----
 
 
 def _xor_circuit() -> Circuit:
@@ -297,25 +297,30 @@ def test_qasm3_writer_rejects_an_assignment():
         to_qasm3(_assign_circuit())
 
 
-def test_semantic_classification_rejects_an_assignment():
-    with pytest.raises(TypeError, match="Classical assignment"):
-        annotate_circuit(_assign_circuit())
+def test_semantic_classification_labels_an_assignment():
+    (annotation,) = annotate_circuit(_assign_circuit())
+    assert annotation.gate_index == 0
+    assert annotation.morphism.value == "CLASSICAL_CTRL"
 
 
-def test_dataflow_summary_rejects_a_predicate():
-    # 电路内没有测量：只在存在测量句柄时才读寄存器的写法会放行本例。
-    with pytest.raises(TypeError, match="Predicate"):
-        build_dataflow_summary(_xor_circuit())
+def test_dataflow_summary_accepts_a_predicate():
+    # 电路内没有测量：只按边判断有无条件的写法会漏掉条件模型。
+    summary = build_dataflow_summary(_xor_circuit())
+    assert summary["classical_edges"] == ()
+    assert summary["condition_model"] == "REGISTER_ALU"
 
 
-def test_semantic_summary_rejects_an_assignment():
-    with pytest.raises(TypeError, match="Classical assignment"):
-        build_semantic_summary(circuit=_assign_circuit(), annotations=())
+def test_semantic_summary_encodes_an_assignment():
+    summary = build_semantic_summary(circuit=_assign_circuit(), annotations=())
+    assert summary["operations"] == [["assign", "s", ["var", "c[0]"]]]
 
 
-def test_operation_encoding_rejects_a_predicate():
-    with pytest.raises(TypeError, match="Predicate"):
-        _encode_operation(_xor_circuit().gates[-1])
+def test_operation_encoding_encodes_a_predicate():
+    assert _encode_operation(_xor_circuit().gates[-1]) == [
+        "conditional_predicate",
+        ["binary", "XOR", ["var", "c[0]"], ["var", "c[1]"]],
+        [["X", [0], []]],
+    ]
 
 
 def test_preservation_does_not_pass_predicate_conditionals():

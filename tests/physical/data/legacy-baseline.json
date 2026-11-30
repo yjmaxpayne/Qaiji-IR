@@ -157,7 +157,7 @@
     },
     "compatibility_baseline": {
       "path": "tests/native/compatibility_baseline.json",
-      "sha256": "35178ada7e2fa1ad2eb17f4369a598731f6148e4a4ad821b619aee8342fb4ca2"
+      "sha256": "c04cdd9f605ede120d63e5c3f01a80f423d3e5ac06a58335b971c7898bc7bd58"
     },
     "kernel_ref_cases": [
       {
@@ -189,11 +189,11 @@
     "src/qaiji/core/program/validation.py": "9da3c91089a0945e252151ba732a54cdfac7786514de4cbe9ab2ee83d3431f19",
     "src/qaiji/core/semantics/__init__.py": "f5715a714dd3e79cb61592a587a7b0a7db988cb13022b55e00ff5af9fbc9c5c1",
     "src/qaiji/core/semantics/annotation.py": "ca3f8fea48d01d87611e5cb7e476976d85ff94b403a0526d0ad0dabfa31834d3",
-    "src/qaiji/core/semantics/dataflow.py": "ee89b917c049be403c1965ee805caa3e2067292ded0298856ce566382c41a5c6",
+    "src/qaiji/core/semantics/dataflow.py": "3d356671086ee31a44ebdf11bdda442c5a90fe3fbada080a321d8809a9d611a1",
     "src/qaiji/core/semantics/handle.py": "0c21f817e3adf027b70bc316e3c7faa71774b88f87a543f10c97c97c03cc1a64",
     "src/qaiji/core/semantics/preservation.py": "c57cc5954649b646d2e06251fd7087777d196c90fd25852132d32f55bc665787",
-    "src/qaiji/core/semantics/registry.py": "37296d44ab63291cfa4a25edae38cc5fcce6ef1d739e66a9983b2932ea26dbd4",
-    "src/qaiji/core/semantics/summary.py": "a2f3e8a3a846bbd052e5c73ff5f1d5e9dea8f93bb322247851cb9ee9754cb049",
+    "src/qaiji/core/semantics/registry.py": "a4f99a3102c93946031663955b9865e85b2e578fbd4dbee70e45c077128e414c",
+    "src/qaiji/core/semantics/summary.py": "0e497b9d6075c7a2eb90985f6c8532410e18830248d0747b2d458a661595c008",
     "src/qaiji/core/semantics/types.py": "447fca7cfc52775ce81c544bb766a76c6e201ce192febfc56be31f393386513a",
     "src/qaiji/exceptions.py": "20256139b7f3361989e7be1985ba870a08ae587f73f028bb24fcda50cdae56f8",
     "src/qaiji/version.py": "39a2fa1ba47a0d4e301aa1c241a6add1e95296a1b484947f0af4c14eec2b5adf",

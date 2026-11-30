@@ -24,13 +24,17 @@ L4 记录
      - ``measurement_id``、``qubit_index``、``creg_name``、``creg_index``、``source``。
        句柄保留寄存器名和位索引。
    * - 经典边
-     - ``source_handle``、``target``、``edge_kind``。声明一条从测量到条件的依赖。
+     - ``source_handle``、``target``、``edge_kind``。声明一条从测量或经典赋值到条件或
+       经典赋值的依赖。谓词与赋值表达式只为直接引用的名字连边。边不判断先后。
    * - 保持性判决
      - ``stage``、``status``、``diagnostic_count``、``failed_gate_indices``、
        ``equiv_level``、``original_morphism``、``lowered_morphism``、``pass_trace_ref``。
    * - L4 摘要
      - 模式版本 ``qaiji.semantic_summary.v0``；含 ``num_qubits``、``cregs``、有序的
        ``operations``、各类计数、测量句柄、经典边和 ``condition_model``。
+       电路含经典变量声明、经典赋值或谓词条件时，模式版本为
+       ``qaiji.semantic_summary.v1``，并增加 ``classical_vars``。它按声明顺序记录
+       变量名与完整类型。
 
 操作分类
 --------
@@ -56,6 +60,7 @@ L4 记录
      - 测量节点（:class:`qaiji.Measure`）。
    * - ``CLASSICAL_CTRL``
      - 条件节点（:class:`qaiji.Conditional`）；体内的门按各自类别另行标注。
+       经典赋值节点（``ClassicalAssign``）。
 
 整圈判定使用绝对容差 :data:`qaiji.constants.DEFAULT_TOLERANCE`，即 ``1e-10``。
 Cartan 角色（``K``、``A``、``MIXED``、``NONE``）只是优化提示，不作为等价判决的输入。

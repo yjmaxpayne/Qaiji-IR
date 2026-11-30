@@ -98,9 +98,10 @@ def classify_operation(
     Gate 或 Measure 产出一条标注。Conditional 产出一条节点级的 CLASSICAL_CTRL
     裁决，后面跟着体内每个门各一条标注、各自携带该门自身的态射：分支语义归属于
     节点本身，因此改写体内标注会导致控制被重复计算，同时丢失分支实际执行的内容。
+    ClassicalAssign 产出一条 CLASSICAL_CTRL 标注，以免与恒等门的 IDENTITY 混计。
 
     Args:
-        op: 一个 Gate、Measure 或 Conditional 节点。
+        op: 一个 Gate、Measure、Conditional 或 ClassicalAssign 节点。
         gate_index: 该节点在 ``Circuit.gates`` 中的位置。默认值 -1 标记这是一次
             游离探针；用它产出的结果不得拼接成序列（那种场景请用
             ``annotate_circuit``）。
@@ -110,7 +111,7 @@ def classify_operation(
 
     Raises:
         KeyError: 该门类型不在分类表中。
-        TypeError: ``op`` 不属于三种操作节点类型之一；经典赋值暂无语义分类，同样拒收。
+        TypeError: ``op`` 不属于四种操作节点类型之一。
     """
     if isinstance(op, Gate):
         return (_classify_gate(op, gate_index, None),)
@@ -138,9 +139,19 @@ def classify_operation(
         return (node, *body)
 
     if isinstance(op, ClassicalAssign):
-        raise TypeError("Classical assignments have no semantic classification")
+        return (
+            SemanticAnnotation(
+                gate_index=gate_index,
+                morphism=MorphismType.CLASSICAL_CTRL,
+                equiv_level=EquivLevel.EXACT,
+                cartan=CartanRole.NONE,
+            ),
+        )
 
-    raise TypeError(f"Cannot classify {type(op).__name__}: expected Gate, Measure, or Conditional")
+    raise TypeError(
+        f"Cannot classify {type(op).__name__}: "
+        "expected Gate, Measure, Conditional, or ClassicalAssign"
+    )
 
 
 def annotate_circuit(circuit: Circuit) -> tuple[SemanticAnnotation, ...]:

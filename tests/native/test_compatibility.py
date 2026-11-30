@@ -176,7 +176,7 @@ def test_old_schema_kernel_goldens_and_preservation():
             assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == expected, path
     # 固定摘要函数的原始源码，防止新增控制结构改变旧内核引用。
     assert hashlib.sha256(inspect.getsource(compute_kernel_ref).encode()).hexdigest() == (
-        "77ae4b779c46dbf063d907513c1f0228a431624ff07c840c386521a1b64eb802"
+        "33027d3b7365d3784075476fd97318d5da4cecd2326445e2488ba886efb01de4"
     )
 
 
@@ -288,7 +288,7 @@ def _ledger_errors(baseline, root):
         {f"L6-{i:02d}" for i in range(1, 11)}
         | {f"L7-{i:02d}" for i in range(1, 9)}
         | {"L8-01", "L8-02", "L9-01", "L9-02", "L9-03", "L9-04", "L9-05"}
-        | {f"L10-{i:02d}" for i in range(1, 10)}
+        | {f"L10-{i:02d}" for i in range(1, 13)}
     )
     # starts：每条链的起点，创建 hop 的起点是 None；touched：账本顺序中已经出现过的路径。
     seen, touched, starts = set(), set(), dict(origin)
@@ -1081,7 +1081,7 @@ def test_ledger_covers_all_planned_rows():
         {f"L6-{i:02d}" for i in range(1, 11)}
         | {f"L7-{i:02d}" for i in range(1, 9)}
         | {"L8-01", "L8-02", "L9-01", "L9-02", "L9-03", "L9-04", "L9-05"}
-        | {f"L10-{i:02d}" for i in range(1, 10)}
+        | {f"L10-{i:02d}" for i in range(1, 13)}
     )
     assert {row["id"] for row in baseline["ledger"]} == planned - _PENDING_L7
 
