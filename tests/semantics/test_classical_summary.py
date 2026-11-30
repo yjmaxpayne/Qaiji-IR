@@ -328,8 +328,11 @@ def test_unknown_expression_content_is_rejected(expr, message):
 
 
 def test_unknown_variable_type_is_rejected():
+    """先合法构造，再绕过构造函数改类型，使编码器收到未知类型。"""
+    variable = ClassicalVar("a", BIT)
+    object.__setattr__(variable, "type", "bit")
     with pytest.raises(TypeError, match="Cannot encode str as a classical type"):
-        _summary(_typed("bit"))
+        _summary(_declared(variable))
 
 
 # ---- 无经典特性的电路：身份不变 ----

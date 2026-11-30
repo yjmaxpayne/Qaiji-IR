@@ -69,6 +69,28 @@ def test_classical_var_rejects_a_non_identifier_name(name):
         ClassicalVar(name, BitType())
 
 
+@pytest.mark.parametrize(
+    ("name", "kind", "message"),
+    [
+        pytest.param(5, BitType(), "name must be a str, got int", id="name"),
+        pytest.param("s", "bit", "type must be a classical type, got str", id="type"),
+    ],
+)
+def test_classical_var_rejects_a_field_of_a_wrong_type(name, kind, message):
+    with pytest.raises(TypeError, match=message):
+        ClassicalVar(name, kind)
+
+
+def test_classical_var_accepts_a_str_subclass_name():
+    name = type("Name", (str,), {})("s")
+    assert ClassicalVar(name, BitType()).name is name
+
+
+def test_qasm3_writer_rejects_an_unused_variable():
+    with pytest.raises(Qasm3UnsupportedConstructError, match="Classical variable"):
+        to_qasm3(_circuit())
+
+
 def test_assign_keeps_target_and_expression():
     assign = ClassicalAssign("s", Var("c[0]"))
     assert (assign.target, assign.expr) == ("s", Var("c[0]"))

@@ -26,6 +26,7 @@ from qaiji.core.classical import (
     Conditional,
     Measure,
 )
+from qaiji.core.classical_expr import ClassicalTypeError
 from qaiji.core.loop import (
     MAX_LOOP_ITERATIONS,
     BodyNode,
@@ -1445,7 +1446,7 @@ def _check_writable(circuit: LoopedCircuit) -> None:
         circuit.expand()
     except LoopedCircuitError:
         raise
-    except ValueError as fault:
+    except (ValueError, ClassicalTypeError) as fault:
         raise LoopedCircuitError(f"LoopedCircuit cannot be expanded: {fault}") from fault
     taken = {register.name for register in circuit.cregs}
     for loop in circuit.operations:
@@ -1470,6 +1471,8 @@ def to_qasm3(circuit: Circuit | LoopedCircuit) -> str:
 
     Raises:
         LoopedCircuitError: 循环电路写出的文本会被 :func:`parse_looped_qasm3` 拒收。
+        Qasm3UnsupportedConstructError: 电路含经典赋值或谓词条件，或者电路、循环体
+            声明了经典变量（未使用的变量也算）。
     """
     if isinstance(circuit, LoopedCircuit):
         _check_writable(circuit)
@@ -1494,4 +1497,9 @@ def to_qasm3(circuit: Circuit | LoopedCircuit) -> str:
     ]
     statements.extend(_register_declaration(register) for register in circuit.cregs)
     statements.extend(_operation_to_ast(operation, qubit_name) for operation in operations)
+    # 赋值与谓词在上面先报错，所以这里才检查变量声明。
+    if circuit.cvars or any(loop.cvars for loop in loops):
+        raise Qasm3UnsupportedConstructError(
+            "Classical variable declarations are not serializable to OpenQASM"
+        )
     return openqasm3.dumps(ast.Program(statements=statements, version="3.0"))

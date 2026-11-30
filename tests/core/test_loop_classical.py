@@ -649,3 +649,53 @@ def test_qasm3_writer_rejects_classical_loop_templates(template, message):
 
     with pytest.raises(Qasm3UnsupportedConstructError, match=message):
         to_qasm3(LoopedCircuit(1, (), (loop,)))
+
+
+@pytest.mark.parametrize(
+    ("cvars", "loop_cvars"),
+    [
+        pytest.param((ClassicalVar("n", BitType()),), (), id="top-level"),
+        pytest.param((), (ClassicalVar("n", BitType()),), id="loop-body"),
+    ],
+)
+def test_qasm3_writer_rejects_unused_container_variables(cvars, loop_cvars):
+    """循环体用例只在第二个循环声明变量，只检查第一个循环的写法会漏掉它。"""
+    loops = (_loop((X0,)), _loop((X0,), cvars=loop_cvars))
+
+    with pytest.raises(Qasm3UnsupportedConstructError, match="Classical variable"):
+        to_qasm3(LoopedCircuit(1, (), loops, cvars))
+
+
+def _assigned_container(expr) -> LoopedCircuit:
+    """顶层声明比特变量 ``s`` 并把 ``expr`` 赋给它的容器。"""
+    return LoopedCircuit(
+        1,
+        (ClassicalRegister("c", 1),),
+        (ClassicalAssign("s", expr),),
+        (ClassicalVar("s", BitType()),),
+    )
+
+
+def test_qasm3_writer_rejects_a_container_assignment():
+    """容器同时含变量声明与赋值时，写出器报告赋值。"""
+    with pytest.raises(Qasm3UnsupportedConstructError, match="operation ClassicalAssign"):
+        to_qasm3(_assigned_container(Var("c[0]")))
+
+
+def test_qasm3_writer_reports_an_out_of_range_bit():
+    """``c`` 可见但只有 2 位，展开时类型推导失败。"""
+    loop = _loop(
+        (ClassicalAssignTemplate("n", Var("c[5]")),), cvars=(ClassicalVar("n", BitType()),)
+    )
+    looped = LoopedCircuit(1, (ClassicalRegister("c", 2),), (loop,))
+
+    with pytest.raises(LoopedCircuitError, match=r"LoopedCircuit cannot be expanded: .*'c\[5\]'"):
+        to_qasm3(looped)
+
+
+def test_encoder_rejects_an_unknown_classical_node():
+    """赋值在构造时不检查表达式，所以由编码器拒收字符串。"""
+    looped = _assigned_container("c")
+
+    with pytest.raises(LoopedCircuitError, match="Cannot encode str"):
+        looped.to_json()

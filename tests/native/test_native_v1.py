@@ -549,6 +549,12 @@ def test_type_field_of_a_wrong_type_is_a_diagnostic():
     reject(document, "classical_value", "$.classical_vars[1].type")
 
 
+def test_variable_name_of_a_wrong_type_is_a_diagnostic():
+    document = v1_document()
+    document["classical_vars"][0]["name"] = 5
+    reject(document, "classical_value", "$.classical_vars[0]")
+
+
 def test_time_type_keeps_its_document_tag():
     document = v1_document()
     document["classical_vars"].append({"name": "k", "type": {"kind": "time", "width": 16}})

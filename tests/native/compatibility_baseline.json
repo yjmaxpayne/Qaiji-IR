@@ -123,11 +123,11 @@
   "frozen_sources": {
     "src/qaiji/__init__.py": "93fc5646dd76bb1e18e35e861df09811aca3d798bf793deea330393710693667",
     "src/qaiji/codec/__init__.py": "cbe4e75bc1024e24075ba1f7909871438e78d2b93205cc8f08b9430654fbb670",
-    "src/qaiji/codec/qasm3.py": "8411c32fa2065b39d6b653fa2e5d07c0bfb30810d177a3a7ab15998da91ce49b",
+    "src/qaiji/codec/qasm3.py": "a3107a4fccbed93adb2229e5d859bc237cedd1a6af2f29c7744a65fd02dc753f",
     "src/qaiji/constants.py": "c38d491059de235ae71c4351e9dc355a87b6eb450fe46c8a46055f0c365aadd0",
     "src/qaiji/core/__init__.py": "af33db4a43be455b0394cde31526b9506e3574a2043bf3b26cf921c00bd3ea19",
     "src/qaiji/core/circuit.py": "c1fe253318311e4044a797a25d2882d114cd82e50341b308aaf530a473cdef44",
-    "src/qaiji/core/classical.py": "ec2ba51821e74b3bc05b2b096138718e6dcc0dd4f44093a780ea8cdf3a1e0044",
+    "src/qaiji/core/classical.py": "20ca77fe15cec3ac994b46a788afd3d4ed0525a989c696904cd2a12f7412afed",
     "src/qaiji/core/conventions.py": "df921285b3dbef49d379fc023d0e0a6e77b9630481548f9ac3a0ee01b8a1954f",
     "src/qaiji/core/program/__init__.py": "5e1e1bcbacb85d3034c4b093a3fb129feef8481b84891b13b7a71754c8e38ca2",
     "src/qaiji/core/program/model.py": "7ee988d7e8ee5c87e04c39ed5e63aa005eb5e630270c28fe6c9f34ffdf073f95",
@@ -1068,6 +1068,49 @@
         "src/qaiji/core/semantics/preservation.py": {
           "before": "c57cc5954649b646d2e06251fd7087777d196c90fd25852132d32f55bc665787",
           "after": "82053f92d4166be9500c8d86fc7e0fdfaac3cc7c550a5769f16cd5537127d23b"
+        }
+      }
+    },
+    {
+      "id": "L10-14",
+      "kind": "fix",
+      "surface": "ClassicalVar construction",
+      "decision": "A classical variable rejects a name or a type of the wrong Python type at construction",
+      "before": "A name that was not a str normally raised AttributeError. Any object was accepted as a type, for example a string. A native schedule document with an integer variable name raised AttributeError.",
+      "after": "A name that is not a str and a type that is not a BitType, FixedType or TimeType raise TypeError. A subclass of str is accepted. A str that is not a non-empty identifier still raises ValueError. The document case gives NativeInputError with the code classical_value and the path of the variable.",
+      "tests_rewritten": [
+        "tests/semantics/test_classical_summary.py::test_unknown_variable_type_is_rejected"
+      ],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_classical_var_rejects_a_field_of_a_wrong_type",
+        "tests/core/test_classical_predicate.py::test_classical_var_accepts_a_str_subclass_name",
+        "tests/native/test_native_v1.py::test_variable_name_of_a_wrong_type_is_a_diagnostic"
+      ],
+      "sources": {
+        "src/qaiji/core/classical.py": {
+          "before": "ec2ba51821e74b3bc05b2b096138718e6dcc0dd4f44093a780ea8cdf3a1e0044",
+          "after": "20ca77fe15cec3ac994b46a788afd3d4ed0525a989c696904cd2a12f7412afed"
+        }
+      }
+    },
+    {
+      "id": "L10-15",
+      "kind": "fix",
+      "surface": "to_qasm3 with declared classical variables and loop expansion type errors",
+      "decision": "The writer must not drop a declared classical variable, and an expansion type error is a LoopedCircuitError",
+      "before": "to_qasm3 omitted unused variables that a circuit, a loop container or a loop body declared. Type errors from the expansion of a loop container were raised as ClassicalTypeError.",
+      "after": "A declared classical variable in a circuit, a loop container or a loop body raises Qasm3UnsupportedConstructError, also if the variable is not used. Assignments and predicates are checked first and keep their errors. An expansion type error raises LoopedCircuitError with the prefix 'LoopedCircuit cannot be expanded:'. Output for circuits without declared variables does not change.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_an_unused_variable",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_unused_container_variables",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_a_container_assignment",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_reports_an_out_of_range_bit"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "8411c32fa2065b39d6b653fa2e5d07c0bfb30810d177a3a7ab15998da91ce49b",
+          "after": "a3107a4fccbed93adb2229e5d859bc237cedd1a6af2f29c7744a65fd02dc753f"
         }
       }
     }

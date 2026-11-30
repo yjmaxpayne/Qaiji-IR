@@ -539,6 +539,10 @@ _PRIMITIVE: dict[str, type] = {
 
 
 def _classical_tree(node: Any) -> dict[str, Any]:
+    if type(node) not in _TAGS:
+        raise LoopedCircuitError(
+            f"Cannot encode {type(node).__name__} as a classical expression or type"
+        )
     tree: dict[str, Any] = {"kind": _TAGS[type(node)]}
     for item in fields(node):
         child = getattr(node, item.name)

@@ -467,7 +467,7 @@ def test_lowering_matches_the_hand_written_schedule(name):
 
 
 def test_unused_declaration_keeps_the_operations():
-    """只声明变量会改变程序身份与格式版本，不改变排程。"""
+    """只声明变量会改变格式版本，不改变排程。"""
     plain = CIRCUITS["unused"].copy()
     plain.cvars = []
     declared = lower_to_native(CIRCUITS["unused"], config())

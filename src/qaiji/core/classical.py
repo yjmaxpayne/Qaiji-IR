@@ -122,6 +122,7 @@ class ClassicalVar:
         's'
 
     Raises:
+        TypeError: 名字不是 ``str``，或类型不是 ``BitType``、``FixedType`` 或 ``TimeType``。
         ValueError: 名字不是非空标识符。
     """
 
@@ -129,6 +130,14 @@ class ClassicalVar:
     type: ClassicalType
 
     def __post_init__(self) -> None:
+        if not isinstance(self.name, str):
+            raise TypeError(
+                f"Classical variable name must be a str, got {type(self.name).__name__}"
+            )
+        if not isinstance(self.type, ClassicalType):
+            raise TypeError(
+                f"Classical variable type must be a classical type, got {type(self.type).__name__}"
+            )
         if not self.name or not self.name.isidentifier():
             raise ValueError("Classical variable name must be a non-empty identifier")
 
