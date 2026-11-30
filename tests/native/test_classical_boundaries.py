@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """经典特性的边界：表达式运算符、等值条件的来源快照、投影的拒收与公开导出。"""
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -321,3 +322,70 @@ def test_classical_assignment_is_exported():
 
     assert "ClassicalAssignment" in native.__all__
     assert native.ClassicalAssignment is native_model.ClassicalAssignment
+
+
+def with_variable(kind, *constants):
+    """声明类型为 ``kind`` 的变量，并依次把各常量写入它。"""
+    built = Circuit(2)
+    built.add_classical_var(ClassicalVar("v", kind))
+    for constant in constants:
+        built.add_classical_assign(ClassicalAssign("v", constant))
+    return built
+
+
+@pytest.mark.parametrize("size", [10**4096, 10**4300], ids=["first", "4301-digits"])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_lowering_rejects_constants_beyond_the_decoder_limit(size, sign):
+    """首个被拒收的常量有 4097 位数字；超过 4300 位时不能转为字符串。"""
+    kind = FixedType(15000, 0, signed=True)
+    built = with_variable(kind, Const(sign * (10**4096 - 1), kind))
+    assert lower_to_native(built, config()).assignments[0].expr == Const(
+        sign * (10**4096 - 1), kind
+    )
+    built = with_variable(kind, Const(sign * size, kind))
+    rejected("source_expression", "$.gates[0].expr.value", lower_to_native, built, config())
+
+
+@pytest.mark.parametrize(
+    "kind,field",
+    [
+        (FixedType(10**4300, 0, signed=False), "width"),
+        (FixedType(4, 10**4300, signed=False), "frac_bits"),
+        (TimeType(10**4300), "width"),
+    ],
+    ids=["fixed-width", "fixed-frac-bits", "time-width"],
+)
+def test_lowering_rejects_type_integers_beyond_the_decoder_limit(kind, field):
+    path = f"$.cvars[0].type.{field}"
+    rejected("source_variable", path, lower_to_native, with_variable(kind), config())
+
+
+def test_reads_follow_the_register_declaration_order():
+    """声明顺序为 z、a，与名称顺序和谓词中的顺序都相反。"""
+    z, a = ClassicalRegister("z", 1), ClassicalRegister("a", 1)
+    built = Circuit(2)
+    for qubit, register in enumerate((z, a)):
+        built.add_register(register)
+        built.add_measure(Measure(qubit, ClassicalBit(register, 0)))
+    condition = Binary("AND", Var("a"), Var("z"))
+    built.add_conditional(Conditional(None, None, (BODY,), predicate=condition))
+    schedule = lower_to_native(built, config())
+    assert [(e.event_id, e.register_name) for e in schedule.events] == [("m0", "z"), ("m1", "a")]
+    assert [(r.event_id, r.bit_index) for r in schedule.conditions[0].reads] == [
+        ("m0", 0),
+        ("m1", 0),
+    ]
+    assert json.loads(schedule.to_json())["conditions"][0]["reads"] == [
+        {"bit_index": 0, "event_id": "m0"},
+        {"bit_index": 0, "event_id": "m1"},
+    ]
+
+
+def test_reducible_source_predicate_is_rejected_with_its_gate_path():
+    """``add_conditional`` 会归一这种谓词，所以直接把节点加入 ``gates``。"""
+    built = Circuit(2)
+    built.add_register(C2)
+    for index in range(2):
+        built.add_measure(Measure(0, ClassicalBit(C2, index)))
+    built.gates.append(Conditional(None, None, (BODY,), predicate=Var("c[0]")))
+    rejected("source_condition", "$.gates[2].predicate", lower_to_native, built, config())

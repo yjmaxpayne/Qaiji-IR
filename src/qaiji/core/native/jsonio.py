@@ -262,17 +262,18 @@ def to_json(schedule: NativeScheduleIR) -> str:
     """Revalidate declared fields and serialize with stable, lossless numeric encoding."""
     try:
         value = _copy(schedule, NativeScheduleIR, "$")
-        return json.dumps(
-            _project(
-                value,
-                NativeScheduleIR,
-                value.schema_version == NATIVE_SCHEDULE_SCHEMA_CLASSICAL,
-            ),
+        classical = value.schema_version == NATIVE_SCHEDULE_SCHEMA_CLASSICAL
+        text = json.dumps(
+            _project(value, NativeScheduleIR, classical),
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=True,
             allow_nan=False,
         )
+        # 表达式可以超过解码器的嵌套上限，所以先确认输出可以解码。
+        if classical:
+            from_json(text)
+        return text
     except NativeInputError:
         raise
     except RecursionError as error:

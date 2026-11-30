@@ -6,12 +6,15 @@
 """
 
 import json
+import subprocess
+import sys
 from dataclasses import replace
 
 import pytest
 
 from qaiji.core.classical import ClassicalVar
-from qaiji.core.classical_expr import Binary, BitType, Const, FixedType, Not, Var
+from qaiji.core.classical_expr import Binary, BitType, Const, FixedType, Not, TimeType, Var
+from qaiji.core.native import jsonio
 from qaiji.core.native.errors import NativeInputError
 from qaiji.core.native.model import NativeScheduleIR
 
@@ -326,3 +329,230 @@ def test_tracked_qubits_key_follows_the_literal():
 def test_tracked_qubits_are_sorted_unique_and_in_range(qubits, code, path):
     """同一集合只有一种写法，每个元素都是程序中的比特。"""
     reject(tracked_document(qubits), code, path)
+
+
+def negated(record, field, levels):
+    """在记录的表达式字段外加 ``levels`` 层 ``Not``。"""
+    expr = getattr(record, field)
+    for _ in range(levels):
+        expr = Not(expr)
+    return replace(record, **{field: expr})
+
+
+def negated_schedule(field, levels):
+    schedule = NativeScheduleIR.from_json(canonical(v1_document()))
+    if field == "predicate":
+        return replace(schedule, conditions=(negated(schedule.conditions[0], field, levels),))
+    return replace(schedule, assignments=(negated(schedule.assignments[0], field, levels),))
+
+
+@pytest.mark.parametrize(("field", "levels"), [("predicate", 26), ("expr", 27)])
+def test_deepest_decodable_expression_round_trips(field, levels):
+    """解码器允许 32 层容器；原谓词与原赋值分别在第 6 层与第 5 层结束。"""
+    schedule = negated_schedule(field, levels)
+    assert NativeScheduleIR.from_json(schedule.to_json()) == schedule
+
+
+@pytest.mark.parametrize(("field", "levels"), [("predicate", 27), ("expr", 28)])
+def test_expression_too_deep_to_decode_is_not_encoded(field, levels):
+    schedule = negated_schedule(field, levels)
+    with pytest.raises(NativeInputError) as caught:
+        schedule.to_json()
+    assert (caught.value.code, caught.value.path) == ("json_depth", "$")
+
+
+def test_only_v1_output_is_decoded_before_return(monkeypatch):
+    """v1 的输出须通过完整的解码，错误保留代码与路径；v0 的编码不调用解码。"""
+    v0, v1 = (NativeScheduleIR.from_json(canonical(d)) for d in (v0_document(), v1_document()))
+
+    def refuse(text):
+        raise NativeInputError("keys", "$.assignments[0]", "Refused.")
+
+    monkeypatch.setattr(jsonio, "from_json", refuse)
+    assert jsonio.to_json(v0) == canonical(v0_document())
+    with pytest.raises(NativeInputError) as caught:
+        jsonio.to_json(v1)
+    assert (caught.value.code, caught.value.path) == ("keys", "$.assignments[0]")
+
+
+# 解码器接受至多 4096 位数字，所以这是首个被拒收的绝对值。
+_FIRST_REJECTED = 10**4096
+_WIDE, _WIDE_SIGNED = FixedType(15000, 0, signed=False), FixedType(15000, 0, signed=True)
+
+
+def with_constant(constant):
+    """在合法调度后追加门 4：把常量写入同类型的变量 k。"""
+    schedule = NativeScheduleIR.from_json(canonical(v1_document()))
+    added = replace(schedule.assignments[0], gate_index=4, target="k", expr=constant, reads=())
+    return replace(
+        schedule,
+        classical_vars=(*schedule.classical_vars, ClassicalVar("k", constant.type)),
+        assignments=(*schedule.assignments, added),
+    )
+
+
+@pytest.mark.parametrize(
+    "constant",
+    [Const(_FIRST_REJECTED - 1, _WIDE), Const(1 - _FIRST_REJECTED, _WIDE_SIGNED)],
+    ids=["positive", "negative"],
+)
+def test_largest_decodable_constants_round_trip(constant):
+    schedule = with_constant(constant)
+    decoded = NativeScheduleIR.from_json(schedule.to_json())
+    assert decoded.assignments[1].expr.value == constant.value
+    assert decoded == schedule
+
+
+@pytest.mark.parametrize(
+    "constant",
+    [
+        Const(_FIRST_REJECTED, _WIDE),
+        Const(-_FIRST_REJECTED, _WIDE_SIGNED),
+        Const(10**4300, _WIDE),
+        Const(-(10**4300), _WIDE_SIGNED),
+    ],
+    ids=["positive", "negative", "positive-4301-digits", "negative-4301-digits"],
+)
+def test_constants_beyond_the_decoder_limit_are_rejected(constant):
+    """赋值与谓词使用同一检查，常量可以嵌套在表达式中。"""
+    schedule = NativeScheduleIR.from_json(canonical(v1_document()))
+    compared = Binary("EQ", Const(0, constant.type), constant)
+    for record, field, expr, path in (
+        (schedule.assignments[0], "expr", constant, "$.expr.value"),
+        (schedule.assignments[0], "expr", Not(compared), "$.expr.operand.rhs.value"),
+        (schedule.conditions[0], "predicate", compared, "$.predicate.rhs.value"),
+    ):
+        with pytest.raises(NativeInputError) as caught:
+            replace(record, **{field: expr})
+        assert (caught.value.code, caught.value.path) == ("range", path)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        FixedType(_FIRST_REJECTED - 1, _FIRST_REJECTED - 1, signed=False),
+        TimeType(_FIRST_REJECTED - 1),
+    ],
+    ids=["fixed", "time"],
+)
+def test_largest_decodable_type_integers_round_trip(kind):
+    schedule = with_constant(Const(1, kind))
+    assert NativeScheduleIR.from_json(schedule.to_json()) == schedule
+
+
+@pytest.mark.parametrize("size", [_FIRST_REJECTED, 10**4300], ids=["first", "4301-digits"])
+def test_type_integers_beyond_the_decoder_limit_are_rejected(size):
+    """变量的类型与常量的类型使用同一检查。"""
+    schedule = NativeScheduleIR.from_json(canonical(v1_document()))
+    for kind, field in (
+        (FixedType(size, 0, signed=False), "width"),
+        (FixedType(4, size, signed=False), "frac_bits"),
+        (TimeType(size), "width"),
+    ):
+        with pytest.raises(NativeInputError) as caught:
+            replace(schedule, classical_vars=(ClassicalVar("s", kind),))
+        assert (caught.value.code, caught.value.path) == (
+            "range",
+            f"$.classical_vars[0].type.{field}",
+        )
+        with pytest.raises(NativeInputError) as caught:
+            replace(schedule.assignments[0], expr=Const(1, kind))
+        assert (caught.value.code, caught.value.path) == ("range", f"$.expr.type.{field}")
+
+
+_LIMITED_SCRIPT = """
+import resource, sys
+resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+from qaiji.core.native import NativeInputError, NativeScheduleIR
+text = sys.stdin.read()
+try:
+    print("same bytes:", NativeScheduleIR.from_json(text).to_json() == text)
+except NativeInputError as error:
+    print(error.code, error.path)
+"""
+
+
+def round_trip_with_limits(document):
+    """在限制内存与时间的子进程中往返文档，失败时不影响测试进程。"""
+    finished = subprocess.run(
+        [sys.executable, "-c", _LIMITED_SCRIPT],
+        input=canonical(document),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert finished.returncode == 0, finished.stderr[-300:]
+    return finished.stdout.strip()
+
+
+def test_huge_register_without_classical_features_round_trips():
+    """没有经典特性时不按寄存器比特建表。"""
+    document = v0_document()
+    document["registers"].append({"name": "big", "size": 10**12})
+    assert round_trip_with_limits(document) == "same bytes: True"
+
+
+@pytest.mark.parametrize("exponent", [18, 30])
+def test_huge_constant_types_are_decoded(exponent):
+    """位宽没有上限：类型与目标变量相同时接受，不同时只报告类型不符。"""
+    kind = {"kind": "fixed", "width": 10**exponent, "frac_bits": 0, "signed": False}
+    document = v1_document()
+    document["classical_vars"].append({"name": "k", "type": kind})
+    document["assignments"].append(
+        {
+            "gate_index": 4,
+            "target": "k",
+            "expr": {"kind": "const", "value": 1, "type": kind},
+            "reads": [],
+            "at_ns": 70,
+        }
+    )
+    assert round_trip_with_limits(document) == "same bytes: True"
+    document["classical_vars"][1] = {"name": "k", "type": dict(_U2)}
+    assert round_trip_with_limits(document) == "classical_type $.assignments[1].expr"
+
+
+def test_read_event_must_write_the_referenced_register():
+    """两个寄存器的比特号相同，所以只有寄存器名能区分两个事件。"""
+    document = v1_document()
+    document["registers"] = [{"name": "z", "size": 1}, {"name": "a", "size": 1}]
+    document["events"][0].update(register_name="z", bit_index=0)
+    document["events"][1].update(register_name="a", bit_index=0)
+    document["assignments"][0]["expr"] = _binary("XOR", _var("z"), _var("a"))
+    document["assignments"][0]["reads"][1]["bit_index"] = 0
+    document["conditions"][0]["predicate"] = _binary("XOR", _var("z"), _var("s"))
+    document["conditions"][0]["reads"] = [{"bit_index": 0, "event_id": "m0"}]
+    assert NativeScheduleIR.from_json(canonical(document)).to_json() == canonical(document)
+    document["conditions"][0]["reads"][0]["event_id"] = "m1"
+    reject(document, "read_bits", "$.conditions[0].reads[0]")
+
+
+def test_assignments_need_distinct_gate_indices():
+    document = v1_document()
+    document["classical_vars"].append({"name": "t", "type": {"kind": "bit"}})
+    document["assignments"].append({**document["assignments"][0], "target": "t"})
+    reject(document, "assignment_order", "$.assignments[1].gate_index")
+    document["assignments"][1]["gate_index"] = 4
+    assert NativeScheduleIR.from_json(canonical(document)).to_json() == canonical(document)
+
+
+def test_duplicate_classical_variables_are_rejected():
+    document = v1_document()
+    document["classical_vars"] *= 2
+    reject(document, "duplicate_register", "$.classical_vars[1].name")
+
+
+def test_type_field_of_a_wrong_type_is_a_diagnostic():
+    """类型的构造函数抛出 ``TypeError``，解码器报告该类型的路径。"""
+    document = v1_document()
+    document["classical_vars"].append({"name": "k", "type": {**_U2, "width": "4"}})
+    reject(document, "classical_value", "$.classical_vars[1].type")
+
+
+def test_time_type_keeps_its_document_tag():
+    document = v1_document()
+    document["classical_vars"].append({"name": "k", "type": {"kind": "time", "width": 16}})
+    schedule = NativeScheduleIR.from_json(canonical(document))
+    assert schedule.classical_vars[1] == ClassicalVar("k", TimeType(16))
+    encoded = json.loads(schedule.to_json())["classical_vars"][1]
+    assert encoded == {"name": "k", "type": {"kind": "time", "width": 16}}

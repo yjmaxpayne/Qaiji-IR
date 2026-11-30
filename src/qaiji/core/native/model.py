@@ -155,6 +155,8 @@ def _expr(value: Any, path: str) -> ClassicalExpr:
         _classical_type(value.type, path + ".type")
         if type(value.value) is not int:
             _fail("integer", path + ".value", "Expected a built-in integer.")
+        if abs(value.value) >= _LIMIT:
+            _fail("range", path + ".value", "Integer outside the supported range.")
         # 记录可能绕过了构造器的范围检查，所以重新构造一次。
         try:
             Const(value.value, value.type)
@@ -714,6 +716,9 @@ def _check_reads(
 
 
 def _classical_graph(schedule: NativeScheduleIR, registers: dict[str, int]) -> None:
+    # 类型表的大小随寄存器位数增长，没有经典特性时不建表。
+    if not _has_classical_features(schedule):
+        return
     types = _classical_types(schedule, registers)
     for i, region in enumerate(schedule.conditions):
         if region.predicate is None:
