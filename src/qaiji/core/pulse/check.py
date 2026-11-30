@@ -19,6 +19,7 @@ from qaiji.core.classical_expr import (
     value_range,
 )
 from qaiji.core.native import NativeOperation, NativeScheduleIR
+from qaiji.core.native.model import _classical_feature
 
 from .codec import native_schedule_ref
 from .errors import _fail
@@ -51,12 +52,15 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
        ``ShiftPhase``。每个 RX90、CZ、MEASURE 至少有 1 条 ``Play``。
     6. 测量：每个 MEASURE 有 1 条读出 ``Play``。``Acquire`` 与 L2 测量事件一一对应。
 
+    这些检查项不覆盖 L2 的经典特性。所以引用相同时，本函数拒收含经典变量、经典赋值、谓词或
+    追踪比特的调度，代码为 ``SCHEDULE_CLASSICAL``。
+
     Args:
         program: 待检查的 L1 程序。
         schedule: 生成该程序的 L2 调度。
 
     Raises:
-        PulseContractError: 程序与调度不一致，类别为 ``SCHEDULE_MISMATCH``。
+        PulseContractError: 程序与调度不一致，或者调度含经典特性，类别为 ``SCHEDULE_MISMATCH``。
     """
     if type(program) is not PulseProgramIR:
         _mismatch("TYPE", "", "Expected PulseProgramIR.")
@@ -64,6 +68,14 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
         _mismatch("TYPE", "", "Expected NativeScheduleIR.")
     if program.source_schedule_ref != native_schedule_ref(schedule):
         _mismatch("SCHEDULE_REF", "/source_schedule_ref", "Reference differs from the schedule.")
+    feature = _classical_feature(schedule)
+    if feature is not None:
+        # 路径指向 L1 文档，L2 中的位置写在消息里。
+        _mismatch(
+            "SCHEDULE_CLASSICAL",
+            "/source_schedule_ref",
+            f"The check does not support the schedule's classical features: {feature[1]}.",
+        )
     if program.end_ns != schedule.end_ns:
         _mismatch("END", "/end_ns", "End time differs from the schedule.")
     windows = tuple((r.condition_id, r.start_ns, r.end_ns) for r in schedule.conditions)

@@ -13,6 +13,9 @@ L0 采样见 :doc:`waveform`。
 ``PulseProgramIR`` 的构造入口检查全部 L1 不变量，不合法的记录无法构造。
 ``check_pulse_program(program, schedule)`` 检查 L1 程序与生成它的 L2 调度一致：
 引用、时间、来源、目标帧、覆盖与测量。检查项的完整列表见自动生成的接口说明。
+这些检查项不覆盖 L2 的经典特性。引用相同时，本函数拒收含经典变量、经典赋值、谓词或追踪比特的调度，
+并抛出 ``PulseContractError``。诊断的 ``code`` 为 ``SCHEDULE_CLASSICAL``，
+``category`` 为 ``SCHEDULE_MISMATCH``，``message`` 给出该特性在 L2 调度中的路径。
 
 ``dump_pulse_program(program)`` 返回规范字节。``load_pulse_program(data)`` 严格解码字节，
 再经构造入口检查全部不变量。``pulse_program_id(program)`` 返回内容身份

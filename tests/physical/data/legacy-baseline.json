@@ -199,7 +199,7 @@
     "src/qaiji/version.py": "39a2fa1ba47a0d4e301aa1c241a6add1e95296a1b484947f0af4c14eec2b5adf",
     "src/qaiji/codec/_stdgates.py": "b1738a3335907d5475279edd952c98a91ffb254193cbeab867700909137fcda7",
     "src/qaiji/py.typed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "src/qaiji/core/native/__init__.py": "4cb329fc0738bd98b3977abfa4c3df9e32ac5e6666f18097078e9e2a38135128",
+    "src/qaiji/core/native/__init__.py": "ffcdd3c89251861f858c20e84d9d743e3d06ac536e74268265b026913d382fb0",
     "src/qaiji/core/program_native/__init__.py": "553fc2cf7e6f7c52f32b8ce2d5381172cbd7e02a0b48519b6dfc606b15215ee6"
   },
   "selected_legacy_tests": {

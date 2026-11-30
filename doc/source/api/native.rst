@@ -16,8 +16,9 @@ L2 原生调度接口
 ``validate_native_schedule(circuit, schedule, config)`` 返回 ``NativeValidationReport``；
 语义失败由报告表达，结构或输入类型错误仍可能抛出异常。
 ``qubic_mapping(circuit, schedule, config)`` 重新认证后返回 ``NativeProjection``。
-投影记录不携带追踪比特，所以认证通过后，``tracked_qubits`` 非空的调度仍会被拒收，
-并抛出 ``NativeInputError``。
+投影不支持经典特性。认证通过后，它仍拒收含经典变量、经典赋值、谓词或追踪比特的调度，
+并抛出 ``NativeInputError``。异常的 ``path`` 指向首个经典特性。检查次序为 ``tracked_qubits``、
+``assignments``、谓词、``classical_vars``。
 配置始终由调用者提供，没有设备默认值。
 
 ``NativeInputError`` 继承 ``QaijiIRError`` 与 ``ValueError``，含 ``code``、``path``；构造记录时，
@@ -36,12 +37,18 @@ L2 原生调度接口
 
 下列记录均不可修改、采用 ``slots``、仅接受关键字参数，且不可哈希；
 列表或元组输入会复制为元组。
-``NativeScheduleIR`` 的两个版本字段有默认值，其余字段均显式提供。
+``NativeScheduleIR`` 的两个版本字段、``classical_vars``、``assignments`` 与 ``tracked_qubits``
+有默认值，后三项默认为空。``ConditionRegion`` 的 ``bit_index`` 与 ``predicate`` 默认为 ``None``。
+其余字段均显式提供。
 ``source_kernel_ref`` 使用现有 L5 固定配方的 ``sha256:`` 引用。
 ``SourceLocation.gate_index`` 为顶层索引；顶层操作为 ``body_offset=None``，条件体内操作的 ``body_offset`` 为体内索引。
 ``SourceGroup`` 的 ``[op_start, op_stop)`` 连续覆盖操作，每组的 ``ordinal`` 从零开始。
 测量 ``event_id`` 按事件列表顺序为 ``m0``、``m1``……；条件标识为 ``c`` 加顶层索引。
 ``ConditionRead`` 按寄存器位序关联最新事件。
+``ConditionRegion.predicate`` 是结果为 ``BitType`` 的表达式。给出谓词时，``register_name``、``width``、
+``value`` 与 ``bit_index`` 都为 ``None``。``bit_index`` 给出时，条件只检测寄存器的这一位。
+``ClassicalAssignment`` 记录源序第 ``gate_index`` 个节点，它把 ``expr`` 的值写入经典变量 ``target``。
+``reads`` 按比特序列出表达式引用的每个寄存器比特所读的测量事件，``at_ns`` 是值可用的时刻。
 
 .. list-table:: 公开记录字段（构造时均仅接受关键字参数）
    :header-rows: 1
@@ -51,10 +58,12 @@ L2 原生调度接口
      - 字段
    * - ``CheckResult``
      - ``status``, ``issues``
+   * - ``ClassicalAssignment``
+     - ``gate_index``, ``target``, ``expr``, ``reads``, ``at_ns``
    * - ``ConditionRead``
      - ``bit_index``, ``event_id``
    * - ``ConditionRegion``
-     - ``condition_id``, ``gate_index``, ``register_name``, ``width``, ``value``, ``reads``, ``op_start``, ``op_stop``, ``start_ns``, ``end_ns``
+     - ``condition_id``, ``gate_index``, ``register_name``, ``width``, ``value``, ``reads``, ``op_start``, ``op_stop``, ``start_ns``, ``end_ns``, ``bit_index``, ``predicate``
    * - ``GroupEvidence``
      - ``source``, ``rule_id``, ``rule``, ``hp``, ``expected_phase_rad``, ``max_abs_residual``
    * - ``MeasurementEvent``
@@ -66,7 +75,7 @@ L2 原生调度接口
    * - ``NativeProjection``
      - ``source_kernel_ref``, ``operations``, ``conditions``, ``events``, ``end_ns``, ``all_results_ready_ns``
    * - ``NativeScheduleIR``
-     - ``source_kernel_ref``, ``num_qubits``, ``registers``, ``operations``, ``groups``, ``events``, ``conditions``, ``end_ns``, ``schema_version``, ``ruleset_version``
+     - ``source_kernel_ref``, ``num_qubits``, ``registers``, ``operations``, ``groups``, ``events``, ``conditions``, ``end_ns``, ``schema_version``, ``ruleset_version``, ``classical_vars``, ``assignments``, ``tracked_qubits``
    * - ``NativeValidationReport``
      - ``source``, ``rules``, ``hp``, ``schedule``, ``groups``, ``all_results_ready_ns``
    * - ``OperationSpec``

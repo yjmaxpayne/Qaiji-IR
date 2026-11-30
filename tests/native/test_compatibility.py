@@ -137,6 +137,7 @@ def test_old_and_new_public_sets():
             "qaiji": LOOP_PUBLIC_NAMES | LOOP_ERROR_PUBLIC_NAMES,
             "qaiji.codec": LOOPED_CODEC_PUBLIC_NAMES,
             "qaiji.core": LOOP_PUBLIC_NAMES | {"ClassicalAssign", "ClassicalVar", "FprocRegister"},
+            "qaiji.core.native": {"ClassicalAssignment"},
             "qaiji.core.program": PROGRAM_V1_PUBLIC_NAMES,
             "qaiji.core.semantics": REGION_PUBLIC_NAMES,
         }.get(name, frozenset())

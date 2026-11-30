@@ -251,6 +251,13 @@ def _node(
             bit_index = _integer(bit_index, path + ".bit_index", "source_condition")
             if bit_index >= register.size or condition > 1:
                 _fail("source_condition", path + ".bit_index", "Bit condition does not fit.")
+            # 构造器把它规范化为 ``None``；留着 0 会让快照与电路的身份不同。
+            if register.size == 1:
+                _fail(
+                    "source_condition",
+                    path + ".bit_index",
+                    "A one-bit register condition must not set a bit index.",
+                )
         return Conditional(register, condition, _body(value, path, width), bit_index)
     if isinstance(value, ClassicalAssign):
         return _assignment(value, path, declared)

@@ -16,6 +16,7 @@ from .errors import NativeInputError
 from .model import (
     NATIVE_RULESET_VERSION,
     NATIVE_SCHEDULE_SCHEMA_VERSION,
+    ClassicalAssignment,
     ConditionRead,
     ConditionRegion,
     MeasurementEvent,
@@ -32,6 +33,7 @@ __all__ = [
     "NATIVE_RULESET_VERSION",
     "NATIVE_SCHEDULE_SCHEMA_VERSION",
     "CheckResult",
+    "ClassicalAssignment",
     "ConditionRead",
     "ConditionRegion",
     "GroupEvidence",

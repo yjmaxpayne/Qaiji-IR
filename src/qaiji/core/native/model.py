@@ -8,11 +8,12 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, fields
-from typing import Any, ClassVar, NoReturn, cast
+from typing import Any, ClassVar, NoReturn, cast, get_args
 
 from qaiji.core.classical import ClassicalVar
 from qaiji.core.classical_expr import (
     Binary,
+    BinaryOp,
     BitType,
     ClassicalExpr,
     ClassicalType,
@@ -154,11 +155,19 @@ def _expr(value: Any, path: str) -> ClassicalExpr:
         _classical_type(value.type, path + ".type")
         if type(value.value) is not int:
             _fail("integer", path + ".value", "Expected a built-in integer.")
+        # 记录可能绕过了构造器的范围检查，所以重新构造一次。
+        try:
+            Const(value.value, value.type)
+        except (TypeError, ValueError, OverflowError) as error:
+            _fail("classical_value", path + ".value", str(error))
     elif type(value) is Var:
         _text(value.name, path + ".name")
     elif type(value) is Not:
         _expr(value.operand, path + ".operand")
     elif type(value) is Binary:
+        # 先检查类型：成员判断会调用对象自己的 ``__eq__``。
+        if type(value.op) is not str or value.op not in get_args(BinaryOp):
+            _fail("classical_expr", path + ".op", "Expected a known operator name.")
         _expr(value.lhs, path + ".lhs")
         _expr(value.rhs, path + ".rhs")
     else:
@@ -433,14 +442,26 @@ class NativeScheduleIR:
         _schedule_graph(self)
 
 
+def _classical_feature(schedule: NativeScheduleIR) -> tuple[str, str] | None:
+    """返回首个经典特性的（代码, 路径），没有时返回 ``None``；不支持经典特性的消费方据此拒收。
+
+    赋值必须有已声明的目标变量，所以 ``classical_vars`` 排在最后，否则永远不会报告 ``assignments``。
+    """
+    if schedule.tracked_qubits:
+        return "tracked_qubits", "$.tracked_qubits"
+    if schedule.assignments:
+        return "assignments", "$.assignments"
+    for i, region in enumerate(schedule.conditions):
+        if region.predicate is not None:
+            return "predicate", f"$.conditions[{i}].predicate"
+    if schedule.classical_vars:
+        return "classical_vars", "$.classical_vars"
+    return None
+
+
 def _has_classical_features(schedule: NativeScheduleIR) -> bool:
     """判定调度是否含经典变量、经典赋值、追踪比特或谓词条件；字面量选择与规范性检查都只调用本函数。"""
-    return bool(
-        schedule.classical_vars
-        or schedule.assignments
-        or schedule.tracked_qubits
-        or any(region.predicate is not None for region in schedule.conditions)
-    )
+    return _classical_feature(schedule) is not None
 
 
 def _schema_literal(schedule: NativeScheduleIR) -> str:
