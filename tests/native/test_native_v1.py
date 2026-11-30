@@ -307,7 +307,9 @@ def test_tracked_qubits_key_follows_the_literal():
     in_v0 = v0_document()
     in_v0["tracked_qubits"] = []
     reject(in_v0, "keys", "$")
-    missing = tracked_document([1])
+    # 用含谓词的文档：缺键时字面量仍合法，拒收只能来自键集检查。
+    missing = v1_document()
+    assert NativeScheduleIR.from_json(json.dumps(missing)).tracked_qubits == ()
     del missing["tracked_qubits"]
     reject(missing, "keys", "$")
 
