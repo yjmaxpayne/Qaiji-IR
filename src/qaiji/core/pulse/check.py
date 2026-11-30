@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NoReturn
@@ -13,17 +14,36 @@ from qaiji.core.classical_expr import (
     Binary,
     BitType,
     ClassicalExpr,
+    ClassicalType,
+    Const,
     FixedType,
     Not,
     Var,
     value_range,
 )
-from qaiji.core.native import NativeOperation, NativeScheduleIR
-from qaiji.core.native.model import _classical_feature
+from qaiji.core.native import (
+    ClassicalAssignment,
+    ConditionRegion,
+    NativeOperation,
+    NativeScheduleIR,
+)
+from qaiji.core.native.model import (
+    _has_classical_features,
+    _referenced_bits,
+    _register_bit,
+)
 
 from .codec import native_schedule_ref
 from .errors import _fail
-from .model import Acquire, Assign, ClassicalSection, Play, Port, PulseProgramIR
+from .model import (
+    Acquire,
+    Assign,
+    ClassicalSection,
+    Play,
+    Port,
+    PulseProgramIR,
+    ReadFproc,
+)
 from .phase import phases_equal
 
 _PULSED = ("RX90", "CZ", "MEASURE")
@@ -52,15 +72,39 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
        ``ShiftPhase``。每个 RX90、CZ、MEASURE 至少有 1 条 ``Play``。
     6. 测量：每个 MEASURE 有 1 条读出 ``Play``。``Acquire`` 与 L2 测量事件一一对应。
 
-    这些检查项不覆盖 L2 的经典特性。所以引用相同时，本函数拒收含经典变量、经典赋值、谓词或
-    追踪比特的调度，代码为 ``SCHEDULE_CLASSICAL``。
+    7. 测量读取：``ReadFproc`` 的 ``source`` 等于所读事件的 ``operation_index``，``at_ns`` 不早于
+       该事件的 ``ready_ns``。只检查 ``fproc.kind == "measurement"`` 的记录。
+    8. 变量：L2 有赋值的变量在 L1 中有相同的名字与类型。L2 没有赋值的变量可以不声明。
+       L1 声明同名变量时，类型须相同。其余 L1 变量是临时变量。
+    9. 赋值：对每个 L2 变量，L1 依次写入的值等于 L2 依次赋的值。第 k 次写入不早于 L2 第 k 次
+       赋值的 ``at_ns``。
+    10. 谓词：谓词记录与 L2 的谓词条件一一对应，等值条件没有记录。在条件的 ``start_ns``，
+        记录的变量等于 L2 谓词的值。该变量的值取自 ``at_ns <= start_ns`` 的最后一次写入。
+    11. 追踪帧：恰好是 ``tracked_qubits`` 中每个比特 q 的全部 ``targets == (q,)`` 的驱动帧。
+        相位变量的类型是 ``FixedType(w, w, signed=False)``。它们各不相同，不与 L2 变量同名，
+        也没有 ``ops`` 写入。
+
+    L2 没有经典特性时，不检查第 7 至 9 项。此时有谓词记录或追踪帧的程序仍被拒收。
+    程序没有经典段时，各字段视为空。L2 的谓词或赋值按名读取多比特寄存器时，L1 不能表示该值，
+    所以本函数拒收该调度，代码为 ``SCHEDULE_CLASSICAL``。1 位寄存器可以按名读取。
+
+    局限：
+
+    1. 值的比较是结构性的。本函数拒收代数上等价但写法不同的表达式，也拒收省略了多余写入的
+       L1 程序。
+    2. 不检查寄存器是否在读取前被后来的测量覆盖，也不检查 ALU 延迟。它们由目标负责。
+    3. 不检查动态参数的数值含义，也不比较 ``Play`` 的相位。
+    4. 相位变量在时刻 0 的值定义为 0。目标必须在首次使用前把它置为 0，本函数不能验证这一点。
+    5. L2 没有经典特性时，不检查 L1 变量的来源与取值。
+    6. 过深的表达式可能抛出 ``RecursionError``。
 
     Args:
         program: 待检查的 L1 程序。
         schedule: 生成该程序的 L2 调度。
 
     Raises:
-        PulseContractError: 程序与调度不一致，或者调度含经典特性，类别为 ``SCHEDULE_MISMATCH``。
+        PulseContractError: 程序与调度不一致，或者调度按名读取多比特寄存器，类别为
+            ``SCHEDULE_MISMATCH``。
     """
     if type(program) is not PulseProgramIR:
         _mismatch("TYPE", "", "Expected PulseProgramIR.")
@@ -68,14 +112,7 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
         _mismatch("TYPE", "", "Expected NativeScheduleIR.")
     if program.source_schedule_ref != native_schedule_ref(schedule):
         _mismatch("SCHEDULE_REF", "/source_schedule_ref", "Reference differs from the schedule.")
-    feature = _classical_feature(schedule)
-    if feature is not None:
-        # 路径指向 L1 文档，L2 中的位置写在消息里。
-        _mismatch(
-            "SCHEDULE_CLASSICAL",
-            "/source_schedule_ref",
-            f"The check does not support the schedule's classical features: {feature[1]}.",
-        )
+    _check_whole_registers(schedule)
     if program.end_ns != schedule.end_ns:
         _mismatch("END", "/end_ns", "End time differs from the schedule.")
     windows = tuple((r.condition_id, r.start_ns, r.end_ns) for r in schedule.conditions)
@@ -83,6 +120,7 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
         _mismatch("CONDITIONS", "/conditions", "Condition regions differ from the schedule.")
     plays, shifts = _check_records(program, schedule)
     _check_coverage(program, schedule, plays, shifts)
+    _check_classical(program, schedule)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -348,3 +386,226 @@ def _check_coverage(
             readout = [p for p in plays.get(index, []) if frame_ports[p.frame].role == "readout"]
             if len(readout) != 1:
                 _mismatch("READOUT", "/instructions", f"Operation {index} needs one readout Play.")
+
+
+def _classical_nodes(
+    schedule: NativeScheduleIR,
+) -> list[tuple[str, ClassicalAssignment | ConditionRegion, ClassicalExpr]]:
+    """按源序返回赋值与谓词条件，每项为 ``(L2 路径, 记录, 表达式)``。"""
+    nodes: list[tuple[str, ClassicalAssignment | ConditionRegion, ClassicalExpr]] = [
+        (f"$.assignments[{i}]", item, item.expr) for i, item in enumerate(schedule.assignments)
+    ]
+    nodes.extend(
+        (f"$.conditions[{i}]", region, region.predicate)
+        for i, region in enumerate(schedule.conditions)
+        if region.predicate is not None
+    )
+    return sorted(nodes, key=lambda node: node[1].gate_index)
+
+
+def _check_whole_registers(schedule: NativeScheduleIR) -> None:
+    """拒收按名读取多比特寄存器的谓词与赋值，因为 L1 不能把多次测量合成一个字。"""
+    registers = {register.name: register.size for register in schedule.registers}
+    for path, _, expr in _classical_nodes(schedule):
+        for name in sorted(_expr_names(expr)):
+            if _register_bit(name, registers) == (name, None) and registers[name] > 1:
+                # 路径指向 L1 文档，L2 中的位置写在消息里。
+                _mismatch(
+                    "SCHEDULE_CLASSICAL",
+                    "/source_schedule_ref",
+                    f"L1 cannot represent the read of multi-bit register {name} at {path}.",
+                )
+
+
+def _check_classical(program: PulseProgramIR, schedule: NativeScheduleIR) -> None:
+    """比较经典段与调度的经典部分。程序没有经典段时，各字段视为空。"""
+    section = program.classical
+    declared = dict(section.vars) if section else {}
+    ops = section.ops if section else ()
+    predicates = section.predicates if section else ()
+    tracked = section.tracked_frames if section else ()
+    numbers: dict[tuple[Any, ...], int] = {}
+    expected: dict[str, int] = {}
+    writes: dict[str, list[tuple[int, int]]] = {}
+    if _has_classical_features(schedule):
+        _check_measurement_reads(ops, schedule)
+        _check_variables(declared, schedule)
+        assigned, expected = _schedule_values(schedule, numbers)
+        writes = _section_values(declared, ops, numbers)
+        _check_assignments(assigned, writes, ops)
+    _check_predicates(predicates, schedule, expected, writes, ops)
+    _check_tracked_frames(program, schedule, tracked, declared, ops)
+
+
+def _check_measurement_reads(
+    ops: tuple[ReadFproc | Assign, ...], schedule: NativeScheduleIR
+) -> None:
+    # 事件必定存在：程序的构造器要求键有对应的 Acquire，_check_records 要求 Acquire 有对应的事件。
+    events = {event.event_id: event for event in schedule.events}
+    reads = [
+        (f"/classical/ops/{i}", op, events[op.fproc.key])
+        for i, op in enumerate(ops)
+        if isinstance(op, ReadFproc) and op.fproc.kind == "measurement"
+    ]
+    for path, op, event in reads:
+        if op.source != event.operation_index:
+            _mismatch("READ_SOURCE", path + "/source", "Source is not the measured operation.")
+    for path, op, event in reads:
+        if op.at_ns < event.ready_ns:
+            _mismatch("READ_TIME", path + "/at_ns", "Read occurs before the result is ready.")
+
+
+def _check_variables(declared: dict[str, ClassicalType], schedule: NativeScheduleIR) -> None:
+    """有赋值的变量必须声明。没有赋值的变量可以不声明，声明时类型也须相同。"""
+    required = declared.keys() | {item.target for item in schedule.assignments}
+    for variable in schedule.classical_vars:
+        if variable.name in required and declared.get(variable.name) != variable.type:
+            _mismatch(
+                "CLASSICAL_VARS",
+                "/classical/vars",
+                f"Variable {variable.name} is missing or has a different type.",
+            )
+
+
+def _value_number(
+    expr: ClassicalExpr, numbers: dict[tuple[Any, ...], int], values: Mapping[str, int]
+) -> int:
+    """返回表达式的值编号。``values`` 给出各名字当前的编号。相同的键得到相同的编号。"""
+    key: tuple[Any, ...]
+    if isinstance(expr, Var):
+        return values[expr.name]
+    if isinstance(expr, Const):
+        key = ("const", expr.type, expr.value)
+    elif isinstance(expr, Not):
+        key = ("not", _value_number(expr.operand, numbers, values))
+    else:
+        left = _value_number(expr.lhs, numbers, values)
+        key = ("binary", expr.op, left, _value_number(expr.rhs, numbers, values))
+    return numbers.setdefault(key, len(numbers))
+
+
+def _schedule_values(
+    schedule: NativeScheduleIR, numbers: dict[tuple[Any, ...], int]
+) -> tuple[dict[str, list[tuple[int, int]]], dict[str, int]]:
+    """返回每个 L2 变量的赋值序列 ``(at_ns, 编号)``，以及每个谓词条件的编号。"""
+    registers = {register.name: register.size for register in schedule.registers}
+    order = {name: i for i, name in enumerate(registers)}
+    assigned: dict[str, list[tuple[int, int]]] = {v.name: [] for v in schedule.classical_vars}
+    # 构造器接受对未赋值变量的读取。L1 没有对应的值，所以这里的键不与 L1 共用。
+    current = {name: numbers.setdefault(("unset", name), len(numbers)) for name in assigned}
+    predicates: dict[str, int] = {}
+    for _, node, expr in _classical_nodes(schedule):
+        bits = _referenced_bits(expr, registers, order)
+        events = {bit: read.event_id for bit, read in zip(bits, node.reads, strict=True)}
+        values = {}
+        for name in _expr_names(expr):
+            reference = _register_bit(name, registers)
+            if reference is None:
+                values[name] = current[name]
+            else:
+                # 多比特寄存器已被拒收，所以按名读取的寄存器只有 0 号比特。
+                key = ("event", events[reference[0], reference[1] or 0])
+                values[name] = numbers.setdefault(key, len(numbers))
+        number = _value_number(expr, numbers, values)
+        if isinstance(node, ClassicalAssignment):
+            current[node.target] = number
+            assigned[node.target].append((node.at_ns, number))
+        else:
+            predicates[node.condition_id] = number
+    return assigned, predicates
+
+
+def _section_values(
+    declared: dict[str, ClassicalType],
+    ops: tuple[ReadFproc | Assign, ...],
+    numbers: dict[tuple[Any, ...], int],
+) -> dict[str, list[tuple[int, int]]]:
+    """返回每个 L1 变量的写入序列 ``(操作下标, 编号)``。"""
+    current = {name: numbers.setdefault(("initial", name), len(numbers)) for name in declared}
+    writes: dict[str, list[tuple[int, int]]] = {}
+    for index, op in enumerate(ops):
+        if isinstance(op, Assign):
+            number = _value_number(op.expr, numbers, current)
+        else:
+            measured = op.fproc.kind == "measurement"
+            key = ("event", op.fproc.key) if measured else ("read", index)
+            number = numbers.setdefault(key, len(numbers))
+        current[op.dest] = number
+        writes.setdefault(op.dest, []).append((index, number))
+    return writes
+
+
+def _check_assignments(
+    assigned: dict[str, list[tuple[int, int]]],
+    writes: dict[str, list[tuple[int, int]]],
+    ops: tuple[ReadFproc | Assign, ...],
+) -> None:
+    for name, items in assigned.items():
+        if [number for _, number in writes.get(name, [])] != [number for _, number in items]:
+            _mismatch(
+                "ASSIGN_VALUE", "/classical/ops", f"Writes of {name} differ from its assignments."
+            )
+    for name, items in assigned.items():
+        for (index, _), (at_ns, _) in zip(writes.get(name, []), items, strict=True):
+            if ops[index].at_ns < at_ns:
+                _mismatch(
+                    "ASSIGN_TIME",
+                    f"/classical/ops/{index}/at_ns",
+                    f"Write of {name} occurs before its assignment.",
+                )
+
+
+def _check_predicates(
+    predicates: tuple[tuple[str, str], ...],
+    schedule: NativeScheduleIR,
+    expected: dict[str, int],
+    writes: dict[str, list[tuple[int, int]]],
+    ops: tuple[ReadFproc | Assign, ...],
+) -> None:
+    """检查谓词记录的条件与取值。``expected`` 给出每个谓词条件的编号。"""
+    if {condition_id for condition_id, _ in predicates} != expected.keys():
+        _mismatch(
+            "PREDICATES", "/classical/predicates", "Records differ from the predicate conditions."
+        )
+    starts = {region.condition_id: region.start_ns for region in schedule.conditions}
+    for i, (condition_id, name) in enumerate(predicates):
+        # ``ops`` 按时间排序，所以每个变量的写入也按时间排序。
+        found = writes.get(name, [])
+        seen = bisect_right(found, starts[condition_id], key=lambda write: ops[write[0]].at_ns)
+        if not seen or found[seen - 1][1] != expected[condition_id]:
+            _mismatch(
+                "PREDICATE_VALUE",
+                f"/classical/predicates/{i}/1",
+                f"Variable {name} differs from the predicate of {condition_id}.",
+            )
+
+
+def _check_tracked_frames(
+    program: PulseProgramIR,
+    schedule: NativeScheduleIR,
+    tracked: tuple[tuple[str, str], ...],
+    declared: dict[str, ClassicalType],
+    ops: tuple[ReadFproc | Assign, ...],
+) -> None:
+    """检查追踪帧的集合，再检查相位变量的类型与独占。"""
+    targets = {(qubit,) for qubit in schedule.tracked_qubits}
+    drives = {p.id for p in program.ports if p.role == "drive" and p.targets in targets}
+    frames = {frame.id for frame in program.frames if frame.port in drives}
+    if {frame for frame, _ in tracked} != frames:
+        _mismatch(
+            "TRACKED_FRAMES",
+            "/classical/tracked_frames",
+            "Records differ from the drive frames of the tracked qubits.",
+        )
+    used = {variable.name for variable in schedule.classical_vars} | {op.dest for op in ops}
+    for i, (_, name) in enumerate(tracked):
+        kind = declared[name]
+        turn = isinstance(kind, FixedType) and kind.width == kind.frac_bits and not kind.signed
+        if not turn or name in used:
+            _mismatch(
+                "TRACKED_VAR",
+                f"/classical/tracked_frames/{i}/1",
+                f"Phase variable {name} has a wrong type, is shared or written, "
+                "or names a schedule variable.",
+            )
+        used.add(name)

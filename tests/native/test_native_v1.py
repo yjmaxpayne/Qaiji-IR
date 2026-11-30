@@ -536,6 +536,14 @@ def test_assignments_need_distinct_gate_indices():
     assert NativeScheduleIR.from_json(canonical(document)).to_json() == canonical(document)
 
 
+@pytest.mark.parametrize("gate_index", [3, 1], ids=["condition", "group"])
+def test_assignments_do_not_share_a_source(gate_index):
+    """一个 ``gate_index`` 只对应一个源节点，所以赋值与其他节点的先后总是确定的。"""
+    document = v1_document()
+    document["assignments"][0]["gate_index"] = gate_index
+    reject(document, "duplicate_source", "$.assignments[0].gate_index")
+
+
 def test_duplicate_classical_variables_are_rejected():
     document = v1_document()
     document["classical_vars"] *= 2

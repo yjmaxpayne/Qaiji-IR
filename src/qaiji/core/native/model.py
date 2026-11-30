@@ -734,12 +734,16 @@ def _classical_graph(schedule: NativeScheduleIR, registers: dict[str, int]) -> N
             )
         _check_reads(schedule, region.predicate, region.reads, registers, path + ".reads")
     declared = {variable.name: variable.type for variable in schedule.classical_vars}
+    sources = {region.gate_index for region in schedule.conditions}
+    sources.update(group.source.gate_index for group in schedule.groups)
     previous = -1
     for i, assignment in enumerate(schedule.assignments):
         path = f"$.assignments[{i}]"
         if assignment.gate_index <= previous:
             _fail("assignment_order", path + ".gate_index", "Assignments must follow source order.")
         previous = assignment.gate_index
+        if assignment.gate_index in sources:
+            _fail("duplicate_source", path + ".gate_index", "Duplicate assignment source.")
         if assignment.target not in declared:
             _fail("classical_reference", path + ".target", "Unknown classical variable.")
         if _check_typed(assignment.expr, types, path + ".expr") != declared[assignment.target]:
