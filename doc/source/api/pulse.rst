@@ -37,10 +37,14 @@ L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多�
 ``sha256(schema_version + b"\0" + to_json() 字节)``，用于填写 ``source_schedule_ref``。
 两者都返回带 ``sha256:`` 前缀的小写十六进制摘要。
 
-``frame_phase(program, play)`` 返回 ``play`` 的帧相位：帧初相、同一帧上
-``at_ns <= play.start_ns`` 的全部 ``ShiftPhase`` 增量与 ``play.phase_rad`` 之和，单位 rad，不取模。
-``carrier_phase(program, play, t_ns)`` 返回绝对时刻 ``t_ns`` 的载波相位
-``2π·f·t·1e-9 + 帧相位``。``phases_equal(a, b)`` 按 2π 取模比较两个相位，
+``frame_phase(program, play)`` 返回 ``play`` 的静态相位：帧初相、同一帧上
+``at_ns <= play.start_ns`` 的 ``ShiftPhase`` 增量与 ``play.phase_rad`` 之和，单位 rad，不取模。
+追踪帧只累加没有 ``condition_id`` 的增量，其他帧累加全部增量。
+``carrier_phase(program, play, t_ns)`` 返回绝对时刻 ``t_ns`` 的静态载波相位
+``2π·f·t·1e-9 + 静态相位``。两个函数都不读取运行时的变量。
+在追踪帧上，实际发出的相位是静态相位加 2π 乘以帧变量，按 2π 取模。
+``play.dynamic`` 的字段是 ``phase`` 时，实际发出的相位是静态相位加 2π 乘以该变量，按 2π 取模。
+``phases_equal(a, b)`` 按 2π 取模比较两个相位，
 容差为 ``PHASE_ATOL``\ （1e-10）。
 
 ``PulseContractError`` 继承 ``QaijiIRError``，携带不可变的 ``PulseDiagnostic`` 序列。

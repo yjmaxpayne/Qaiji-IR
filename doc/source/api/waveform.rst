@@ -25,7 +25,10 @@ L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.na
 - ``sample_envelope(envelope, duration_ns, sample_rate_hz)`` 按中点规则对单位幅度包络采样，
   返回 I 与 Q 两个序列。
 - ``sample_play(program, play, sample_rate_hz)`` 把一条 L1 ``Play`` 混频为实值实验室系样本。
-  第 k 个样本的载波相位为 ``2π·f·t_k·1e-9 + 帧相位``，``t_k = start_ns + k·1e9 / f_s``\ （单位 ns）。
+  第 k 个样本的载波相位为 ``2π·f·t_k·1e-9 + 静态相位``，``t_k = start_ns + k·1e9 / f_s``\ （单位 ns）。
+  静态相位是 ``frame_phase`` 的返回值，见 :doc:`/api/pulse`。
+  ``play`` 带 ``dynamic`` 或在追踪帧上时，波形取决于运行时的变量。
+  此时函数抛 ``WaveformContractError``，诊断码为 ``RUNTIME_VALUE``，路径为空。
 
 ``WaveformContractError`` 继承 ``QaijiIRError``，携带不可变的 ``WaveformDiagnostic`` 序列。
 每条诊断含 ``category``、``code``、``path`` 与 ``message``，``category`` 为 ``INVALID_WAVEFORM``。

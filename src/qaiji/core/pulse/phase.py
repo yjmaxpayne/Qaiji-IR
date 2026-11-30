@@ -36,17 +36,24 @@ def phases_equal(a: float, b: float) -> bool:
 
 
 def frame_phase(program: PulseProgramIR, play: Play) -> float:
-    """计算 ``play`` 的帧相位：帧初相 + Σδ + ``play.phase_rad``。
+    """计算 ``play`` 的静态相位：帧初相 + Σδ + ``play.phase_rad``。
 
-    Σδ 取同一帧上 ``at_ns <= play.start_ns`` 的全部 ``ShiftPhase``。同一时刻的
-    ``ShiftPhase`` 先于 ``Play`` 生效（指令排序规则）。求和用 ``math.fsum``，结果与记录顺序无关。
+    Σδ 取同一帧上 ``at_ns <= play.start_ns`` 的 ``ShiftPhase``。追踪帧只取没有
+    ``condition_id`` 的增量，其他帧取全部增量。同一时刻的 ``ShiftPhase`` 先于 ``Play``
+    生效（指令排序规则）。求和用 ``math.fsum``，结果与记录顺序无关。
+
+    静态相位不含运行时的变量：
+
+    - 在追踪帧上，实际发出的相位是静态相位加 2π 乘以帧变量，按 2π 取模。
+    - ``play.dynamic`` 的字段是 ``phase`` 时，实际发出的相位是静态相位加 2π 乘以该变量，
+      按 2π 取模。
 
     Args:
         program: 含 ``play`` 的 L1 程序。
         play: 程序中的一条 ``Play``。
 
     Returns:
-        帧相位，单位 rad，不取模。
+        静态相位，单位 rad，不取模。
 
     Raises:
         PulseContractError: ``play`` 不是该程序的指令（``PLAY_REF``）。
@@ -55,16 +62,26 @@ def frame_phase(program: PulseProgramIR, play: Play) -> float:
 
     if play not in program.instructions:
         _fail("PLAY_REF", "", "The play is not an instruction of the program.")
+    tracked = _is_tracked(program, play.frame)
     deltas = [
         item.delta_rad
         for item in program.instructions
-        if type(item) is ShiftPhase and item.frame == play.frame and item.at_ns <= play.start_ns
+        if type(item) is ShiftPhase
+        and item.frame == play.frame
+        and item.at_ns <= play.start_ns
+        and not (tracked and item.condition_id is not None)
     ]
     return math.fsum([_frame(program, play).phase_rad, *deltas, play.phase_rad])
 
 
 def carrier_phase(program: PulseProgramIR, play: Play, t_ns: float) -> float:
-    """计算绝对时刻 ``t_ns`` 的载波相位：``2π·f·t·1e-9 + frame_phase``。
+    """计算绝对时刻 ``t_ns`` 的静态载波相位：``2π·f·t·1e-9 + frame_phase``。
+
+    静态载波相位用 ``play.frame`` 的频率，不含运行时的变量：
+
+    - 在追踪帧上，实际发出的载波相位是静态载波相位加 2π 乘以帧变量，按 2π 取模。
+    - ``play.dynamic`` 的字段是 ``phase`` 时，实际发出的载波相位是静态载波相位加 2π 乘以
+      该变量，按 2π 取模。
 
     Args:
         program: 含 ``play`` 的 L1 程序。
@@ -72,13 +89,18 @@ def carrier_phase(program: PulseProgramIR, play: Play, t_ns: float) -> float:
         t_ns: 程序时间轴上的绝对时刻，单位 ns，不是相对 ``play`` 起点的时刻。
 
     Returns:
-        载波相位，单位 rad，不取模。
+        静态载波相位，单位 rad，不取模。
 
     Raises:
         PulseContractError: ``play`` 不是该程序的指令（``PLAY_REF``）。
     """
     phase = frame_phase(program, play)
     return math.tau * _frame(program, play).frequency_hz * t_ns * 1e-9 + phase
+
+
+def _is_tracked(program: PulseProgramIR, frame: str) -> bool:
+    section = program.classical
+    return section is not None and any(item == frame for item, _ in section.tracked_frames)
 
 
 def _frame(program: PulseProgramIR, play: Play) -> Frame:

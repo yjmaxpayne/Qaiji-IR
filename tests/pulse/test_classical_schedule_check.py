@@ -344,6 +344,21 @@ def test_later_assignment_at_the_condition_start() -> None:
     check_pulse_program(built, schedule)
 
 
+def test_schedule_rejects_an_assignment_at_the_index_of_an_empty_condition() -> None:
+    """没有操作的条件没有分组，它的序号仍不能与赋值的序号相同。"""
+    schedule = schedule_of(*CIRCUITS["same_time"])
+    (region,) = schedule.conditions
+    before, after = schedule.assignments
+    # 前提：条件没有操作，也没有分组，所以只有条件自己占用序号 2。
+    assert region.op_start == region.op_stop
+    assert (before.gate_index, region.gate_index, after.gate_index) == (1, 2, 3)
+    assert [group.source.gate_index for group in schedule.groups] == [0]
+    with pytest.raises(NativeInputError) as caught:
+        replace(schedule, assignments=(before, replace(after, gate_index=2)))
+    assert caught.value.code == "duplicate_source"
+    assert caught.value.path == "$.assignments[1].gate_index"
+
+
 def tracked_net_phase() -> tuple[NativeScheduleIR, PulseProgramIR]:
     """测量 q0 后在条件体中对 q1 做 Z。L1 追踪 d1，所以条件内的净相位 -π 合法。"""
     schedule = schedule_of((MEASURE, Conditional(C, 1, (Z,))), {}, conditional_frame="tracked")

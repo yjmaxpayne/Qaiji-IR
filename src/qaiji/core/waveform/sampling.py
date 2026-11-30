@@ -12,6 +12,7 @@ import math
 from typing import Any, cast
 
 from qaiji.core.pulse import Envelope, Play, PulseProgramIR, frame_phase
+from qaiji.core.pulse.phase import _is_tracked
 
 from .errors import _fail
 from .model import NS_PER_SECOND
@@ -88,6 +89,9 @@ def sample_play(program: PulseProgramIR, play: Play, sample_rate_hz: int) -> tup
     第 k 个样本的载波相位为 ``2π·f·t_k·1e-9 + frame_phase``，``t_k = start_ns + k·1e9 / f_s``（单位 ns）。
     ``f·t_k·1e-9`` 先用整数按整周约简，再乘 2π。
 
+    波形取决于运行时的变量时没有静态样本，所以函数拒收追踪帧上的 ``Play`` 与带
+    ``dynamic`` 的 ``Play``。
+
     Args:
         program: 含 ``play`` 的 L1 程序。
         play: 程序中的一条 ``Play``。
@@ -98,12 +102,15 @@ def sample_play(program: PulseProgramIR, play: Play, sample_rate_hz: int) -> tup
 
     Raises:
         WaveformContractError: ``program`` 不是 ``PulseProgramIR``（``TYPE``），``play`` 不是该
-            程序的指令（``PLAY_REF``），或样本数不合法。
+            程序的指令（``PLAY_REF``），``play`` 带 ``dynamic`` 或在追踪帧上
+            （``RUNTIME_VALUE``），或样本数不合法。
     """
     if type(program) is not PulseProgramIR:
         _fail("TYPE", "", "Expected PulseProgramIR.")
     if type(play) is not Play or play not in program.instructions:
         _fail("PLAY_REF", "", "The play is not an instruction of the program.")
+    if play.dynamic is not None or _is_tracked(program, play.frame):
+        _fail("RUNTIME_VALUE", "", "The waveform depends on a run-time value.")
     in_phase, quadrature = sample_envelope(play.envelope, play.duration_ns, sample_rate_hz)
     frequency = next(frame.frequency_hz for frame in program.frames if frame.id == play.frame)
     phase = frame_phase(program, play)
