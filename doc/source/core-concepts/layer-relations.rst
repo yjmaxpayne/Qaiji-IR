@@ -18,7 +18,8 @@
 5. ``bridge_program_native`` 先校验 L5 程序，再认证每次调用绑定的 L2 调度，
    最后把 L2 测量事件关联到 L5 调用与输出。
 6. 后端按设备校准构造 L1 程序。``check_pulse_program`` 检查该程序与 L2 调度一致。
-   ``sample_play`` 给出单条 ``Play`` 的 L0 参考样本。
+   ``sample_play`` 只给出单条静态 ``Play`` 的 L0 参考样本，拒收追踪帧上的 ``Play`` 与
+   含动态参数的 ``Play``。
 
 P 层不在这条链上：它单独描述连续演化问题，不读取电路或调度。
 
@@ -63,7 +64,7 @@ P 层不在这条链上：它单独描述连续演化问题，不读取电路或
      - 脉冲参数是否符合设备校准；动态参数的数值含义；ALU 延迟。其余局限见 :doc:`/api/pulse`。L2 到 L1 的降级由后端完成。
    * - L1 与 L0
      - ``sample_play``、``pulse_program_id``
-     - ``WaveformIR.source_pulse_ref`` 符合 sha256 引用格式。``sample_play`` 给出单条 ``Play`` 的参考样本。
+     - ``WaveformIR.source_pulse_ref`` 符合 sha256 引用格式。``sample_play`` 只给出单条静态 ``Play`` 的参考样本，拒收追踪帧上的 ``Play`` 与含动态参数的 ``Play``。
      - ``source_pulse_ref`` 是否等于某个 ``pulse_program_id``。``WaveformIR`` 的样本是否等于参考采样。整段物化由后端完成。
    * - L2 与下层
      - ``qubic_mapping``

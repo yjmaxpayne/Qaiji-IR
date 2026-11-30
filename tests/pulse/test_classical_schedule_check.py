@@ -543,6 +543,32 @@ DATA_CASES: Cases = {
         "/classical/ops/2/at_ns",
         {"ops": swap("constant_after", 2, write(999, "s", ONE))},
     ),
+    # 调度只有操作 0。变量 s 也没有声明。
+    "source-before_variables": (
+        "constant_after",
+        "/classical/ops/2/source",
+        {
+            "vars": declare("t", "x"),
+            "ops": (
+                write(0, "t", ZERO),
+                write(0, "x", ZERO),
+                replace(write(1000, "x", ONE), source=1),
+            ),
+        },
+    ),
+    # 调度有 4 个操作。经典操作 1 的来源超出范围，经典操作 2 读得太早。
+    "read_time-before_sources": (
+        "repeated_bit",
+        "/classical/ops/2/at_ns",
+        {
+            "ops": (
+                RECORDS["repeated_bit"].ops[0],
+                replace(write(1200, "na", Not(Var("a"))), source=4),
+                read(2439, "b", "m1", 2),
+                RECORDS["repeated_bit"].ops[3],
+            )
+        },
+    ),
 }
 
 
@@ -556,8 +582,78 @@ def check_rejects(cases: Cases, case: str) -> None:
 
 @pytest.mark.parametrize("case", DATA_CASES)
 def test_check_rejects_mismatched_data(case: str) -> None:
-    """测量读取、变量声明与赋值各自不一致时，错误指出对应的记录。"""
+    """测量读取、变量声明、来源与赋值各自不一致时，错误指出对应的记录。"""
     check_rejects(DATA_CASES, case)
+
+
+@pytest.mark.parametrize(
+    "name,index,count",
+    [
+        pytest.param("parity", 2, 3, id="assign"),
+        pytest.param("extern", 0, 2, id="extern"),
+        pytest.param("typed_constant", 0, 0, id="no_operations"),
+    ],
+)
+def test_check_rejects_sources_outside_the_schedule(name: str, index: int, count: int) -> None:
+    """来源等于操作的数量时，已超出 L2 操作的下标范围。"""
+    schedule, built = build(name)
+    check_pulse_program(built, schedule)
+    assert len(schedule.operations) == count
+    ops = swap(name, index, replace(RECORDS[name].ops[index], source=count))
+    schedule, built = build(name, ops=ops)
+    diagnostic = rejects(
+        "SOURCE", f"/classical/ops/{index}/source", check_pulse_program, built, schedule
+    )
+    assert diagnostic.category == "SCHEDULE_MISMATCH"
+
+
+def test_check_accepts_sources_in_the_schedule() -> None:
+    """``Assign`` 可以没有来源。来源可以是第一个或最后一个操作，不检查归属。"""
+    ops = RECORDS["parity"].ops
+    sourced = (*ops[:2], replace(ops[2], source=0), ops[3], replace(ops[4], source=2))
+    schedule, built = build("parity", ops=sourced)
+    assert (len(schedule.operations), len(schedule.events)) == (3, 2)
+    assert [op.source for op in sourced if isinstance(op, Assign)] == [None, 0, 2]
+    check_pulse_program(built, schedule)
+
+
+@pytest.mark.parametrize(
+    "path,changes",
+    [
+        pytest.param(
+            "/classical/ops/0/source",
+            {"ops": (read(0, "m", "m0", 2),)},
+            id="read",
+        ),
+        pytest.param(
+            "/classical/ops/1/source",
+            {"ops": (read(0, "m", "m0", None), replace(write(0, "m", ZERO), source=2))},
+            id="assign",
+        ),
+        pytest.param(
+            "/classical/ops/1/source",
+            {
+                "ops": (read(0, "m", "m0", None), replace(write(0, "m", ZERO), source=2)),
+                "predicates": (("c1", "m"),),
+            },
+            id="before_predicates",
+        ),
+    ],
+)
+def test_check_rejects_sources_without_features(path: str, changes: dict[str, Any]) -> None:
+    """L2 没有经典特性时，也检查来源的范围，并且先于谓词记录。"""
+    schedule, built = without_features(**changes)
+    assert len(schedule.operations) == 2
+    diagnostic = rejects("SOURCE", path, check_pulse_program, built, schedule)
+    assert diagnostic.category == "SCHEDULE_MISMATCH"
+
+
+def test_check_accepts_sources_without_features() -> None:
+    """L2 没有经典特性时，不检查测量读取的来源是否为被测操作。"""
+    ops = (read(0, "m", "m0", 1), replace(write(0, "m", ZERO), source=0))
+    schedule, built = without_features(ops=ops)
+    assert (len(schedule.operations), schedule.events[0].operation_index) == (2, 0)
+    check_pulse_program(built, schedule)
 
 
 def tracks(*frames: tuple[str, str]) -> dict[str, Any]:

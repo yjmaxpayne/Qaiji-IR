@@ -33,7 +33,8 @@
   广播边界见[编解码器文档](doc/source/api/codec.rst)。
 - **L1 脉冲与 L0 采样波形**（`qaiji.core.pulse`、`qaiji.core.waveform`）：L1 记录端口、帧与绝对时间指令
   （`Play`、`ShiftPhase`、`Acquire`），`check_pulse_program` 检查 L1 程序与生成它的 L2 调度一致。
-  L0 记录实值 DAC 通道、分段样本与变换，`sample_play` 给出单条 `Play` 的参考采样。
+  L0 记录实值 DAC 通道、分段样本与变换。`sample_play` 只给出静态 `Play` 的参考采样，
+  拒收追踪帧上的 `Play` 与含动态参数的 `Play`。
   两层都有严格的编解码与内容身份，只使用标准库。
 - **L2 原生调度**（`qaiji.core.native`、`qaiji.core.program_native`）：显式时长与资源配置下的
   CZ 基底展开和确定性调度、严格 JSON 往返，以及独立的来源、规则、矩阵与时序认证；

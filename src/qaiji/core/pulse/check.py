@@ -74,17 +74,19 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
 
     7. 测量读取：``ReadFproc`` 的 ``source`` 等于所读事件的 ``operation_index``，``at_ns`` 不早于
        该事件的 ``ready_ns``。只检查 ``fproc.kind == "measurement"`` 的记录。
-    8. 变量：L2 有赋值的变量在 L1 中有相同的名字与类型。L2 没有赋值的变量可以不声明。
+    8. 经典记录的来源：``source`` 不为 None 时，是 L2 操作的合法下标，即
+       ``0 <= source < len(schedule.operations)``。
+    9. 变量：L2 有赋值的变量在 L1 中有相同的名字与类型。L2 没有赋值的变量可以不声明。
        L1 声明同名变量时，类型须相同。其余 L1 变量是临时变量。
-    9. 赋值：对每个 L2 变量，L1 依次写入的值等于 L2 依次赋的值。第 k 次写入不早于 L2 第 k 次
-       赋值的 ``at_ns``。
-    10. 谓词：谓词记录与 L2 的谓词条件一一对应，等值条件没有记录。在条件的 ``start_ns``，
+    10. 赋值：对每个 L2 变量，L1 依次写入的值等于 L2 依次赋的值。第 k 次写入不早于 L2 第 k 次
+        赋值的 ``at_ns``。
+    11. 谓词：谓词记录与 L2 的谓词条件一一对应，等值条件没有记录。在条件的 ``start_ns``，
         记录的变量等于 L2 谓词的值。该变量的值取自 ``at_ns <= start_ns`` 的最后一次写入。
-    11. 追踪帧：恰好是 ``tracked_qubits`` 中每个比特 q 的全部 ``targets == (q,)`` 的驱动帧。
+    12. 追踪帧：恰好是 ``tracked_qubits`` 中每个比特 q 的全部 ``targets == (q,)`` 的驱动帧。
         相位变量的类型是 ``FixedType(w, w, signed=False)``。它们各不相同，不与 L2 变量同名，
         也没有 ``ops`` 写入。
 
-    L2 没有经典特性时，不检查第 7 至 9 项。此时有谓词记录或追踪帧的程序仍被拒收。
+    L2 没有经典特性时，不检查第 7、9、10 项。此时有谓词记录或追踪帧的程序仍被拒收。
     程序没有经典段时，各字段视为空。L2 的谓词或赋值按名读取多比特寄存器时，L1 不能表示该值，
     所以本函数拒收该调度，代码为 ``SCHEDULE_CLASSICAL``。1 位寄存器可以按名读取。
 
@@ -93,10 +95,12 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
     1. 值的比较是结构性的。本函数拒收代数上等价但写法不同的表达式，也拒收省略了多余写入的
        L1 程序。
     2. 不检查寄存器是否在读取前被后来的测量覆盖，也不检查 ALU 延迟。它们由目标负责。
-    3. 不检查动态参数的数值含义，也不比较 ``Play`` 的相位。
-    4. 相位变量在时刻 0 的值定义为 0。目标必须在首次使用前把它置为 0，本函数不能验证这一点。
-    5. L2 没有经典特性时，不检查 L1 变量的来源与取值。
-    6. 过深的表达式可能抛出 ``RecursionError``。
+    3. 不检查动态参数使用的变量与数值。动态参数可以使用任一已声明变量，包括追踪帧的相位
+       变量。也不比较 ``Play`` 的相位。
+    4. 对 ``Assign`` 与 extern 读取，只检查 ``source`` 是否在范围内，不检查它的归属。
+    5. 相位变量在时刻 0 的值定义为 0。目标必须在首次使用前把它置为 0，本函数不能验证这一点。
+    6. L2 没有经典特性时，不检查 L1 变量的来源与取值。
+    7. 过深的表达式可能抛出 ``RecursionError``。
 
     Args:
         program: 待检查的 L1 程序。
@@ -427,8 +431,11 @@ def _check_classical(program: PulseProgramIR, schedule: NativeScheduleIR) -> Non
     numbers: dict[tuple[Any, ...], int] = {}
     expected: dict[str, int] = {}
     writes: dict[str, list[tuple[int, int]]] = {}
-    if _has_classical_features(schedule):
+    has_features = _has_classical_features(schedule)
+    if has_features:
         _check_measurement_reads(ops, schedule)
+    _check_sources(ops, schedule)
+    if has_features:
         _check_variables(declared, schedule)
         assigned, expected = _schedule_values(schedule, numbers)
         writes = _section_values(declared, ops, numbers)
@@ -453,6 +460,12 @@ def _check_measurement_reads(
     for path, op, event in reads:
         if op.at_ns < event.ready_ns:
             _mismatch("READ_TIME", path + "/at_ns", "Read occurs before the result is ready.")
+
+
+def _check_sources(ops: tuple[ReadFproc | Assign, ...], schedule: NativeScheduleIR) -> None:
+    for i, op in enumerate(ops):
+        if op.source is not None and not 0 <= op.source < len(schedule.operations):
+            _mismatch("SOURCE", f"/classical/ops/{i}/source", "Source is not an L2 operation.")
 
 
 def _check_variables(declared: dict[str, ClassicalType], schedule: NativeScheduleIR) -> None:
