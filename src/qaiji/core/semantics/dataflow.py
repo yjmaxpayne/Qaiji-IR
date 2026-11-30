@@ -32,7 +32,7 @@ class MeasurementHandle:
 
 @dataclass(frozen=True, slots=True)
 class ClassicalEdge:
-    """从一次测量或一次经典赋值指向一个条件或经典赋值节点的声明式数据流边。
+    """从一次测量或一次经典赋值指向一个条件或经典赋值节点的数据流边。
 
     ``edge_kind`` 写明两端的种类，如 ``assignment_to_condition``。
     """
@@ -61,7 +61,7 @@ def _expression_edges(
     target: str,
     target_kind: str,
 ) -> Iterator[ClassicalEdge]:
-    """从写入被引用名字的每个节点向 ``target`` 连边，同一来源只连一条。
+    """从 ``writers`` 为被引用名字列出的每个来源向 ``target`` 连边，同一来源只连一条。
 
     边先按名字的首次引用排列，再按来源在 ``gates`` 中的位置排列。
     """
@@ -80,12 +80,15 @@ def build_dataflow_summary(circuit: Circuit) -> dict[str, Any]:
     句柄都会被连上。
 
     谓词条件与赋值表达式：只从直接引用的名字连边，不追踪赋值的上游。寄存器名对应
-    写入该寄存器的每次测量，``名[i]`` 只对应写入该位的测量，经典变量名对应写入该
-    变量的每次赋值。赋值节点的标识为 ``assign`` 加它在 ``gates`` 中的下标。引用自身
-    目标的赋值有一条指向自身的边。同一对端点只连一条边。
+    写入该寄存器的每次测量，``名[i]`` 只对应写入该位的测量。经典变量名只对应源序中
+    最近一次在它之前的赋值，没有这样的赋值时不连边。赋值先读后写，因此引用自身目标的
+    赋值只连到此前的赋值，不指向自身。赋值节点的标识为 ``assign`` 加它在 ``gates`` 中
+    的下标。同一对端点只连一条边。
 
-    这些边表达的是声明式数据流，而非因果证明：即便某个节点在门序中排在与之匹配的
-    来源之前，边依然会连上 —— 顺序与因果属于 L2 调度层的议题，不由语义层判定。
+    两类边使用不同的先后规则。来自测量的边是声明式的，不判断先后：即便某个节点在门序
+    中排在与之匹配的测量之前，边依然会连上。测量与读取的顺序及因果属于 L2 调度层的
+    议题，不由语义层判定。来自变量的边使用最近一次在它之前的赋值。条件体只含门，不含
+    赋值，因此源序决定读取哪个值。
 
     Args:
         circuit: 待读取的电路。
@@ -102,9 +105,9 @@ def build_dataflow_summary(circuit: Circuit) -> dict[str, Any]:
         TypeError: 谓词或赋值表达式含未知的节点类型。
     """
     handles: list[MeasurementHandle] = []
-    # 表达式中的名字 -> 写入它的节点，按 gates 顺序排列；每项为（标识，种类）。
+    # 表达式中的名字 -> 读取它时要连边的来源；每项为（标识，种类）。先收集全部测量。
     writers: dict[str, list[tuple[str, str]]] = {}
-    for index, operation in enumerate(circuit.gates):
+    for operation in circuit.gates:
         if isinstance(operation, Measure):
             handle = MeasurementHandle(
                 measurement_id=f"m{len(handles)}",
@@ -115,8 +118,6 @@ def build_dataflow_summary(circuit: Circuit) -> dict[str, Any]:
             handles.append(handle)
             for name in (handle.creg_name, f"{handle.creg_name}[{handle.creg_index}]"):
                 writers.setdefault(name, []).append((handle.measurement_id, "measurement"))
-        elif isinstance(operation, ClassicalAssign):
-            writers.setdefault(operation.target, []).append((f"assign{index}", "assignment"))
 
     edges: list[ClassicalEdge] = []
     has_conditional = False
@@ -135,7 +136,10 @@ def build_dataflow_summary(circuit: Circuit) -> dict[str, Any]:
                 and operation.bit_index in (None, handle.creg_index)
             )
         elif isinstance(operation, ClassicalAssign):
-            edges.extend(_expression_edges(operation.expr, writers, f"assign{index}", "assignment"))
+            target = f"assign{index}"
+            edges.extend(_expression_edges(operation.expr, writers, target, "assignment"))
+            # 先读后写：读取的边已连好，之后的读取只看到这次赋值。
+            writers[operation.target] = [(target, "assignment")]
 
     return {
         "measurement_handles": tuple(handles),

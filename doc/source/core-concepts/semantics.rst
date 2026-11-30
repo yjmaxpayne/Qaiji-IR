@@ -25,7 +25,8 @@ L4 记录
        句柄保留寄存器名和位索引。
    * - 经典边
      - ``source_handle``、``target``、``edge_kind``。声明一条从测量或经典赋值到条件或
-       经典赋值的依赖。谓词与赋值表达式只为直接引用的名字连边。边不判断先后。
+       经典赋值的依赖。谓词与赋值表达式只为直接引用的名字连边。来自测量的边
+       不判断先后。来自变量的边只取源序中最近一次在它之前的赋值。
    * - 保持性判决
      - ``stage``、``status``、``diagnostic_count``、``failed_gate_indices``、
        ``equiv_level``、``original_morphism``、``lowered_morphism``、``pass_trace_ref``。

@@ -134,7 +134,7 @@
     "src/qaiji/core/program/validation.py": "9da3c91089a0945e252151ba732a54cdfac7786514de4cbe9ab2ee83d3431f19",
     "src/qaiji/core/semantics/__init__.py": "f5715a714dd3e79cb61592a587a7b0a7db988cb13022b55e00ff5af9fbc9c5c1",
     "src/qaiji/core/semantics/annotation.py": "ca3f8fea48d01d87611e5cb7e476976d85ff94b403a0526d0ad0dabfa31834d3",
-    "src/qaiji/core/semantics/dataflow.py": "3d356671086ee31a44ebdf11bdda442c5a90fe3fbada080a321d8809a9d611a1",
+    "src/qaiji/core/semantics/dataflow.py": "a9934cba06123545e27c3bcd4ee2f91e8ca2ca88d29c09c0b4bd12a1e53d9576",
     "src/qaiji/core/semantics/handle.py": "0c21f817e3adf027b70bc316e3c7faa71774b88f87a543f10c97c97c03cc1a64",
     "src/qaiji/core/semantics/preservation.py": "82053f92d4166be9500c8d86fc7e0fdfaac3cc7c550a5769f16cd5537127d23b",
     "src/qaiji/core/semantics/registry.py": "a4f99a3102c93946031663955b9865e85b2e578fbd4dbee70e45c077128e414c",
@@ -1111,6 +1111,29 @@
         "src/qaiji/codec/qasm3.py": {
           "before": "8411c32fa2065b39d6b653fa2e5d07c0bfb30810d177a3a7ab15998da91ce49b",
           "after": "a3107a4fccbed93adb2229e5d859bc237cedd1a6af2f29c7744a65fd02dc753f"
+        }
+      }
+    },
+    {
+      "id": "L10-16",
+      "kind": "fix",
+      "surface": "build_dataflow_summary edges from classical assignments",
+      "decision": "A read of a classical variable depends only on the latest earlier assignment. This row supersedes the part of L10-10 about edges from assignments",
+      "before": "A predicate or an assignment expression that referenced a classical variable got an edge from each assignment of this variable, also from itself and from later assignments. The number of these edges could grow quadratically.",
+      "after": "The edge comes only from the latest assignment of the variable before the reading node in source order. There is no edge if there is no earlier assignment. An assignment reads before it writes. Thus, it has no edge from itself. Edge kinds, node IDs, the order by the first reference and one edge for each pair of endpoints do not change. Edges from measurements do not change and still do not judge the order. Edges and identities of circuits without classical variables do not change.",
+      "tests_rewritten": [
+        "tests/semantics/test_classical_summary.py::test_complete_classical_summary",
+        "tests/semantics/test_classical_summary.py::test_kernel_ref_covers_classical_features",
+        "tests/semantics/test_classical_summary.py::test_classical_edges"
+      ],
+      "guard_tests": [
+        "tests/semantics/test_classical_summary.py::test_classical_edges",
+        "tests/semantics/test_classical_summary.py::test_variable_edges_grow_linearly"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/dataflow.py": {
+          "before": "3d356671086ee31a44ebdf11bdda442c5a90fe3fbada080a321d8809a9d611a1",
+          "after": "a9934cba06123545e27c3bcd4ee2f91e8ca2ca88d29c09c0b4bd12a1e53d9576"
         }
       }
     }

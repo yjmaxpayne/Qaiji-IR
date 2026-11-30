@@ -143,9 +143,7 @@ FULL_SUMMARY = {
     "classical_edges": [
         {"source_handle": source, "target": target, "edge_kind": kind}
         for source, target, kind in (
-            ("assign2", "assign2", "assignment_to_assignment"),
             ("m0", "assign2", "measurement_to_assignment"),
-            ("assign3", "assign3", "assignment_to_assignment"),
             ("assign2", "cond5", "assignment_to_condition"),
             ("assign3", "cond5", "assignment_to_condition"),
         )
@@ -481,9 +479,100 @@ def _measure(register: ClassicalRegister, index: int) -> Measure:
             [
                 ("m0", "assign1", "measurement_to_assignment"),
                 ("assign1", "cond2", "assignment_to_condition"),
-                ("assign3", "cond2", "assignment_to_condition"),
             ],
             id="two-assignments-to-one-variable",
+        ),
+        pytest.param(
+            (
+                _measure(M, 0),
+                ClassicalAssign("a", M0),
+                ClassicalAssign("a", Const(0, BIT)),
+                _when(Not(Var("a"))),
+            ),
+            [
+                ("m0", "assign1", "measurement_to_assignment"),
+                ("assign2", "cond3", "assignment_to_condition"),
+            ],
+            id="latest-assignment-before-a-condition",
+        ),
+        pytest.param(
+            (
+                _measure(M, 0),
+                _measure(M, 1),
+                ClassicalAssign("a", M0),
+                _when(Not(Var("a"))),
+                ClassicalAssign("a", M1),
+                _when(Not(Var("a"))),
+            ),
+            [
+                ("m0", "assign2", "measurement_to_assignment"),
+                ("assign2", "cond3", "assignment_to_condition"),
+                ("m1", "assign4", "measurement_to_assignment"),
+                ("assign4", "cond5", "assignment_to_condition"),
+            ],
+            id="conditions-between-assignments",
+        ),
+        pytest.param(
+            (ClassicalAssign("b", Var("a")), ClassicalAssign("a", Const(1, BIT))),
+            [],
+            id="assignment-reads-before-the-first-write",
+        ),
+        pytest.param(
+            (_when(Not(Var("a"))), ClassicalAssign("a", Const(1, BIT))),
+            [],
+            id="condition-reads-before-the-first-write",
+        ),
+        pytest.param(
+            (_measure(M, 0), *(ClassicalAssign("a", Binary("XOR", Var("a"), M0)),) * 3),
+            [
+                ("m0", "assign1", "measurement_to_assignment"),
+                ("assign1", "assign2", "assignment_to_assignment"),
+                ("m0", "assign2", "measurement_to_assignment"),
+                ("assign2", "assign3", "assignment_to_assignment"),
+                ("m0", "assign3", "measurement_to_assignment"),
+            ],
+            id="accumulation",
+        ),
+        pytest.param(
+            (
+                ClassicalAssign("a", Var("b")),
+                ClassicalAssign("b", Var("a")),
+                ClassicalAssign("a", Var("b")),
+            ),
+            [
+                ("assign0", "assign1", "assignment_to_assignment"),
+                ("assign1", "assign2", "assignment_to_assignment"),
+            ],
+            id="mutual-reads",
+        ),
+        # 测量边不判断先后，所以读取也连到后面的测量。
+        pytest.param(
+            (
+                ClassicalAssign("a", M0),
+                _when(Not(M0)),
+                Conditional(M, 1, BODY, 0),
+                _measure(M, 0),
+            ),
+            [
+                ("m0", "assign0", "measurement_to_assignment"),
+                ("m0", "cond1", "measurement_to_condition"),
+                ("m0", "cond2", "measurement_to_condition"),
+            ],
+            id="later-measurement",
+        ),
+        pytest.param(
+            (
+                _measure(M, 0),
+                ClassicalAssign("a", Const(0, BIT)),
+                ClassicalAssign("b", Const(0, BIT)),
+                _when(Binary("XOR", Var("b"), Binary("XOR", M0, Var("a")))),
+            ),
+            [
+                ("assign2", "cond3", "assignment_to_condition"),
+                ("m0", "cond3", "measurement_to_condition"),
+                ("assign1", "cond3", "assignment_to_condition"),
+            ],
+            id="reference-order-across-kinds",
         ),
         pytest.param(
             (_measure(M, 0), _when(Binary("XOR", M0, Not(M0)))),
@@ -505,10 +594,7 @@ def _measure(register: ClassicalRegister, index: int) -> Measure:
         ),
         pytest.param(
             (_measure(M, 0), ClassicalAssign("a", Binary("XOR", Var("a"), M0))),
-            [
-                ("assign1", "assign1", "assignment_to_assignment"),
-                ("m0", "assign1", "measurement_to_assignment"),
-            ],
+            [("m0", "assign1", "measurement_to_assignment")],
             id="self-reference",
         ),
         pytest.param(
@@ -540,6 +626,16 @@ def _measure(register: ClassicalRegister, index: int) -> Measure:
 def test_classical_edges(operations, expected):
     edges = build_dataflow_summary(_build((A, B), operations))["classical_edges"]
     assert edges == tuple(ClassicalEdge(*edge) for edge in expected)
+
+
+def test_variable_edges_grow_linearly():
+    """每次赋值只读取前一次赋值的值，所以 50 次赋值恰有 49 条边。"""
+    step = ClassicalAssign("a", Binary("XOR", Var("a"), Var("a")))
+    edges = build_dataflow_summary(_build((A,), (step,) * 50))["classical_edges"]
+    assert len(edges) == 49
+    assert edges == tuple(
+        ClassicalEdge(f"assign{i}", f"assign{i + 1}", "assignment_to_assignment") for i in range(49)
+    )
 
 
 def test_assignment_without_a_conditional_has_no_condition_model():
