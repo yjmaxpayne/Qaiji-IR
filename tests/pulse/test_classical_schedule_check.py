@@ -876,6 +876,63 @@ def test_check_rejects_reads_before_any_assignment(
     assert diagnostic.category == "SCHEDULE_MISMATCH"
 
 
+def two_errors(case: str) -> tuple[tuple[NativeScheduleIR, PulseProgramIR], ...]:
+    """返回含两个错误的调度与程序，以及只含第二个错误的调度与程序。"""
+    records = RECORDS["register_name"]
+    if case == "predicate-frame":
+        # 条件内的净相位是 -2π，所以程序不追踪 d1 时，L1 构造函数也接受它。
+        nodes = (MEASURE, when(Not(Var("c")), Z, Z))
+        schedule = schedule_of(nodes, {}, conditional_frame="tracked")
+        built = lower_to_l1(schedule)
+        both = attach(built, replace(records, predicates=()))
+        return (schedule, both), (schedule, attach(built, records))
+    if case == "play-predicate":
+        schedule, second = build("register_name", predicates=())
+        (index,) = (i for i, op in enumerate(schedule.operations) if op.kind == "RX90")
+        kept = tuple(i for i in second.instructions if getattr(i, "source", None) != index)
+        assert len(kept) == len(second.instructions) - 1
+        return (schedule, replace(second, instructions=kept)), (schedule, second)
+    nodes = (*MEASURE_D, when(Not(Binary("EQ", Var("d"), Const(2, WORD2))), BODY))
+    schedule, built = plain(schedule_of(nodes, {}))
+    both = attach(built, replace(records, predicates=(("c2", "n"),)))
+    # 按名读取 2 位寄存器的调度总会被拒收，所以第二个程序使用读取 1 位寄存器的调度。
+    single, second = build("register_name")
+    return (
+        (schedule, replace(both, end_ns=both.end_ns + 1)),
+        (single, replace(second, end_ns=second.end_ns + 1)),
+    )
+
+
+@pytest.mark.parametrize(
+    "case,first,second",
+    [
+        (
+            "predicate-frame",
+            ("PREDICATES", "/classical/predicates"),
+            ("TRACKED_FRAMES", "/classical/tracked_frames"),
+        ),
+        (
+            "play-predicate",
+            ("PLAY_MISSING", "/instructions"),
+            ("PREDICATES", "/classical/predicates"),
+        ),
+        (
+            "register-end",
+            ("SCHEDULE_CLASSICAL", "/source_schedule_ref"),
+            ("END", "/end_ns"),
+        ),
+    ],
+    ids=["predicate-frame", "play-predicate", "register-end"],
+)
+def test_check_reports_the_first_of_two_errors(
+    case: str, first: tuple[str, str], second: tuple[str, str]
+) -> None:
+    """检查顺序固定，所以含两个错误的程序总是报告同一个首个错误。"""
+    for (schedule, built), (code, path) in zip(two_errors(case), (first, second), strict=True):
+        diagnostic = rejects(code, path, check_pulse_program, built, schedule)
+        assert diagnostic.category == "SCHEDULE_MISMATCH"
+
+
 def test_reference_errors_come_first() -> None:
     """引用计算会重新检查调度，所以引用错误先于经典特性的拒收。"""
     schedule, built = plain(lowered(variable=True))
