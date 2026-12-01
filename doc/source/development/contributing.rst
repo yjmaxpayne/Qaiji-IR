@@ -62,8 +62,9 @@ PEP 517 构建后端，版本号取自 Git 标签）：
 跨库证伪测试
 ------------
 
-``tests/core/test_conventions_crossrepo.py`` 用 QuanTempo（采用量子光学约定的下游前端）
-源码的冻结快照证伪基组约定。判据只读取快照，不需要 QuanTempo 仓库，任何环境都会运行。另有两道防腐门：
+``tests/core/test_conventions_crossrepo.py`` 用 QuanTempo（下游前端）
+源码的冻结快照证伪计算基下标与 RZ 相位约定。QuanTempo 不声明能级标签，判据也不证伪能级标签的定义。
+判据只读取快照，不需要 QuanTempo 仓库，任何环境都会运行。另有两道防腐门：
 
 - **保鲜**：快照中任一事实的提取日期距今超过 180 天（或写成了未来日期），测试失败。
   失败消息列出过期的事实与完整的刷新步骤，按步骤更新

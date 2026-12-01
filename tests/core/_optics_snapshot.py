@@ -23,8 +23,8 @@ class Fact:
     physical_claim: str
 
 
-_COMMIT = "d702b677"
-_EXTRACTED_ON = date(2026, 9, 23)
+_COMMIT = "fce6b063"
+_EXTRACTED_ON = date(2026, 12, 1)
 _SINGLE_QUBIT = "src/quantempo/domain/quantum/gates/single_qubit.py"
 _GATE_BASE = "src/quantempo/domain/quantum/gates/base.py"
 
@@ -32,7 +32,7 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         fact_id="XR-SP",
         source_path=_SINGLE_QUBIT,
-        lines=(197, 222),
+        lines=(197, 220),
         commit=_COMMIT,
         extracted_on=_EXTRACTED_ON,
         verbatim=r'''class Sp(Gate):
@@ -48,10 +48,8 @@ FACTS: tuple[Fact, ...] = (
         \\sigma^+ = \\begin{pmatrix} 0 & 1 \\\\ 0 & 0 \\end{pmatrix}
 
     Notes:
-        Raising operator that maps :math:`|1\\rangle \\to |0\\rangle`
-        (ground to excited state).
-        QuanTempo convention: :math:`|0\\rangle` = excited state,
-        :math:`|1\\rangle` = ground state.
+        Raising operator that maps :math:`|1\\rangle \\to |0\\rangle`.
+        The Hamiltonian sets which state has the lower energy.
     """
 
     def __init__(self, q0):
@@ -61,12 +59,12 @@ FACTS: tuple[Fact, ...] = (
 
     def __str__(self):
         return f"Sigma-plus Gate on qubit {self.target_qubits[0]}"''',
-        physical_claim="Sp is the raising operator: ground -> excited",
+        physical_claim="Sp is the raising operator: sigma-z eigenvalue -1 -> +1",
     ),
     Fact(
         fact_id="XR-SM",
         source_path=_SINGLE_QUBIT,
-        lines=(225, 250),
+        lines=(223, 246),
         commit=_COMMIT,
         extracted_on=_EXTRACTED_ON,
         verbatim=r'''class Sm(Gate):
@@ -82,10 +80,8 @@ FACTS: tuple[Fact, ...] = (
         \\sigma^- = \\begin{pmatrix} 0 & 0 \\\\ 1 & 0 \\end{pmatrix}
 
     Notes:
-        Lowering operator that maps :math:`|0\\rangle \\to |1\\rangle`
-        (excited to ground state).
-        QuanTempo convention: :math:`|0\\rangle` = excited state,
-        :math:`|1\\rangle` = ground state.
+        Lowering operator that maps :math:`|0\\rangle \\to |1\\rangle`.
+        The Hamiltonian sets which state has the lower energy.
     """
 
     def __init__(self, q0):
@@ -95,7 +91,7 @@ FACTS: tuple[Fact, ...] = (
 
     def __str__(self):
         return f"Sigma-minus Gate on qubit {self.target_qubits[0]}"''',
-        physical_claim="Sm is the lowering operator: excited -> ground",
+        physical_claim="Sm is the lowering operator: sigma-z eigenvalue +1 -> -1",
     ),
     Fact(
         fact_id="XR-Z",
@@ -128,7 +124,7 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         fact_id="XR-RZ",
         source_path=_SINGLE_QUBIT,
-        lines=(351, 378),
+        lines=(347, 374),
         commit=_COMMIT,
         extracted_on=_EXTRACTED_ON,
         verbatim=r'''class RZ(Gate):
@@ -164,7 +160,7 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         fact_id="XR-ASSEMBLE",
         source_path=_GATE_BASE,
-        lines=(344, 354),
+        lines=(372, 382),
         commit=_COMMIT,
         extracted_on=_EXTRACTED_ON,
         verbatim=r'''    def _assemble(self, matrix, mpo_shape=None):
@@ -184,8 +180,8 @@ FACTS: tuple[Fact, ...] = (
         fact_id="XR-SEMPARAM",
         source_path=_GATE_BASE,
         lines=(332, 355),
-        commit="99b3beb6a37a1bc34c098b8c8f069f98d5f98778",
-        extracted_on=date(2026, 11, 8),
+        commit=_COMMIT,
+        extracted_on=_EXTRACTED_ON,
         verbatim=r'''    def _semantic_parameter(self, name, value):
         """Normalize ``value`` and record it as this gate's ``name`` parameter.
 
@@ -237,14 +233,14 @@ FACTS: tuple[Fact, ...] = (
         lines=(281, 282),
         commit=_COMMIT,
         extracted_on=_EXTRACTED_ON,
-        verbatim=r"""        # Initialize with all ground state (all 1's = all spin down in quantum optics convention)
+        verbatim=r"""        # Initialize all sites to |1> (spin-down, Z = -1)
         spin_string = "1" * num_sites""",
-        physical_claim="an all-'1' spin string is the all-ground initial state",
+        physical_claim="an all-'1' spin string puts every site in the sigma-z eigenstate with eigenvalue -1",
     ),
     Fact(
         fact_id="XR-INIT-PARSE",
         source_path="src/quantempo/domain/quantum/circuits.py",
-        lines=(271, 272),
+        lines=(343, 344),
         commit=_COMMIT,
         extracted_on=_EXTRACTED_ON,
         verbatim=r"""        if isinstance(spin_string, str):

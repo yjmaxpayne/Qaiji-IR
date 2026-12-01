@@ -84,12 +84,12 @@ P 层不在这条链上：它单独描述连续演化问题，不读取电路或
      - 不检查
    * - 约定与适配层
      - ``qaiji.core.conventions`` 中的常量、``self_check``
-     - 基矢映射与 RZ 相位约定彼此一致。
+     - 能级标签、按能级标签的比特转换与 RZ 相位约定彼此一致。
      - 两张映射表同时翻转的情形；这类错误由跨库证伪测试检查，见 :doc:`conventions`。
    * - 约定与 P 层
      - ``Provenance.basis_mapping``
      - 结构检查：每个逻辑比特只映射一次，每个站点也只被映射一次；``zero_label`` 与 ``one_label``
-       是该站点上两个不同的基态标签。
+       是该站点上两个不同的基矢标签。
      - 标签与 :doc:`conventions` 中常量的对应关系。
    * - P 层与 L5
      - ``Provenance.program_ref``

@@ -128,7 +128,7 @@
     "src/qaiji/core/__init__.py": "af33db4a43be455b0394cde31526b9506e3574a2043bf3b26cf921c00bd3ea19",
     "src/qaiji/core/circuit.py": "c1fe253318311e4044a797a25d2882d114cd82e50341b308aaf530a473cdef44",
     "src/qaiji/core/classical.py": "20ca77fe15cec3ac994b46a788afd3d4ed0525a989c696904cd2a12f7412afed",
-    "src/qaiji/core/conventions.py": "df921285b3dbef49d379fc023d0e0a6e77b9630481548f9ac3a0ee01b8a1954f",
+    "src/qaiji/core/conventions.py": "724c828f2077a794f1a02a709d60d02925907038467b4958dc0373cbdb9ec79d",
     "src/qaiji/core/program/__init__.py": "5e1e1bcbacb85d3034c4b093a3fb129feef8481b84891b13b7a71754c8e38ca2",
     "src/qaiji/core/program/model.py": "7ee988d7e8ee5c87e04c39ed5e63aa005eb5e630270c28fe6c9f34ffdf073f95",
     "src/qaiji/core/program/validation.py": "9da3c91089a0945e252151ba732a54cdfac7786514de4cbe9ab2ee83d3431f19",
@@ -1134,6 +1134,31 @@
         "src/qaiji/core/semantics/dataflow.py": {
           "before": "3d356671086ee31a44ebdf11bdda442c5a90fe3fbada080a321d8809a9d611a1",
           "after": "a9934cba06123545e27c3bcd4ee2f91e8ca2ca88d29c09c0b4bd12a1e53d9576"
+        }
+      }
+    },
+    {
+      "id": "L10-17",
+      "kind": "docs",
+      "surface": "docstrings of the basis and RZ conventions",
+      "decision": "Energy labels depend on the sign of the Hamiltonian. The computational basis indices are the same on both sides. The values and the code do not change",
+      "before": "The docstrings described the two tables as maps to the names of physical states, without a Hamiltonian. They described QASM3_TO_OPTICS_BIT as the translation from OpenQASM basis labels to the storage indices of the optics adapter. They gave RZ_optics(theta) = RZ_qasm(-theta) for each transfer to these indices.",
+      "after": "The docstrings define the OpenQASM energy labels for H = -(omega/2) sigma_z and the optics energy labels for H = +(omega/2) sigma_z, with omega > 0. Index 0 is the +1 eigenstate of sigma_z on both sides. A conversion by computational basis keeps the bits and the RZ matrix. QASM3_TO_OPTICS_BIT and RZ_optics(theta) = RZ_qasm(-theta) apply only to a conversion by energy label. Gates, initial states and measurement results must be transformed together. The cross-repository criteria can falsify the relation between the index and the sigma_z eigenvalue, but not the energy labels. The falsification status of each constant does not change.",
+      "tests_rewritten": [
+        "tests/core/test_conventions_crossrepo.py::test_exclusive_killer",
+        "tests/core/test_conventions_crossrepo.py::test_mismatch_report_is_neutral_ascii",
+        "tests/core/test_conventions_crossrepo.py::test_falsification_matrix",
+        "tests/core/test_conventions_crossrepo.py::test_clause_condition_killer"
+      ],
+      "guard_tests": [
+        "tests/native/test_compatibility.py::test_docs_rows_preserve_stripped_ast",
+        "tests/core/test_conventions_crossrepo.py::test_conventions_docstrings_link_to_snapshot",
+        "tests/core/test_conventions_crossrepo.py::test_computational_basis_needs_no_bit_flip"
+      ],
+      "sources": {
+        "src/qaiji/core/conventions.py": {
+          "before": "df921285b3dbef49d379fc023d0e0a6e77b9630481548f9ac3a0ee01b8a1954f",
+          "after": "724c828f2077a794f1a02a709d60d02925907038467b4958dc0373cbdb9ec79d"
         }
       }
     }

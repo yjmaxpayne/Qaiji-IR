@@ -18,6 +18,7 @@ from _crossrepo_criteria import (
     OPTICS_ROOT_ENV,
     Discovery,
     UnsupportedEvidenceError,
+    _require_informative,
     _rz_coupling_at,
     assert_fresh,
     clause_failures,
@@ -302,7 +303,7 @@ MATRIX = [
     ),
     Row(
         "D08-dprime",
-        theirs("XR-INIT", "all ground state", "all excited state"),
+        theirs("XR-INIT", "Z = -1", "Z = +1"),
         {"R4": MISMATCH},
         stars=(("R4", "claim"),),
     ),
@@ -433,8 +434,8 @@ def test_mismatch_report_is_neutral_ascii(monkeypatch: pytest.MonkeyPatch) -> No
         "attribution undecided",
         "XR-SP",
         "raising",
-        "d702b677",
-        "single_qubit.py:197-222",
+        "fce6b063",
+        "single_qubit.py:197-220",
     ):
         assert field in report
     assert observed in report
@@ -497,6 +498,25 @@ def test_degenerate_samples_are_rejected_by_the_guard() -> None:
     for criterion in (r3_rz_formula, r3_rz_coupling):
         with pytest.raises(AssertionError, match="cannot expose a basis flip"):
             criterion(BY_ID, (0.0, 2 * cmath.pi))
+
+
+def test_computational_basis_needs_no_bit_flip() -> None:
+    # 两侧的下标 0 都是 σz 的 +1 本征态，所以按计算基转换时比特不变。
+    z = gate_matrix(BY_ID["XR-Z"])
+    assert conventions._close(z, ((1 + 0j, 0j), (0j, -1 + 0j)), DEFAULT_TOLERANCE)
+
+    _require_informative(NON_DEGENERATE_THETAS)
+    flip = conventions.QASM3_TO_OPTICS_BIT
+    for theta in NON_DEGENERATE_THETAS:
+        counterpart, own = gate_matrix(BY_ID["XR-RZ"], theta=theta), conventions._rz(theta)
+        assert conventions._close(counterpart, own, DEFAULT_TOLERANCE), theta
+
+        # 门矩阵不变而只翻转下标，得到的是另一个操作。
+        flipped = (
+            (own[flip[0]][flip[0]], own[flip[0]][flip[1]]),
+            (own[flip[1]][flip[0]], own[flip[1]][flip[1]]),
+        )
+        assert not conventions._close(counterpart, flipped, DEFAULT_TOLERANCE), theta
 
 
 CONDITION_KILLERS = [
@@ -565,7 +585,7 @@ CONDITION_KILLERS = [
     ),
     ("z-ground-positive", "XR-Z", "[0.0, -1.0]]", "[0.0, 1.0]]", "R2", {"alg", "attr"}),
     ("z-excited-negative", "XR-Z", "[[1.0, 0.0]", "[[-1.0, 0.0]", "R2", {"alg", "attr"}),
-    ("claim-spin-up", "XR-INIT", "all spin down", "all spin up", "R4", {"claim"}),
+    ("claim-index-zero", "XR-INIT", "|1>", "|0>", "R4", {"claim"}),
     ("parse-other-variable", "XR-INIT-PARSE", "int(c) for c", "int(d) for c", "R4", {"parse"}),
     ("parse-filtered", "XR-INIT-PARSE", "in spin_string)", "in spin_string if c)", "R4", {"parse"}),
 ]
