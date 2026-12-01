@@ -61,7 +61,8 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
     检查项：
 
     1. ``source_schedule_ref`` 等于 ``native_schedule_ref(schedule)``，``end_ns`` 与条件区间相同。
-    2. 每条带 ``source`` 的记录落在对应 L2 操作的时间内，条件与该操作相同。
+    2. ``instructions`` 中的每条记录落在对应 L2 操作的时间内，条件与该操作相同。``Acquire``
+       对应其测量事件的操作，其余记录对应 ``source`` 指向的操作。
     3. 来源：``Play`` 只来自 RX90、CZ、MEASURE。``origin="gate"`` 的 ``ShiftPhase`` 只来自
        Z、RZ，时刻等于操作起点，增量与 −θ 按 ``phases_equal`` 相等（Z 取 θ = π）。
        ``origin="correction"`` 的 ``ShiftPhase`` 只来自 CZ，帧在 CZ 的比特上。
