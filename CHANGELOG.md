@@ -6,6 +6,76 @@ git tags via `poetry-dynamic-versioning`.
 
 ## [Unreleased]
 
+## v0.8.0 (2026-12-02)
+
+### Feat
+
+- **trace**: bind declared limits to referenced evidence
+- **trace**: add certificate schema 1.1 with declared limits
+- **codec**: accept and write bit expressions
+- **pulse**: compare classical records with the schedule
+- **native**: lower predicates and classical assignments
+- **semantics**: encode classical features in the summary under v1
+- **native**: add the tracked conditional-frame lowering
+- **native**: certify schedules with tracked conditional frames
+- **core**: rename loop-local classical variables per iteration
+- **native**: carry predicates in L2 under qaiji.native_schedule.v1
+- **core**: add classical variables, assignments and predicates to L3
+- **pulse**: check classical field widths against a target
+- **pulse**: encode and decode qaiji.pulse/0.2
+- **pulse**: add the L1 classical section and dynamic parameters
+- **pulse**: choose the L1 schema literal by feature
+- **semantics**: rename the FPROC condition model and add FprocRegister
+- **core**: add range analysis and capability queries
+- **core**: add classical expressions with a reference evaluator
+
+### Fix
+
+- **codec**: reject equality on bit variables in loop bodies
+- **codec**: resolve names in bit expressions by source scope
+- **semantics**: link variable reads to the latest assignment
+- **pulse**: check the source index of classical records
+- **pulse**: keep conditional shifts out of the static frame phase
+- **classical**: reject bad variables and unwritable declarations
+- **native**: reject schedules that cannot be decoded
+- **classical**: validate constants, loop scopes and encodings
+- **core**: reject classical features in consumers that ignore them
+- **semantics**: handle classical features in preservation
+- **pulse**: check the condition phase only on untracked frames
+- **pulse**: reject a non-modular phase field description
+- **pulse**: type-check classical assignments and bit bindings
+- **pulse**: bound classical constants to the interchange integer range
+- **pulse**: order classical ops by time and share one visibility rule
+- **pulse**: drop the register initial-value assumption from range proofs
+
+### BREAKING CHANGE
+
+- **semantics**: `ConditionModel.FPROC_PLACEHOLDER` is removed. Use
+  `ConditionModel.FPROC_REGISTER` (value `"FPROC_REGISTER"`). `qaiji.core.FprocRegister` describes
+  the source of the condition value.
+- **trace**: `Assumptions` has two new required fields: `measurement_source` (`"adc"`,
+  `"injected"` or `"none"`) and `readout_model` (`"static_photon_number"`). Neither has a
+  default.
+- **trace**: `PreservationCertificate` has a new required field `declared_limits`. It comes before
+  `schema`, so positional construction from 0.7.0 fails. The values are sorted, unique names from
+  `readout_chain_bypassed`, `readout_resonator_static` and `sync_controller_harness`.
+- **trace**: `CERTIFICATE_SCHEMA` is now `qaiji.t.preservation_certificate/1.1`. New certificates
+  use 1.1. The decoder still reads 1.0 documents. A 0.7.0 reader rejects a 1.1 document.
+- **trace**: A certificate with `measurement_source="injected"` must declare
+  `readout_chain_bypassed`. A certificate with `readout_model="static_photon_number"` must declare
+  `readout_resonator_static`. Otherwise construction raises `TraceInputError`.
+- **trace**: The decoder rejection for an unknown schema now lists all accepted schemas:
+  `unknown schema X; expected 'A' or 'B'`.
+
+### Release notes
+
+- **trace**: `verify_declared_limits(certificate, logs, *, injected_kinds, harness_sync)`
+  checks the declared limits against the trace logs that the certificate references.
+- **pulse**: A program with a classical section or a dynamic parameter uses `qaiji.pulse/0.2`. A
+  program without them still uses `qaiji.pulse/0.1`.
+- **pulse**: `sample_play` rejects a `Play` with `dynamic` or on a tracked frame
+  (`RUNTIME_VALUE`), because its waveform depends on a run-time value.
+
 ## v0.7.0 (2026-11-24)
 
 ### Feat
