@@ -135,6 +135,7 @@ TRACE_PUBLIC_NAMES = {
     "load_tolerances",
     "load_trace_log",
     "numerical_verdict_of",
+    "verify_declared_limits",
 }
 
 

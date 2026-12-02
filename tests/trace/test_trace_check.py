@@ -371,6 +371,48 @@ def test_tolerance_source_mismatch(case: str) -> None:
     assert _check(certificate, document=document) == ("TOLERANCE_SOURCE_MISMATCH",)
 
 
+def test_exact_comparisons_take_zero_tolerance() -> None:
+    """发出周期与分支序列的容差固定为 0；其他名称写容差 0 时仍按精度阶梯拒收。"""
+    exact = ("branch_sequence", "emission_cycles")
+    events = tuple(
+        TraceEvent(
+            id=f"o:{name}",
+            kind="observable",
+            value=_population(L1_WEIGHTS),
+            result_digest=_digest(DEF),
+        )
+        for name in exact
+    )
+    l0, l1 = (
+        # 可观测事件按 id 排序，新事件排在 o:encoded_population 之前。
+        replace(log, events=(*log.events[:-1], *events, log.events[-1]))
+        # 两层布居数相同，使 encoded_population 也能写容差 0。
+        for log in (_log(L0, "l0", L0_WEIGHTS, L1_POP), LOG_L1)
+    )
+    rows = tuple(
+        Comparison(
+            name=name,
+            kind="cross_layer",
+            tolerance=0.0,
+            delta=0.0,
+            verdict="within",
+            evidence_refs=((L1, f"o:{name}"), (L0, f"o:{name}")),
+        )
+        for name in exact
+    )
+    zero = ToleranceEntry(max_abs_delta=0.0, tolerance=0.0)
+    table = replace(_table(), comparisons={**_table().comparisons, **dict.fromkeys(exact, zero)})
+    document = dump_tolerances(table)
+    certificate = _certificate((*_comparisons(l0, l1), *rows), document=document)
+    assert _check(certificate, (l0, l1), document=document) == ()
+
+    table = replace(table, comparisons={**table.comparisons, "encoded_population": zero})
+    document = dump_tolerances(table)
+    comparisons = _comparisons(l0, l1, pop_tolerance=0.0)
+    certificate = _certificate((*comparisons, *rows), document=document)
+    assert _check(certificate, (l0, l1), document=document) == ("TOLERANCE_SOURCE_MISMATCH",)
+
+
 # --- observation documents --------------------------------------------------------------
 
 

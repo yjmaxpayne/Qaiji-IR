@@ -16,6 +16,8 @@ from typing import Any
 from qaiji.core.trace.codec import _LADDER, dump_trace_log, load_tolerances
 from qaiji.core.trace.model import (
     _DECIDABLE_LEVELS,
+    _LEGACY_CERTIFICATE_SCHEMA,
+    _LEGACY_FORBIDDEN_COMPARISONS,
     Comparison,
     Exclusion,
     PreservationCertificate,
@@ -23,6 +25,7 @@ from qaiji.core.trace.model import (
     TraceInputError,
     TraceLog,
     _bits,
+    _flag,
     _is_event_id,
     _items,
     numerical_verdict_of,
@@ -290,7 +293,11 @@ def _tolerance_codes(certificate: PreservationCertificate, document: bytes) -> s
     if set(cross) != set(table.comparisons):
         codes.add("COMPARISON_SET_MISMATCH")
     for name, entry in table.comparisons.items():
-        level = next((t for t in _LADDER if t >= entry.max_abs_delta), None)
+        # 两个新比较量要求逐位相等：差值与容差都为 0；其他名称取精度阶梯。
+        if name in _LEGACY_FORBIDDEN_COMPARISONS:
+            level = 0.0 if entry.max_abs_delta == 0.0 else None
+        else:
+            level = next((t for t in _LADDER if t >= entry.max_abs_delta), None)
         stated = cross.get(name)
         if entry.tolerance != level or (stated is not None and stated.tolerance != entry.tolerance):
             codes.add("TOLERANCE_SOURCE_MISMATCH")
@@ -357,3 +364,71 @@ def check_certificate(
         codes.add("EXPECTED_KEY_MISMATCH")
     codes |= _tolerance_codes(certificate, tolerance_document)
     return tuple(code for code in _FAILURE_CODES if code in codes)
+
+
+# --- 边界声明与证据绑定 ------------------------------------------------------------
+
+_LIMIT_CODES = (
+    "LOG_SET_MISMATCH",
+    "INJECTED_SOURCE_UNDECLARED",
+    "HARNESS_SYNC_UNDECLARED",
+    "LEGACY_EVIDENCE_REJECTED",
+    "NEW_COMPARISON_FORM",
+)
+
+
+def verify_declared_limits(
+    certificate: PreservationCertificate,
+    logs: Iterable[TraceLog],
+    *,
+    injected_kinds: frozenset[str],
+    harness_sync: bool,
+) -> tuple[str, ...]:
+    """把证书的边界声明与被引用的轨迹日志绑定，返回失败码。
+
+    被引用记录是全部比较项 ``evidence_refs`` 中的记录哈希。各条规则互相独立，
+    全部求值后按固定顺序输出。
+
+    Args:
+        certificate: 待验证的证书。
+        logs: 被引用的轨迹日志。``source.digest`` 的集合须等于被引用记录的集合；
+            同一 digest 可传多份。
+        injected_kinds: 注入格式名的集合，由目标登记给出。
+        harness_sync: 目标是否经外壳同步控制器；为真时 ``rtl`` 层日志须有对应声明。
+
+    Returns:
+        无重复、顺序固定的失败码；证书成立时为空。
+
+    Raises:
+        TraceInputError: 参数类型错误。
+    """
+    if not isinstance(certificate, PreservationCertificate):
+        raise TraceInputError("certificate must be a PreservationCertificate")
+    items = _items("logs", logs, TraceLog)
+    if not isinstance(injected_kinds, frozenset) or not all(
+        isinstance(kind, str) and kind for kind in injected_kinds
+    ):
+        raise TraceInputError(
+            f"injected_kinds must be a frozenset of non-empty strings, got {injected_kinds!r}"
+        )
+    _flag("harness_sync", harness_sync)
+    records = {digest for c in certificate.comparisons for digest, _ in c.evidence_refs}
+    cited = [log.source for log in items if log.source.digest in records]
+    injected = any(source.kind in injected_kinds for source in cited)
+    rtl = any(source.layer == "rtl" for source in cited)
+    codes: set[str] = set()
+    if {log.source.digest for log in items} != records:
+        codes.add("LOG_SET_MISMATCH")
+    if injected and certificate.assumptions.measurement_source != "injected":
+        codes.add("INJECTED_SOURCE_UNDECLARED")
+    if harness_sync and rtl and "sync_controller_harness" not in certificate.declared_limits:
+        codes.add("HARNESS_SYNC_UNDECLARED")
+    if certificate.schema == _LEGACY_CERTIFICATE_SCHEMA and (rtl or injected):
+        codes.add("LEGACY_EVIDENCE_REJECTED")
+    # 两个新比较量只能是跨层比较，容差固定为 0。
+    if any(
+        c.name in _LEGACY_FORBIDDEN_COMPARISONS and (c.kind != "cross_layer" or c.tolerance != 0.0)
+        for c in certificate.comparisons
+    ):
+        codes.add("NEW_COMPARISON_FORM")
+    return tuple(code for code in _LIMIT_CODES if code in codes)
