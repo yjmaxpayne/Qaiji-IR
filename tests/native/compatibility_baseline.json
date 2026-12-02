@@ -123,7 +123,7 @@
   "frozen_sources": {
     "src/qaiji/__init__.py": "93fc5646dd76bb1e18e35e861df09811aca3d798bf793deea330393710693667",
     "src/qaiji/codec/__init__.py": "cbe4e75bc1024e24075ba1f7909871438e78d2b93205cc8f08b9430654fbb670",
-    "src/qaiji/codec/qasm3.py": "a3107a4fccbed93adb2229e5d859bc237cedd1a6af2f29c7744a65fd02dc753f",
+    "src/qaiji/codec/qasm3.py": "d550238242b89b6cf9e5ce112d41e610304a49ccf14874a2817fc55f807376ad",
     "src/qaiji/constants.py": "c38d491059de235ae71c4351e9dc355a87b6eb450fe46c8a46055f0c365aadd0",
     "src/qaiji/core/__init__.py": "af33db4a43be455b0394cde31526b9506e3574a2043bf3b26cf921c00bd3ea19",
     "src/qaiji/core/circuit.py": "c1fe253318311e4044a797a25d2882d114cd82e50341b308aaf530a473cdef44",
@@ -1178,6 +1178,50 @@
         "src/qaiji/core/conventions.py": {
           "before": "724c828f2077a794f1a02a709d60d02925907038467b4958dc0373cbdb9ec79d",
           "after": "6d65dc81834bfda87ffcb0ce50aa091a2dd6da8c5b790284334f83970fe1be23"
+        }
+      }
+    },
+    {
+      "id": "L10-19",
+      "kind": "extend",
+      "surface": "OpenQASM 3 bit expressions in from_qasm3, parse_looped_qasm3 and to_qasm3",
+      "decision": "The parser accepts bit-expression conditions, bit assignments and initialized single-bit declarations. It reads a single bit name as a variable when the program assigns it. The writer writes bit variables, assignments and predicate conditions. It rejects what it cannot write, and it checks that its output reads back as an equal circuit",
+      "before": "The parser rejected conditions other than a register or a register bit compared with a constant, bit assignments and declarations with an initializer. The writer rejected all classical variables, assignments and predicate conditions.",
+      "after": "The parser accepts the bit constants 0 and 1, bit variables, register bits and the operators !, ^, & and | in conditions, assignments and single-bit initializers, up to 64 nesting levels. A single bit name that the program assigns is a bit variable. The writer declares each assigned bit variable after the register declarations and writes the assignments and predicates. It rejects variables without an assignment, variables that are not bits, other operators, nesting deeper than 64 levels and output that does not read back as an equal circuit.",
+      "tests_rewritten": [
+        "tests/codec/test_rejection.py::test_non_equality_condition_is_rejected",
+        "tests/codec/test_rejection.py::test_compound_condition_is_rejected",
+        "tests/codec/test_rejection.py::test_statement_error_precedence_matches_slice_a",
+        "tests/codec/test_rejection.py::test_rejection_matrix",
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_an_unused_variable",
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_a_predicate",
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_an_assignment",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_classical_loop_templates",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_unused_container_variables",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_a_container_assignment"
+      ],
+      "guard_tests": [
+        "tests/codec/test_qasm3_bit_expressions.py::test_probe_row_is_accepted",
+        "tests/codec/test_qasm3_bit_expressions.py::test_probe_row_is_rejected",
+        "tests/codec/test_qasm3_bit_expressions.py::test_probe_loop_row_is_accepted",
+        "tests/codec/test_qasm3_bit_expressions.py::test_assigned_bit_reads_as_variable_in_condition",
+        "tests/codec/test_qasm3_bit_expressions.py::test_initializer_sits_at_the_declaration",
+        "tests/codec/test_qasm3_bit_expressions.py::test_measured_and_assigned_name_is_rejected",
+        "tests/codec/test_qasm3_bit_expressions.py::test_loop_body_conditions",
+        "tests/codec/test_qasm3_bit_expressions.py::test_bad_bit_expression_is_rejected",
+        "tests/codec/test_qasm3_bit_expressions.py::test_writer_text",
+        "tests/codec/test_qasm3_bit_expressions.py::test_writer_rejects",
+        "tests/codec/test_qasm3_bit_expressions.py::test_round_trip_top",
+        "tests/codec/test_qasm3_bit_expressions.py::test_round_trip_loop",
+        "tests/codec/test_qasm3_bit_expressions.py::test_round_trip_depth",
+        "tests/codec/test_qasm3_bit_expressions.py::test_parser_rejects_deep_expression",
+        "tests/codec/test_qasm3_bit_expressions.py::test_parser_keeps_recursion_error_text",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "a3107a4fccbed93adb2229e5d859bc237cedd1a6af2f29c7744a65fd02dc753f",
+          "after": "d550238242b89b6cf9e5ce112d41e610304a49ccf14874a2817fc55f807376ad"
         }
       }
     }

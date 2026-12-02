@@ -81,7 +81,7 @@ def test_non_equality_condition_is_rejected() -> None:
     source = "OPENQASM 3.0; qubit q; bit c; if (c >= 1) { x q[0]; }"
 
     error = _assert_rejected(source, Qasm3UnsupportedConstructError, "if")
-    assert "non-equality condition" in str(error)
+    assert "unsupported operator '>=' in bit expression" in str(error)
 
 
 @pytest.mark.parametrize("size", [2, 3])
@@ -100,7 +100,7 @@ def test_compound_condition_is_rejected() -> None:
     source = "OPENQASM 3.0; qubit q; bit c; bit d; if (c == 1 && d == 0) { x q[0]; }"
 
     error = _assert_rejected(source, Qasm3UnsupportedConstructError, "if")
-    assert "non-equality condition" in str(error)
+    assert "unsupported operator '&&' in bit expression" in str(error)
 
 
 def test_missing_version_header_is_accepted() -> None:
@@ -1116,7 +1116,7 @@ def test_register_used_before_declaration_is_rejected(operation, construct):
             'OPENQASM 3.0; include "stdgates.inc"; qubit q; bit c; if (c >= 1 + 0) { x q[0]; }',
             "Qasm3UnsupportedConstructError",
             "if",
-            "non-equality condition",
+            "unsupported operator '>=' in bit expression",
             None,
             (1, 55),
         ),
@@ -1849,7 +1849,7 @@ def test_attribute_error_during_traversal_is_not_a_syntax_error(monkeypatch, err
             "OPENQASM 3.0; bit c = 1; qubit q;",
             "Qasm3UnsupportedConstructError",
             "classical declaration",
-            "initialized declarations are not supported",
+            "a qubit declaration must precede operations",
             None,
         ),
         (
@@ -2337,7 +2337,7 @@ def test_attribute_error_during_traversal_is_not_a_syntax_error(monkeypatch, err
             "OPENQASM 3.0; qubit q; bit c; if (c >= 1) { x q[0]; }",
             "Qasm3UnsupportedConstructError",
             "if",
-            "non-equality condition",
+            "unsupported operator '>=' in bit expression",
             None,
         ),
         (
@@ -2345,23 +2345,23 @@ def test_attribute_error_during_traversal_is_not_a_syntax_error(monkeypatch, err
             "OPENQASM 3.0; qubit q; bit c; if (c != 1) { x q[0]; }",
             "Qasm3UnsupportedConstructError",
             "if",
-            "non-equality condition",
+            "unsupported operator '!=' in bit expression",
             None,
         ),
         (
             "NS-222",
-            "OPENQASM 3.0; qubit q; bit c; if (c) { x q[0]; }",
+            "OPENQASM 3.0; qubit q; bit c; if (~c) { x q[0]; }",
             "Qasm3UnsupportedConstructError",
             "if",
-            "non-equality condition",
+            "unsupported operator '~' in bit expression",
             None,
         ),
         (
             "NS-223",
-            "OPENQASM 3.0; qubit q; bit c; if (!c) { x q[0]; }",
+            "OPENQASM 3.0; qubit q; bit c; if (-c) { x q[0]; }",
             "Qasm3UnsupportedConstructError",
             "if",
-            "non-equality condition",
+            "unsupported operator '-' in bit expression",
             None,
         ),
         (
@@ -2385,7 +2385,7 @@ def test_attribute_error_during_traversal_is_not_a_syntax_error(monkeypatch, err
             "OPENQASM 3.0; qubit q; bit c; bit d; if (c == 1 && d == 0) { x q[0]; }",
             "Qasm3UnsupportedConstructError",
             "if",
-            "non-equality condition",
+            "unsupported operator '&&' in bit expression",
             None,
         ),
         (
@@ -2606,10 +2606,10 @@ def test_attribute_error_during_traversal_is_not_a_syntax_error(monkeypatch, err
         ),
         (
             "NS-262",
-            "OPENQASM 3.0; qubit q; bit c; c = 1;",
+            "OPENQASM 3.0; qubit q; bit c; c ^= 1;",
             "Qasm3UnsupportedConstructError",
             "ClassicalAssignment",
-            "construct is not supported",
+            "compound assignment '^=' is not supported",
             None,
         ),
         (

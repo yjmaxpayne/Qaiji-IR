@@ -633,10 +633,15 @@ def test_register_list_encodes_like_a_tuple(body, cvars):
 @pytest.mark.parametrize(
     ("template", "message"),
     [
-        (ClassicalAssignTemplate("n", Var("m[0]")), "Classical assignments in loop bodies"),
+        # 比特赋值可以写出；加法不在比特表达式之内。
+        (
+            ClassicalAssignTemplate("n", Binary("ADD", Var("m[0]"), Var("m[0]"))),
+            "Classical operator 'ADD' is not serializable to OpenQASM",
+        ),
+        # 异或谓词可以写出；谓词读到的 n 没有赋值。
         (
             ConditionalTemplate(None, None, (X0,), predicate=Binary("XOR", Var("m[0]"), Var("n"))),
-            "Predicate conditionals in loop bodies",
+            "Classical variable 'n' has no assignment and is not serializable to OpenQASM",
         ),
     ],
 )
@@ -647,8 +652,9 @@ def test_qasm3_writer_rejects_classical_loop_templates(template, message):
         cvars=(ClassicalVar("n", BitType()),),
     )
 
-    with pytest.raises(Qasm3UnsupportedConstructError, match=message):
+    with pytest.raises(Qasm3UnsupportedConstructError) as raised:
         to_qasm3(LoopedCircuit(1, (), (loop,)))
+    assert str(raised.value) == message
 
 
 @pytest.mark.parametrize(
@@ -662,8 +668,11 @@ def test_qasm3_writer_rejects_unused_container_variables(cvars, loop_cvars):
     """循环体用例只在第二个循环声明变量，只检查第一个循环的写法会漏掉它。"""
     loops = (_loop((X0,)), _loop((X0,), cvars=loop_cvars))
 
-    with pytest.raises(Qasm3UnsupportedConstructError, match="Classical variable"):
+    with pytest.raises(Qasm3UnsupportedConstructError) as raised:
         to_qasm3(LoopedCircuit(1, (), loops, cvars))
+    assert str(raised.value) == (
+        "Classical variable 'n' has no assignment and is not serializable to OpenQASM"
+    )
 
 
 def _assigned_container(expr) -> LoopedCircuit:
@@ -677,9 +686,10 @@ def _assigned_container(expr) -> LoopedCircuit:
 
 
 def test_qasm3_writer_rejects_a_container_assignment():
-    """容器同时含变量声明与赋值时，写出器报告赋值。"""
-    with pytest.raises(Qasm3UnsupportedConstructError, match="operation ClassicalAssign"):
-        to_qasm3(_assigned_container(Var("c[0]")))
+    """容器同时含变量声明与赋值时，写出器报告赋值中不能写出的运算。"""
+    with pytest.raises(Qasm3UnsupportedConstructError) as raised:
+        to_qasm3(_assigned_container(Binary("ADD", Var("c[0]"), Var("c[0]"))))
+    assert str(raised.value) == "Classical operator 'ADD' is not serializable to OpenQASM"
 
 
 def test_qasm3_writer_reports_an_out_of_range_bit():

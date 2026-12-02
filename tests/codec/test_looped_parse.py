@@ -79,8 +79,8 @@ REJECTED = {
     "variable-assignment": (
         _loop("i = 1;\n  x q[0];"),
         _UC,
-        "for",
-        "is not allowed in a loop body",
+        "ClassicalAssignment",
+        "assignment target must be a name declared as 'bit'",
     ),
     "uint-variable": (_loop("x q[i];", "for uint i in [0:1]"), _UC, "for", ""),
     "sized-int-variable": (_loop("x q[i];", "for int[8] i in [0:1]"), _UC, "for", ""),

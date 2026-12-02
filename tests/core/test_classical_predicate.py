@@ -87,8 +87,11 @@ def test_classical_var_accepts_a_str_subclass_name():
 
 
 def test_qasm3_writer_rejects_an_unused_variable():
-    with pytest.raises(Qasm3UnsupportedConstructError, match="Classical variable"):
+    with pytest.raises(Qasm3UnsupportedConstructError) as raised:
         to_qasm3(_circuit())
+    assert str(raised.value) == (
+        "Classical variable 's' has no assignment and is not serializable to OpenQASM"
+    )
 
 
 def test_assign_keeps_target_and_expression():
@@ -290,8 +293,13 @@ def _xor_circuit() -> Circuit:
 
 
 def test_qasm3_writer_rejects_a_predicate():
-    with pytest.raises(Qasm3UnsupportedConstructError, match="Predicate"):
-        to_qasm3(_xor_circuit())
+    # 异或谓词可以写出；不等比较不在比特表达式之内，所以仍被拒收。
+    circuit = _circuit()
+    circuit.add_classical_assign(ClassicalAssign("s", Var("c[0]")))
+    circuit.add_conditional(_predicate_conditional(Binary("NE", Var("c[0]"), Var("c[1]"))))
+    with pytest.raises(Qasm3UnsupportedConstructError) as raised:
+        to_qasm3(circuit)
+    assert str(raised.value) == "Classical operator 'NE' is not serializable to OpenQASM"
 
 
 def test_loop_encoding_keeps_a_predicate():
@@ -341,8 +349,12 @@ def _assign_circuit() -> Circuit:
 
 
 def test_qasm3_writer_rejects_an_assignment():
-    with pytest.raises(Qasm3UnsupportedConstructError, match="Classical assignment"):
-        to_qasm3(_assign_circuit())
+    # 比特赋值可以写出；加法不在比特表达式之内，所以仍被拒收。
+    circuit = _circuit()
+    circuit.add_classical_assign(ClassicalAssign("s", Binary("ADD", Var("c[0]"), Var("c[1]"))))
+    with pytest.raises(Qasm3UnsupportedConstructError) as raised:
+        to_qasm3(circuit)
+    assert str(raised.value) == "Classical operator 'ADD' is not serializable to OpenQASM"
 
 
 def test_semantic_classification_labels_an_assignment():
