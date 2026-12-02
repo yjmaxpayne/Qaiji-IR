@@ -833,6 +833,15 @@ def _both(name: str) -> str:
             from_qasm3,
             id="variable-equality",
         ),
+        pytest.param(
+            (LOOP_HEADER, "bit t = 1;", "if (t == 1) { x q[2]; }", "}"),
+            False,
+            "if (t == 1) { x q[2]; }",
+            "if",
+            _op("=="),
+            parse_looped_qasm3,
+            id="loop-variable-equality",
+        ),
     ],
 )
 def test_scope_and_order_rejections(statements, s, statement, construct, detail, parse):

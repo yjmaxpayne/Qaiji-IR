@@ -1070,6 +1070,7 @@ def _conditional_template(
     state: _ParseState,
     variable: str,
     scope: dict[str, ClassicalRegister],
+    variables: Mapping[str, ClassicalVar],
 ) -> ConditionalTemplate:
     construct = "if"
     _reject_annotations(stmt, construct)
@@ -1091,6 +1092,8 @@ def _conditional_template(
     if not isinstance(condition.lhs, ast.IndexExpression | ast.Identifier):
         _raise_unsupported(stmt, construct, "condition lhs must be a whole register")
     register_name, bit = _loop_operand(condition.lhs, construct, variable)
+    if register_name in variables:
+        _raise_unsupported(stmt, construct, "unsupported operator '==' in bit expression")
     if register_name not in scope:
         _raise_unsupported(stmt, construct, f"condition register {register_name!r} is not declared")
     value = _checked_int(condition.rhs, construct)
@@ -1332,7 +1335,8 @@ def _add_loop(
         elif isinstance(operation, ast.QuantumMeasurementStatement):
             templates.extend(_measure_templates(operation, state, variable, scope))
         elif isinstance(operation, ast.BranchingStatement):
-            templates.append(_conditional_template(operation, state, variable, scope))
+            visible = {**state.variables, **variables}
+            templates.append(_conditional_template(operation, state, variable, scope, visible))
     state.loop_names.update(taken - _declared_names(state))
     state.loop_variables.add(variable)
 
