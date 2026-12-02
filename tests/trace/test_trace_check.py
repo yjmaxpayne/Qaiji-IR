@@ -191,7 +191,12 @@ def _certificate(comparisons=None, document: bytes = DOC, **changes) -> Preserva
         exclusions=(),
         numerical_verdict="within",
         tolerance_source=ToleranceSource(rule="precision_ladder", digest=_digest(document)),
-        assumptions=Assumptions(result_latency_ns=ResultLatency(value=200, source="config")),
+        assumptions=Assumptions(
+            result_latency_ns=ResultLatency(value=200, source="config"),
+            measurement_source="adc",
+            readout_model="static_photon_number",
+        ),
+        declared_limits=("readout_resonator_static",),
     )
     fields.update(changes)
     return PreservationCertificate(**fields)
@@ -227,7 +232,11 @@ def test_consistent_certificate_passes() -> None:
 
 
 def test_latency_assumption_does_not_change_the_result() -> None:
-    other = Assumptions(result_latency_ns=ResultLatency(value=7, source="verilator"))
+    other = Assumptions(
+        result_latency_ns=ResultLatency(value=7, source="verilator"),
+        measurement_source="adc",
+        readout_model="static_photon_number",
+    )
     for expected_key in ("11", "10"):
         base = _check(_certificate(), expected_key=expected_key)
         assert _check(_certificate(assumptions=other), expected_key=expected_key) == base

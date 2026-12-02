@@ -15,6 +15,7 @@ from qaiji.core.trace.model import (
     _EVENT_FIELDS,
     _EVENT_FLOATS,
     _HEX,
+    _LEGACY_CERTIFICATE_SCHEMA,
     CERTIFICATE_SCHEMA,
     TOLERANCES_SCHEMA,
     TRACE_LOG_SCHEMA,
@@ -31,6 +32,7 @@ from qaiji.core.trace.model import (
     TraceInputError,
     TraceLog,
     TraceSource,
+    _legacy_certificate,
 )
 
 
@@ -51,14 +53,15 @@ def _object(
     return dict(tree)
 
 
-def _parse(data: bytes, schema: str) -> Any:
+def _parse(data: bytes, *schemas: str) -> Any:
     try:
         tree = json.loads(data)
     except ValueError as exc:
         raise TraceInputError(f"document is not valid JSON: {exc}") from exc
     found = tree.get("schema") if isinstance(tree, dict) else None
-    if found != schema:
-        raise TraceInputError(f"unknown schema {found!r}; expected {schema!r}")
+    if found not in schemas:
+        expected = " or ".join(repr(schema) for schema in schemas)
+        raise TraceInputError(f"unknown schema {found!r}; expected {expected}")
     return tree
 
 
@@ -138,6 +141,8 @@ _CERTIFICATE_KEYS = {
     "tolerance_source",
     "assumptions",
 }
+_CERTIFICATE_KEYS_1_1 = _CERTIFICATE_KEYS | {"declared_limits"}
+_ASSUMPTIONS_KEYS_1_1 = {"result_latency_ns", "measurement_source", "readout_model"}
 
 
 def _comparison_tree(comparison: Comparison) -> dict[str, Any]:
@@ -167,33 +172,37 @@ def _comparison_of(tree: Any) -> Comparison:
 
 
 def dump_certificate(certificate: PreservationCertificate) -> bytes:
-    """把保持证书编码为规范 JSON 字节。"""
+    """把保持证书编码为规范 JSON 字节；1.0 遗留证书写回原 1.0 形式。"""
     symbolic = certificate.symbolic
     latency = certificate.assumptions.result_latency_ns
-    return canonical_json(
-        {
-            "schema": certificate.schema,
-            "program_ref": certificate.program_ref,
-            "expected_key": certificate.expected_key,
-            "symbolic": {
-                "level": symbolic.level.value,
-                "stage": symbolic.stage,
-                "ruleset_version": symbolic.ruleset_version,
-            },
-            "comparisons": [_comparison_tree(c) for c in certificate.comparisons],
-            "exclusions": [
-                {"layer": e.layer, "dominant_key": e.dominant_key} for e in certificate.exclusions
-            ],
-            "numerical_verdict": certificate.numerical_verdict,
-            "tolerance_source": {
-                "rule": certificate.tolerance_source.rule,
-                "digest": certificate.tolerance_source.digest,
-            },
-            "assumptions": {
-                "result_latency_ns": {"value": latency.value, "source": latency.source}
-            },
-        }
-    )
+    assumptions: dict[str, Any] = {
+        "result_latency_ns": {"value": latency.value, "source": latency.source}
+    }
+    tree: dict[str, Any] = {
+        "schema": certificate.schema,
+        "program_ref": certificate.program_ref,
+        "expected_key": certificate.expected_key,
+        "symbolic": {
+            "level": symbolic.level.value,
+            "stage": symbolic.stage,
+            "ruleset_version": symbolic.ruleset_version,
+        },
+        "comparisons": [_comparison_tree(c) for c in certificate.comparisons],
+        "exclusions": [
+            {"layer": e.layer, "dominant_key": e.dominant_key} for e in certificate.exclusions
+        ],
+        "numerical_verdict": certificate.numerical_verdict,
+        "tolerance_source": {
+            "rule": certificate.tolerance_source.rule,
+            "digest": certificate.tolerance_source.digest,
+        },
+        "assumptions": assumptions,
+    }
+    if certificate.schema != _LEGACY_CERTIFICATE_SCHEMA:
+        assumptions["measurement_source"] = certificate.assumptions.measurement_source
+        assumptions["readout_model"] = certificate.assumptions.readout_model
+        tree["declared_limits"] = list(certificate.declared_limits)
+    return canonical_json(tree)
 
 
 def load_certificate(data: bytes) -> PreservationCertificate:
@@ -203,15 +212,21 @@ def load_certificate(data: bytes) -> PreservationCertificate:
         TraceInputError: 模式未知、缺键或有未知键、浮点数不是十六进制字符串，
             或值违反类型契约或判决契约。
     """
-    tree = _object("certificate", _parse(data, CERTIFICATE_SCHEMA), _CERTIFICATE_KEYS)
+    tree = _parse(data, CERTIFICATE_SCHEMA, _LEGACY_CERTIFICATE_SCHEMA)
+    legacy = tree["schema"] == _LEGACY_CERTIFICATE_SCHEMA
+    tree = _object("certificate", tree, _CERTIFICATE_KEYS if legacy else _CERTIFICATE_KEYS_1_1)
 
     def build() -> PreservationCertificate:
         symbolic = _object("symbolic", tree["symbolic"], {"level", "stage", "ruleset_version"})
-        assumptions = _object("assumptions", tree["assumptions"], {"result_latency_ns"})
-        latency = _object(
-            "result_latency_ns", assumptions["result_latency_ns"], {"value", "source"}
+        assumptions = _object(
+            "assumptions",
+            tree["assumptions"],
+            {"result_latency_ns"} if legacy else _ASSUMPTIONS_KEYS_1_1,
         )
-        return PreservationCertificate(
+        latency = ResultLatency(
+            **_object("result_latency_ns", assumptions["result_latency_ns"], {"value", "source"})
+        )
+        fields: dict[str, Any] = dict(
             program_ref=tree["program_ref"],
             expected_key=tree["expected_key"],
             symbolic=SymbolicLevel(
@@ -228,7 +243,17 @@ def load_certificate(data: bytes) -> PreservationCertificate:
             tolerance_source=ToleranceSource(
                 **_object("tolerance_source", tree["tolerance_source"], {"rule", "digest"})
             ),
-            assumptions=Assumptions(result_latency_ns=ResultLatency(**latency)),
+        )
+        if legacy:
+            return _legacy_certificate(result_latency_ns=latency, **fields)
+        return PreservationCertificate(
+            **fields,
+            assumptions=Assumptions(
+                result_latency_ns=latency,
+                measurement_source=assumptions["measurement_source"],
+                readout_model=assumptions["readout_model"],
+            ),
+            declared_limits=tuple(tree["declared_limits"]),
             schema=tree["schema"],
         )
 

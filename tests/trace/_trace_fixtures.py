@@ -98,8 +98,11 @@ def documents(api: Any) -> dict[str, bytes]:
             numerical_verdict=verdict,
             tolerance_source=a.ToleranceSource(rule="max_spread", digest="sha256:ee"),
             assumptions=a.Assumptions(
-                result_latency_ns=a.ResultLatency(value=200, source="config")
+                result_latency_ns=a.ResultLatency(value=200, source="config"),
+                measurement_source="adc",
+                readout_model="static_photon_number",
             ),
+            declared_limits=("readout_resonator_static",),
         )
 
     tolerances = a.ToleranceTable(
