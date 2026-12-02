@@ -217,7 +217,9 @@ class _ParseState:
     counter: ast.ClassicalDeclaration | None = None
     """尚未被计数器 ``while`` 使用的计数器声明。"""
     bit_variables: set[str] = field(default_factory=set)
-    """预扫描得到的比特变量名：带初值或被赋值的单比特名字。"""
+    """预扫描得到的比特变量名：带初值或被赋值、且不是测量目标的单比特名字。"""
+    measured_assigned: set[str] = field(default_factory=set)
+    """既被测量又被赋值的单比特名字：在赋值语句或带初值的声明处拒收。"""
     variables: dict[str, ClassicalVar] = field(default_factory=dict)
     """当前可见的比特变量。"""
 
@@ -648,9 +650,8 @@ def _handle_branching(stmt: ast.BranchingStatement, state: _ParseState) -> None:
     if isinstance(condition, ast.BinaryExpression) and condition.op.name == "==":
         make = _equality_condition(stmt, condition, state)
     else:
-        make = partial(
-            Conditional, None, None, predicate=_bit_expression(condition, stmt, construct)
-        )
+        predicate = _bit_expression(condition, stmt, construct, _bit_scope(state))
+        make = partial(Conditional, None, None, predicate=predicate)
     circuit = _require_circuit(state, stmt, construct)
     body: list[Gate] = []
     body_origins: list[OperationOrigin] = []
@@ -685,6 +686,8 @@ def _equality_condition(
     else:
         _raise_unsupported(stmt, construct, "condition lhs must be a whole register")
 
+    if register_name in state.variables:
+        _raise_unsupported(stmt, construct, "unsupported operator '==' in bit expression")
     if register_name not in state.registers:
         _raise_unsupported(
             stmt,
@@ -700,11 +703,13 @@ def _equality_condition(
     return lambda body: Conditional(register, value, body, bit_index)
 
 
-def _scan_bit_variables(statements: list[ast.Statement | ast.Pragma]) -> set[str]:
-    """扫描整个程序（含循环体），返回读成比特变量的名字。
+def _scan_bit_variables(
+    statements: list[ast.Statement | ast.Pragma],
+) -> tuple[set[str], set[str]]:
+    """扫描整个程序（含循环体），返回比特变量名与既被测量又被赋值的名字。
 
     带初值或被赋值的单比特 ``bit`` 名字读成变量，其余 ``bit`` 声明仍是寄存器。
-    同一变量名又是测量目标时，在它的第一条赋值语句处拒收。
+    同一名字又是测量目标时不读成变量。扫描只收集名字，不报错。
     """
     nodes = list(_descendants(statements))
     single_bits = {
@@ -731,11 +736,7 @@ def _scan_bit_variables(statements: list[ast.Statement | ast.Pragma]) -> set[str
         if isinstance(node, ast.QuantumMeasurementStatement)
         and isinstance(target := node.target, ast.Identifier | ast.IndexedIdentifier)
     }
-    for node in assignments:
-        name = str(node.lvalue.name)
-        if name in variables and name in measured:
-            _raise_unsupported(node, _ASSIGNMENT, f"name {name!r} is both measured and assigned")
-    return variables
+    return variables - measured, variables & measured
 
 
 def _bit_expression_depth(node: object) -> int:
@@ -747,18 +748,41 @@ def _bit_expression_depth(node: object) -> int:
     return 0
 
 
-def _bit_expression(node: object, stmt: object, construct: str) -> ClassicalExpr:
-    """把比特表达式转成 L3 表达式；先检查嵌套层数，再逐节点转换。"""
+def _bit_expression(
+    node: object, stmt: object, construct: str, names: Mapping[str, str] | None = None
+) -> ClassicalExpr:
+    """把比特表达式转成 L3 表达式；先检查嵌套层数，再逐节点转换。
+
+    ``names`` 把源码作用域中的名字映射到电路中的名字；为 ``None`` 时保留源码名字。
+    """
     if _bit_expression_depth(node) > _MAX_BIT_EXPRESSION_DEPTH:
         _raise_unsupported(
             stmt,
             construct,
             f"bit expression nesting exceeds {_MAX_BIT_EXPRESSION_DEPTH} levels",
         )
-    return _bit_node(node, stmt, construct)
+    return _bit_node(node, stmt, construct, names)
 
 
-def _bit_node(node: object, stmt: object, construct: str) -> ClassicalExpr:
+def _bit_scope(state: _ParseState) -> dict[str, str]:
+    """返回当前源码作用域：变量名不变，寄存器名映射到电路中的寄存器（循环中为展开名）。"""
+    names = {name: name for name in state.variables}
+    names.update((base, register.name) for base, register in state.registers.items())
+    return names
+
+
+def _scoped_name(name: str, names: Mapping[str, str] | None, stmt: object, construct: str) -> str:
+    """返回源码名字在电路中的名字；名字不在作用域中时拒收。"""
+    if names is None:
+        return name
+    if name not in names:
+        _raise_unsupported(stmt, construct, f"name {name!r} is not declared")
+    return names[name]
+
+
+def _bit_node(
+    node: object, stmt: object, construct: str, names: Mapping[str, str] | None
+) -> ClassicalExpr:
     """转换一个比特表达式节点：常量 0/1、名字、寄存器的一位、``!``、``^``、``&``、``|``。"""
     if isinstance(node, ast.IntegerLiteral):
         value = _checked_int(node, construct)
@@ -771,18 +795,18 @@ def _bit_node(node: object, stmt: object, construct: str) -> ClassicalExpr:
             _raise_unsupported(stmt, construct, "bit constant must be 0 or 1")
         if op != "!":
             _raise_unsupported(stmt, construct, f"unsupported operator '{op}' in bit expression")
-        return Not(_bit_node(node.expression, stmt, construct))
+        return Not(_bit_node(node.expression, stmt, construct, names))
     if isinstance(node, ast.BinaryExpression):
         op = node.op.name
         if op not in _BIT_OPERATORS:
             _raise_unsupported(stmt, construct, f"unsupported operator '{op}' in bit expression")
-        lhs = _bit_node(node.lhs, stmt, construct)
-        return Binary(_BIT_OPERATORS[op], lhs, _bit_node(node.rhs, stmt, construct))
+        lhs = _bit_node(node.lhs, stmt, construct, names)
+        return Binary(_BIT_OPERATORS[op], lhs, _bit_node(node.rhs, stmt, construct, names))
     if isinstance(node, ast.Identifier):
-        return Var(str(node.name))
+        return Var(_scoped_name(str(node.name), names, stmt, construct))
     if isinstance(node, ast.IndexExpression):
         name, index = _single_literal_index(node, construct)
-        return Var(f"{name}[{index}]")
+        return Var(f"{_scoped_name(name, names, stmt, construct)}[{index}]")
     _raise_unsupported(stmt, construct, f"{type(node).__name__} is not a bit expression")
 
 
@@ -794,7 +818,14 @@ def _is_bit_variable(stmt: ast.ClassicalDeclaration, state: _ParseState) -> bool
             _raise_unsupported(stmt, _DECLARATION, "measurement initializers are not supported")
         if isinstance(stmt.type, ast.BitType) and stmt.type.size is not None:
             _raise_unsupported(stmt, _DECLARATION, "only a single bit takes an initializer")
+        _reject_measured_target(stmt, _DECLARATION, str(stmt.identifier.name), state)
     return str(stmt.identifier.name) in state.bit_variables
+
+
+def _reject_measured_target(stmt: object, construct: str, name: str, state: _ParseState) -> None:
+    """名字既被测量又被赋值时，在该赋值或带初值的声明处拒收。"""
+    if name in state.measured_assigned:
+        _raise_unsupported(stmt, construct, f"name {name!r} is both measured and assigned")
 
 
 def _add_variable(stmt: object, state: _ParseState, variable: ClassicalVar) -> None:
@@ -816,13 +847,16 @@ def _add_assignment(
     stmt: object, state: _ParseState, construct: str, target: str, rvalue: object
 ) -> None:
     circuit = _require_circuit(state, stmt, construct)
-    assign = ClassicalAssign(target, _bit_expression(rvalue, stmt, construct))
+    assign = ClassicalAssign(target, _bit_expression(rvalue, stmt, construct, _bit_scope(state)))
     _core_call(stmt, construct, partial(circuit.add_classical_assign, assign))
     state.origins.append(_origin(stmt, state, construct))
 
 
 def _assignment_target(
-    stmt: ast.ClassicalAssignment, variables: Mapping[str, ClassicalVar], declared: set[str]
+    stmt: ast.ClassicalAssignment,
+    state: _ParseState,
+    variables: Mapping[str, ClassicalVar],
+    declared: set[str],
 ) -> str:
     """检查赋值的运算符与左值，返回目标变量名。"""
     if stmt.op.name != "=":
@@ -831,6 +865,8 @@ def _assignment_target(
         )
     lvalue = stmt.lvalue
     name = str(lvalue.name.name if isinstance(lvalue, ast.IndexedIdentifier) else lvalue.name)
+    if isinstance(lvalue, ast.Identifier):
+        _reject_measured_target(stmt, _ASSIGNMENT, name, state)
     if isinstance(lvalue, ast.Identifier) and name in variables:
         return name
     if isinstance(lvalue, ast.IndexedIdentifier) or name in declared:
@@ -840,7 +876,7 @@ def _assignment_target(
 
 def _handle_assignment(stmt: ast.ClassicalAssignment, state: _ParseState) -> None:
     _reject_annotations(stmt, _ASSIGNMENT)
-    target = _assignment_target(stmt, state.variables, _declared_names(state))
+    target = _assignment_target(stmt, state, state.variables, _declared_names(state))
     _add_assignment(stmt, state, _ASSIGNMENT, target, stmt.rvalue)
 
 
@@ -1288,7 +1324,7 @@ def _add_loop(
         elif isinstance(operation, ast.ClassicalAssignment):
             visible = {**state.variables, **variables}
             declared = _declared_names(state) | set(scope) | {variable}
-            target = _assignment_target(operation, visible, declared)
+            target = _assignment_target(operation, state, visible, declared)
             expr = _bit_expression(operation.rvalue, operation, _ASSIGNMENT)
             templates.append(ClassicalAssignTemplate(target, expr))
         elif isinstance(operation, ast.QuantumGate):
@@ -1722,9 +1758,10 @@ def parse_looped_qasm3(src: str) -> ParsedLoopedQasm3:
     1. 区间写成 ``[start:stop]``，两端含在内，不带步长；边界是整数常量表达式。
     2. 迭代数不超过 :data:`~qaiji.core.loop.MAX_LOOP_ITERATIONS`，在实例化前由边界算出。
     3. 程序只有一个量子寄存器，并且在所有循环之前声明。
-    4. 循环体只含门、测量、``if`` 与 ``bit`` 声明；循环不得嵌套，也不得位于 ``if`` 体内。
+    4. 循环体只含门、测量、``if``、比特赋值与 ``bit`` 声明；循环不得嵌套，也不得位于 ``if`` 体内。
     5. 循环变量只能作单个下标；与已声明名称、门名或常量（如 ``x``、``pi``）同名时拒收。
-    6. 循环体的 ``bit`` 寄存器第 ``k`` 轮展开为 ``<名称>__k``，不得与已声明名称相同。
+    6. 循环体的 ``bit`` 寄存器与比特变量只在循环体内可见，第 ``k`` 轮展开为 ``<名称>__k``，
+       不得与已声明名称相同。比特表达式按源码作用域读名字，不能读展开名。
     7. ``const`` 必须是不带宽度的 ``int``，并且必须用于循环边界。
 
     Args:
@@ -1765,9 +1802,11 @@ def _parse_source(src: str, *, allow_loops: bool = False) -> ParsedQasm3 | Parse
         program = ast.Program(statements=[])
 
     _validate_version(program)
+    bit_variables, measured_assigned = _scan_bit_variables(program.statements)
     state = _ParseState(
         total_qubits=_count_qubits(program.statements),
-        bit_variables=_scan_bit_variables(program.statements),
+        bit_variables=bit_variables,
+        measured_assigned=measured_assigned,
     )
     for statement_index, statement in enumerate(program.statements):
         state.statement_index = statement_index

@@ -718,3 +718,125 @@ def test_parser_keeps_recursion_error_text(depth):
     text = _program(f"s = {_chain_text(depth, 'left')};", s=True)
     message = "source at 1:1: expression nesting exceeds parser limit"
     _assert_raises(lambda: from_qasm3(text), Qasm3ParseError, message)
+
+
+# ---- 名字的源码作用域与报错先后 ----
+
+LOOP_REGISTER = _in_loop("bit[1] r;", "r[0] = measure q[1];")
+
+
+def test_loop_reads_its_own_register():
+    """循环体的谓词与赋值能读本循环寄存器的位；模板保留基名，写出后读回相等。"""
+    text = _program(
+        _in_loop("bit[2] r;", "r[0] = measure q[1];", "if (!r[0]) { x q[2]; }", "s = r[0];"),
+        s=True,
+    )
+    r0 = Var("r[0]")
+    body = (MeasureTemplate(1, "r", 0), _pred_t(Not(r0)), ClassicalAssignTemplate("s", r0))
+    loop = BoundedLoop("i", 0, 1, (ClassicalRegister("r", 2),), (MEASURE_T, *body), SPAN, ())
+    measures = tuple(Measure(index, ClassicalBit(C, index)) for index in (0, 1))
+    expected = LoopedCircuit(3, (C,), (*measures, loop), (S,))
+    looped = parse_looped_qasm3(text).circuit
+    assert looped == expected
+    assert parse_looped_qasm3(to_qasm3(looped)).circuit == expected
+
+
+def _undeclared(name: str) -> str:
+    return f"name '{name}' is not declared"
+
+
+def _both(name: str) -> str:
+    return f"name '{name}' is both measured and assigned"
+
+
+@pytest.mark.parametrize(
+    ("statements", "s", "statement", "construct", "detail", "parse"),
+    [
+        pytest.param(
+            (LOOP_REGISTER, "if (r__0[0]) { x q[2]; }"),
+            False,
+            "if (r__0[0]) { x q[2]; }",
+            "if",
+            _undeclared("r__0"),
+            parse_looped_qasm3,
+            id="expanded-name-in-condition",
+        ),
+        pytest.param(
+            (LOOP_REGISTER, "s = r__1[0];"),
+            True,
+            "s = r__1[0];",
+            ASSIGN,
+            _undeclared("r__1"),
+            parse_looped_qasm3,
+            id="expanded-name-in-assignment",
+        ),
+        pytest.param(
+            (_in_loop("bit t = c[0];"), "if (t) { x q[2]; }"),
+            False,
+            "if (t) { x q[2]; }",
+            "if",
+            _undeclared("t"),
+            parse_looped_qasm3,
+            id="loop-variable-after-loop",
+        ),
+        pytest.param(
+            ("if (zz) { x q[2]; }",),
+            False,
+            "if (zz) { x q[2]; }",
+            "if",
+            _undeclared("zz"),
+            from_qasm3,
+            id="undeclared-name",
+        ),
+        pytest.param(
+            ("if (1.5) { x q[2]; }",),
+            False,
+            "if (1.5) { x q[2]; }",
+            "if",
+            "FloatLiteral is not a bit expression",
+            from_qasm3,
+            id="float-literal-unchanged",
+        ),
+        pytest.param(
+            ("s = true;",),
+            True,
+            "s = true;",
+            ASSIGN,
+            "BooleanLiteral is not a bit expression",
+            from_qasm3,
+            id="bool-literal-unchanged",
+        ),
+        pytest.param(
+            ("bit s = 1;", "s = measure q[2];"),
+            False,
+            "bit s = 1;",
+            DECL,
+            _both("s"),
+            from_qasm3,
+            id="initializer-then-measure",
+        ),
+        pytest.param(
+            ("bit[2] r = 1;", "s = measure q[2];", "s = 1;"),
+            True,
+            "bit[2] r = 1;",
+            DECL,
+            "only a single bit takes an initializer",
+            from_qasm3,
+            id="earlier-error-first",
+        ),
+        pytest.param(
+            ("bit t = 1;", "if (t == 1) { x q[2]; }"),
+            False,
+            "if (t == 1) { x q[2]; }",
+            "if",
+            _op("=="),
+            from_qasm3,
+            id="variable-equality",
+        ),
+    ],
+)
+def test_scope_and_order_rejections(statements, s, statement, construct, detail, parse):
+    """名字按源码作用域查找；按源码顺序报第一个错误，文本带构造名与位置。"""
+    text = _program(*statements, s=s)
+    message = _located(text, statement, construct, detail)
+    _assert_raises(lambda: parse(text), Qasm3UnsupportedConstructError, message)
