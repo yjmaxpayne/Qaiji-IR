@@ -23,7 +23,7 @@ MORPHISM_MEMBERS = {
 }
 EQUIV_LEVEL_MEMBERS = {"EXACT", "UP_TO_PHASE", "UP_TO_LOCAL", "ENTANGLEMENT"}
 CARTAN_ROLE_MEMBERS = {"K", "A", "MIXED", "NONE"}
-CONDITION_MODEL_MEMBERS = {"REGISTER_ALU", "FPROC_PLACEHOLDER"}
+CONDITION_MODEL_MEMBERS = {"REGISTER_ALU", "FPROC_REGISTER"}
 
 ALL_ENUMS = (MorphismType, EquivLevel, CartanRole, ConditionModel)
 
@@ -77,10 +77,11 @@ def test_partial_equivalence_levels_are_referenceable() -> None:
     assert EquivLevel.ENTANGLEMENT.value == "ENTANGLEMENT"
 
 
-def test_fproc_placeholder_is_reserved_without_a_production_path() -> None:
-    """语义层没有任何构造多条件前馈的路径。
+def test_fproc_register_replaces_the_reserved_member() -> None:
+    """反馈处理器寄存器条件以 ``FPROC_REGISTER`` 命名，旧的保留名不再存在。
 
-    保留该成员是为了让 condition_model 日后可以扩展而无需递增 schema 版本；它不该
-    被解读为已支持 FPROC 的声明。
+    只加新名而保留旧名时，成员全集用例与本用例的 ``hasattr`` 断言都会失败。
     """
-    assert ConditionModel.FPROC_PLACEHOLDER.value == "FPROC_PLACEHOLDER"
+    assert ConditionModel.FPROC_REGISTER.value == "FPROC_REGISTER"
+    assert ConditionModel("FPROC_REGISTER") is ConditionModel.FPROC_REGISTER
+    assert not hasattr(ConditionModel, "FPROC_PLACEHOLDER")

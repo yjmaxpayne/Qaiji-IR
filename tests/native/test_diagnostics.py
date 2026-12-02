@@ -550,8 +550,17 @@ def test_public_signature_negative_space(entry, fault):
         "projection": qubic_mapping,
     }[entry]
     args = (circuit, config) if entry == "lower" else (circuit, good, config)
-    names = ("circuit", "config") if entry == "lower" else ("circuit", "schedule", "config")
-    assert tuple(inspect.signature(function).parameters) == names
+    names = (
+        ("circuit", "config", "conditional_frame")
+        if entry == "lower"
+        else ("circuit", "schedule", "config")
+    )
+    parameters = inspect.signature(function).parameters
+    assert tuple(parameters) == names
+    if entry == "lower":
+        frame = parameters["conditional_frame"]
+        assert frame.kind is inspect.Parameter.KEYWORD_ONLY
+        assert frame.default == "physical"
     kwargs = {}
     if fault == "missing":
         args = args[:-1]

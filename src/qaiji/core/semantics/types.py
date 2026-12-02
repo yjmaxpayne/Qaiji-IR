@@ -53,9 +53,9 @@ class CartanRole(StrEnum):
 class ConditionModel(StrEnum):
     """电路的经典条件是如何被求值的。
 
-    ``FPROC_PLACEHOLDER`` 没有任何生产路径 —— 它只是为多条件前馈预留
-    位置，而不是声称已经支持。
+    ``FPROC_REGISTER`` 表示条件值取自反馈处理器寄存器，值的来源用
+    ``qaiji.core.FprocRegister`` 描述。
     """
 
     REGISTER_ALU = "REGISTER_ALU"
-    FPROC_PLACEHOLDER = "FPROC_PLACEHOLDER"
+    FPROC_REGISTER = "FPROC_REGISTER"

@@ -5,17 +5,21 @@
 包根 ``qaiji`` 与 ``qaiji.core`` 不导出本包。只依赖标准库与本仓的 L2 原生层。
 """
 
-from .check import check_pulse_program
+from .check import FieldSpec, check_field_widths, check_pulse_program
 from .codec import dump_pulse_program, load_pulse_program, native_schedule_ref, pulse_program_id
 from .errors import PulseContractError, PulseDiagnostic
 from .model import (
     PULSE_SCHEMA,
     Acquire,
+    Assign,
+    ClassicalSection,
+    DynamicParam,
     Envelope,
     Frame,
     Play,
     Port,
     PulseProgramIR,
+    ReadFproc,
     ShiftPhase,
 )
 from .phase import PHASE_ATOL, carrier_phase, frame_phase, phases_equal
@@ -34,7 +38,11 @@ __all__ = [
     "PORT_RESOURCES_SCHEMA",
     "PULSE_SCHEMA",
     "Acquire",
+    "Assign",
+    "ClassicalSection",
+    "DynamicParam",
     "Envelope",
+    "FieldSpec",
     "Frame",
     "Play",
     "Port",
@@ -43,8 +51,10 @@ __all__ = [
     "PulseContractError",
     "PulseDiagnostic",
     "PulseProgramIR",
+    "ReadFproc",
     "ShiftPhase",
     "carrier_phase",
+    "check_field_widths",
     "check_port_resources",
     "check_pulse_program",
     "dump_port_resources",

@@ -17,6 +17,7 @@ from .model import (
     MeasurementEvent,
     NativeOperation,
     NativeScheduleIR,
+    _classical_feature,
     _copy,
     _fail,
     _objects,
@@ -83,13 +84,20 @@ def _labels(kind: str) -> tuple[str, ...]:
 def qubic_mapping(
     circuit: Circuit, schedule: NativeScheduleIR, config: ScheduleConfig
 ) -> NativeProjection:
-    """重新捕获并认证电路来源，再构造中性操作记录。"""
+    """重新捕获并认证电路来源，再构造中性操作记录。
+
+    投影不支持经典特性，所以认证通过后仍拒收含经典变量、经典赋值、谓词或追踪比特的调度。
+    """
     snapshot = _capture_source(circuit)
     candidate = _copy(schedule, NativeScheduleIR, "$")
     configuration = _copy(config, ScheduleConfig, "$")
     report = _validate_snapshot(snapshot, candidate, configuration)
     if not report.valid:
         raise NativeValidationError(report)
+    feature = _classical_feature(candidate)
+    if feature is not None:
+        code, path = feature
+        _fail(code, path, "The projection does not support classical features.")
     events = {event.operation_index: event for event in candidate.events}
     operations = []
     for index, operation in enumerate(candidate.operations):

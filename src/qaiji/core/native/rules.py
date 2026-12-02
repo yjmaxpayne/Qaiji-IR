@@ -8,7 +8,7 @@ import math
 from dataclasses import dataclass
 
 from qaiji.core.circuit import Gate, GateType
-from qaiji.core.classical import Conditional, Measure
+from qaiji.core.classical import ClassicalAssign, Conditional, Measure
 
 from .model import SourceLocation
 from .source import _SourceSnapshot
@@ -50,21 +50,49 @@ class _UnscheduledGroup:
     operations: tuple[_NativeSlot, ...]
 
 
-def _expand_source(snapshot: _SourceSnapshot) -> tuple[_UnscheduledGroup, ...]:
-    """按快照源序展开；空条件仍由后续排程消费同一快照处理。"""
+def _tracked_qubits(snapshot: _SourceSnapshot) -> tuple[int, ...]:
+    """返回条件帧须在运行时追踪的比特，升序且不重复。
+
+    任一条件体门在某比特上留下不按位为 ±0.0 的净帧时，该比特须追踪。每个门单独累加，
+    所以后一个门抵消前一个门的帧时，该比特仍须追踪。
+    """
+    tracked: set[int] = set()
+    for node in snapshot.gates:
+        if not isinstance(node, Conditional):
+            continue
+        for gate in node.body:
+            params = tuple(float(value) for value in gate.params)
+            frames: dict[int, float] = {}
+            for kind, slot_qubits, slot_params in _gate_slots(gate.gate_type, gate.qubits, params):
+                if kind in ("RZ", "Z"):
+                    angle = slot_params[0] if kind == "RZ" else math.pi
+                    frames[slot_qubits[0]] = frames.get(slot_qubits[0], 0.0) + angle
+            tracked.update(q for q, frame in frames.items() if not _is_zero(frame))
+    return tuple(sorted(tracked))
+
+
+def _expand_source(
+    snapshot: _SourceSnapshot, tracked: tuple[int, ...] = ()
+) -> tuple[_UnscheduledGroup, ...]:
+    """按快照源序展开；空条件与经典赋值不产生分组，由后续排程消费同一快照处理。
+
+    `tracked` 中的比特在条件体内保留模板槽，其余比特改写为无帧形式。
+    """
     groups: list[_UnscheduledGroup] = []
     for gate_index, node in enumerate(snapshot.gates):
         if isinstance(node, Conditional):
             for body_offset, gate in enumerate(node.body):
                 source = SourceLocation(gate_index=gate_index, body_offset=body_offset)
-                groups.append(_group(gate, source))
-        else:
+                groups.append(_group(gate, source, tracked))
+        elif not isinstance(node, ClassicalAssign):
             source = SourceLocation(gate_index=gate_index, body_offset=None)
             groups.append(_group(node, source))
     return tuple(groups)
 
 
-def _group(node: Gate | Measure, source: SourceLocation) -> _UnscheduledGroup:
+def _group(
+    node: Gate | Measure, source: SourceLocation, tracked: tuple[int, ...] = ()
+) -> _UnscheduledGroup:
     if isinstance(node, Measure):
         name = "MEASURE"
         specs: tuple[_SlotSpec, ...] = (("MEASURE", (node.qubit,), ()),)
@@ -75,8 +103,9 @@ def _group(node: Gate | Measure, source: SourceLocation) -> _UnscheduledGroup:
         specs = _gate_slots(node.gate_type, node.qubits, params)
         conditional = source.body_offset is not None
         if conditional:
-            specs = _frame_free(specs, node.qubits)
-        phase = _phase(node.gate_type, params, conditional)
+            specs = _frame_free(specs, node.qubits, tracked)
+        compensated = conditional and node.qubits[0] not in tracked
+        phase = _phase(node.gate_type, params, compensated)
     return _UnscheduledGroup(
         source=source,
         rule_id="cz.v1." + name,
@@ -162,8 +191,12 @@ def _gate_slots(
     raise ValueError("Unknown source gate kind.")
 
 
-def _frame_free(specs: tuple[_SlotSpec, ...], qubits: tuple[int, ...]) -> tuple[_SlotSpec, ...]:
-    """把条件体模板改写为不含 Z 与非零 RZ 的槽序列。
+def _frame_free(
+    specs: tuple[_SlotSpec, ...], qubits: tuple[int, ...], tracked: tuple[int, ...]
+) -> tuple[_SlotSpec, ...]:
+    """把条件体模板中未追踪比特的槽改写为不含 Z 与非零 RZ 的序列。
+
+    `tracked` 中的比特保留模板槽，RX90 不平移，也没有尾部。下述改写只用于其余比特。
 
     每个比特的帧 F 在首个 RZ 或 Z 槽处从 0.0 起，按时间序累加。之后的 RX90(p) 改为
     RX90(remainder(p − F, 2π))。F 不按位为 ±0.0 的比特，按源门比特顺序追加
@@ -175,7 +208,7 @@ def _frame_free(specs: tuple[_SlotSpec, ...], qubits: tuple[int, ...]) -> tuple[
     out: list[_SlotSpec] = []
     for kind, slot_qubits, slot_params in specs:
         q = slot_qubits[0]
-        if kind in ("RZ", "Z"):
+        if kind in ("RZ", "Z") and q not in tracked:
             frames[q] = frames.get(q, 0.0) + (slot_params[0] if kind == "RZ" else math.pi)
         elif kind == "RX90" and q in frames:
             out.append(
@@ -191,12 +224,13 @@ def _frame_free(specs: tuple[_SlotSpec, ...], qubits: tuple[int, ...]) -> tuple[
     return tuple(out) or (("RZ", (qubits[0],), (0.0,)),)
 
 
-def _phase(kind: GateType, params: tuple[float, ...], conditional: bool) -> float:
+def _phase(kind: GateType, params: tuple[float, ...], compensated: bool) -> float:
     """直接使用固定求值式，避免递归相位累加改变末位或负零。
 
-    条件体中 Z 改写为 RZ(π) = e^{−iπ/2}·Z，所以它的相位为 −π/2。其余门族与无条件相同。
+    条件体中以 RX90 补偿的 Z 等于 RZ(π) = e^{−iπ/2}·Z，所以它的相位为 −π/2。
+    其余门族与保留的 Z 使用无条件相位。
     """
-    if conditional and kind == GateType.Z:
+    if compensated and kind == GateType.Z:
         return -math.pi / 2
     if kind == GateType.U3:
         _, phi, lam = params

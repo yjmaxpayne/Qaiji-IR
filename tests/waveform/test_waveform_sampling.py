@@ -17,7 +17,9 @@ import pytest
 
 from _pulse_fixtures import DRAG, FLAT, GAUSS, play, ports_frames, program, rebuild, shift
 from _waveform_fixtures import GHZ, rejects
-from qaiji.core.pulse import Envelope, PulseProgramIR
+from qaiji.core.classical_expr import FixedType
+from qaiji.core.pulse import ClassicalSection, DynamicParam, Envelope, PulseProgramIR
+from qaiji.core.pulse.model import PULSE_SCHEMA_CLASSICAL
 from qaiji.core.waveform import sample_count, sample_envelope, sample_play
 
 DURATION_NS = 40
@@ -189,3 +191,124 @@ def test_sample_play_carrier_phase_does_not_drift_with_time() -> None:
         reference.append(math.cos(math.tau * float(turns % 1)))
     assert len(samples) == 2 * target.duration_ns
     assert max_difference(samples, reference) <= 1e-10
+
+
+DYNAMIC_PHASE = DynamicParam(field="phase", var="x")
+
+
+def classical_program(
+    items: list[Any],
+    conditions: tuple[tuple[str, int, int], ...] = (),
+    *,
+    tracked: tuple[str, ...] = (),
+    variables: tuple[str, ...] = (),
+) -> PulseProgramIR:
+    """构造 schema 带经典段的程序。追踪帧的变量名与帧 id 不同。"""
+    turns = FixedType(16, 16, signed=False)
+    names = [f"ph{index}" for index in range(len(tracked))]
+    section = ClassicalSection(
+        vars=tuple((name, turns) for name in sorted([*names, *variables])),
+        ops=(),
+        tracked_frames=tuple(zip(tracked, names, strict=True)),
+        predicates=(),
+    )
+    return program(items, conditions, classical=section, schema=PULSE_SCHEMA_CLASSICAL)
+
+
+@pytest.mark.parametrize(
+    ("tracked", "frame", "deltas"),
+    [
+        pytest.param(("d0",), "d0", (), id="without-increment"),
+        pytest.param(("d0",), "d0", (0.75,), id="conditional-increment"),
+        pytest.param(("d0", "d1"), "d1", (), id="second-tracked-frame"),
+    ],
+)
+def test_sample_play_rejects_tracked_frames(
+    tracked: tuple[str, ...], frame: str, deltas: tuple[float, ...]
+) -> None:
+    """追踪帧的相位取决于运行时的变量，有没有条件增量都拒收。"""
+    target = play(frame=frame, start_ns=100)
+    shifts = [shift(frame=frame, delta_rad=delta, condition_id="c0") for delta in deltas]
+    built = classical_program([*shifts, target], (("c0", 0, 10),), tracked=tracked)
+    rejects("RUNTIME_VALUE", "", sample_play, built, target, GHZ)
+
+
+@pytest.mark.parametrize(
+    "dynamic",
+    [
+        DYNAMIC_PHASE,
+        DynamicParam(field="amplitude", var="x"),
+        DynamicParam(field="frequency", var="x", table=(FREQUENCY_HZ,)),
+        DynamicParam(field="envelope", var="x", table=(FLAT, GAUSS)),
+    ],
+    ids=lambda dynamic: dynamic.field,
+)
+def test_sample_play_rejects_dynamic_parameters(dynamic: DynamicParam) -> None:
+    """程序没有追踪帧时，4 个动态字段都拒收。"""
+    target = play(dynamic=dynamic)
+    built = classical_program([target], variables=("x",))
+    rejects("RUNTIME_VALUE", "", sample_play, built, target, GHZ)
+
+
+def test_sample_play_keeps_static_plays_on_untracked_frames() -> None:
+    """同一程序有追踪帧与动态 Play 时，未追踪帧上的静态 Play 仍给出相同的样本。"""
+    conditions = (("c0", 90, 170),)
+    target = play(frame="d1", start_ns=100, envelope=DRAG, phase_rad=0.25, condition_id="c0")
+    before = shift(frame="d1", at_ns=90, delta_rad=1.0, condition_id="c0")
+    after = shift(frame="d1", at_ns=170, delta_rad=-1.0, condition_id="c0")
+    plain = program([before, target, after], conditions)
+    built = classical_program(
+        [
+            play(),
+            shift(at_ns=90, delta_rad=0.75, condition_id="c0"),
+            before,
+            target,
+            after,
+            play(frame="d1", start_ns=300, dynamic=DYNAMIC_PHASE),
+        ],
+        conditions,
+        tracked=("d0",),
+        variables=("x",),
+    )
+    samples = sample_play(built, target, GHZ)
+    assert len(samples) == DURATION_NS
+    assert samples == sample_play(plain, target, GHZ)
+
+
+@pytest.mark.parametrize(
+    ("frame", "dynamic"),
+    [
+        pytest.param("d0", None, id="tracked-frame"),
+        pytest.param("d1", DYNAMIC_PHASE, id="dynamic"),
+    ],
+)
+def test_sample_play_reports_foreign_plays_before_runtime_values(
+    frame: str, dynamic: DynamicParam | None
+) -> None:
+    """Play 不在程序中时，追踪帧与动态参数都不改变 PLAY_REF。"""
+    built = classical_program([play()], tracked=("d0",))
+    foreign = play(frame=frame, start_ns=100, dynamic=dynamic)
+    assert foreign not in built.instructions
+    rejects("PLAY_REF", "", sample_play, built, foreign, GHZ)
+
+
+def test_sample_play_reports_type_before_runtime_values() -> None:
+    """程序的类型错误时，动态参数不改变 TYPE。"""
+    rejects("TYPE", "", sample_play, None, play(dynamic=DYNAMIC_PHASE), GHZ)
+
+
+@pytest.mark.parametrize(
+    ("frame", "dynamic"),
+    [
+        pytest.param("d0", None, id="tracked-frame"),
+        pytest.param("d1", DYNAMIC_PHASE, id="dynamic"),
+    ],
+)
+def test_sample_play_reports_runtime_values_before_the_rate(
+    frame: str, dynamic: DynamicParam | None
+) -> None:
+    """采样率也不合法时，先报 RUNTIME_VALUE。"""
+    target = play(frame=frame, dynamic=dynamic)
+    others = [play(frame="d1", start_ns=100, dynamic=DYNAMIC_PHASE)]
+    built = classical_program([target, *others], tracked=("d0",), variables=("x",))
+    rejects("RUNTIME_VALUE", "", sample_play, built, target, 0)

@@ -6,10 +6,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from qaiji.core.classical import Conditional, Measure
+from qaiji.core.classical import ClassicalAssign, Conditional, Measure
+from qaiji.core.classical_expr import Binary, ClassicalExpr, Not
 
 from .config import ScheduleConfig
-from .model import NativeScheduleIR, SourceLocation, _uint
+from .model import (
+    ConditionRead,
+    NativeScheduleIR,
+    SourceLocation,
+    _referenced_bits,
+    _referenced_variables,
+    _uint,
+)
 from .source import _SourceSnapshot
 
 
@@ -22,10 +30,45 @@ class _TimingCheck:
     all_results_ready_ns: int | None = None
 
 
+def _same_expression(expected: ClassicalExpr | None, actual: ClassicalExpr | None) -> bool:
+    """逐节点比较两个表达式。
+
+    运算符可以是改写了相等方法的 ``str`` 子类，所以只比较内置文本。叶子字段的类型已由模型检查。
+    """
+    if isinstance(expected, Binary) and isinstance(actual, Binary):
+        return (
+            str.__eq__(expected.op, actual.op) is True
+            and _same_expression(expected.lhs, actual.lhs)
+            and _same_expression(expected.rhs, actual.rhs)
+        )
+    if isinstance(expected, Not) and isinstance(actual, Not):
+        return _same_expression(expected.operand, actual.operand)
+    return expected == actual
+
+
+def _check_assignment_source(
+    node: ClassicalAssign, gate_index: int, schedule: NativeScheduleIR, index: int
+) -> _TimingCheck | None:
+    path = f"$.assignments[{index}]"
+    source = SourceLocation(gate_index=gate_index, body_offset=None)
+    if index >= len(schedule.assignments):
+        return _TimingCheck("source_assignments", path, source)
+    assignment = schedule.assignments[index]
+    if assignment.gate_index != gate_index:
+        return _TimingCheck("source_assignments", path + ".gate_index", source)
+    if assignment.target != node.target:
+        return _TimingCheck("source_assignments", path + ".target", source)
+    if not _same_expression(node.expr, assignment.expr):
+        return _TimingCheck("source_assignments", path + ".expr", source)
+    return None
+
+
 def _check_source_layout(snapshot: _SourceSnapshot, schedule: NativeScheduleIR) -> _TimingCheck:
-    """仅检查 V1 组和条件完整性；调用方先检查身份与头字段。"""
+    """仅检查 V1 组、条件和赋值的完整性；调用方先检查身份与头字段。"""
     expected_sources = []
     for gate_index, node in enumerate(snapshot.gates):
+        if isinstance(node, ClassicalAssign):
+            continue
         offsets = range(len(node.body)) if isinstance(node, Conditional) else (None,)
         for offset in offsets:
             expected_sources.append(SourceLocation(gate_index=gate_index, body_offset=offset))
@@ -45,7 +88,14 @@ def _check_source_layout(snapshot: _SourceSnapshot, schedule: NativeScheduleIR) 
     group_index = 0
     operation_index = 0
     condition_index = 0
+    assignment_index = 0
     for gate_index, node in enumerate(snapshot.gates):
+        if isinstance(node, ClassicalAssign):
+            issue = _check_assignment_source(node, gate_index, schedule, assignment_index)
+            if issue:
+                return issue
+            assignment_index += 1
+            continue
         if not isinstance(node, Conditional):
             operation_index = schedule.groups[group_index].op_stop
             group_index += 1
@@ -60,18 +110,21 @@ def _check_source_layout(snapshot: _SourceSnapshot, schedule: NativeScheduleIR) 
         if condition_index >= len(schedule.conditions):
             return _TimingCheck("source_conditions", path, source, diagnostic_index)
         region = schedule.conditions[condition_index]
+        register = node.register
+        # 谓词形式的寄存器字段都为 None。先比较谓词，所以换用另一种形式时报谓词。
         expected = (
-            ("gate_index", gate_index),
-            ("condition_id", f"c{gate_index}"),
-            ("register_name", node.register.name),
-            ("width", node.register.size),
-            ("value", node.value),
-            ("bit_index", node.bit_index),
-            ("op_start", start),
-            ("op_stop", operation_index),
+            ("gate_index", region.gate_index == gate_index),
+            ("condition_id", region.condition_id == f"c{gate_index}"),
+            ("predicate", _same_expression(node.predicate, region.predicate)),
+            ("register_name", region.register_name == (register.name if register else None)),
+            ("width", region.width == (register.size if register else None)),
+            ("value", region.value == node.value),
+            ("bit_index", region.bit_index == node.bit_index),
+            ("op_start", region.op_start == start),
+            ("op_stop", region.op_stop == operation_index),
         )
-        for field, value in expected:
-            if getattr(region, field) != value:
+        for field, matches in expected:
+            if not matches:
                 return _TimingCheck(
                     "source_conditions", path + "." + field, source, diagnostic_index
                 )
@@ -83,6 +136,10 @@ def _check_source_layout(snapshot: _SourceSnapshot, schedule: NativeScheduleIR) 
         return _TimingCheck(
             "source_conditions", f"$.conditions[{condition_index}]", source, extra_index
         )
+    if assignment_index < len(schedule.assignments):
+        gate_index = schedule.assignments[assignment_index].gate_index
+        source = SourceLocation(gate_index=gate_index, body_offset=None)
+        return _TimingCheck("source_assignments", f"$.assignments[{assignment_index}]", source)
     return _TimingCheck()
 
 
@@ -166,6 +223,42 @@ def _check_timing(
     last_end: dict[str, int] = {}
     event_index = 0
     condition_index = 0
+    # 变量与前一个赋值的时刻只取重算值，不取自调度。
+    written: dict[str, int] = {}
+    last_write = 0
+    assignment_index = 0
+    registers = {register.name: register.size for register in snapshot.cregs}
+    order = {name: position for position, name in enumerate(registers)}
+
+    def inputs(expr: ClassicalExpr) -> tuple[list[tuple[str, int]], set[str]]:
+        return _referenced_bits(expr, registers, order), _referenced_variables(expr, registers)
+
+    def available(
+        bits: list[tuple[str, int]],
+        variables: set[str],
+        reads: tuple[ConditionRead, ...],
+        path: str,
+        field: str,
+        source: SourceLocation,
+    ) -> int | _TimingCheck:
+        """返回全部输入可用的最早时刻；先检查比特的绑定，再检查变量。
+
+        ``latest`` 只含已由 ``consume`` 检查过起点的测量。源检查已确认表达式与寄存器相同，
+        所以模型保证 ``reads`` 与 ``bits`` 等长。
+        """
+        ready = 0
+        for position, bit in enumerate(bits):
+            preceding = latest.get(bit)
+            if preceding is None or reads[position].event_id != f"m{preceding}":
+                return _TimingCheck(
+                    "condition_binding", path + f".reads[{position}].event_id", source
+                )
+            ready = max(ready, ready_times[preceding])
+        for name in variables:
+            if name not in written:
+                return _TimingCheck("variable_binding", path + field, source)
+            ready = max(ready, written[name])
+        return ready
 
     def consume(start: int, stop: int, ready: int = 0) -> _TimingCheck | None:
         nonlocal cursor
@@ -189,20 +282,22 @@ def _check_timing(
             region = schedule.conditions[condition_index]
             path = f"$.conditions[{condition_index}]"
             source = SourceLocation(gate_index=gate_index, body_offset=None)
-            ready = 0
-            bits = range(node.register.size) if node.bit_index is None else (node.bit_index,)
-            for position, bit in enumerate(bits):
-                preceding = latest.get((node.register.name, bit))
-                if preceding is None or region.reads[position].event_id != f"m{preceding}":
-                    return _TimingCheck(
-                        "condition_binding", path + f".reads[{position}].event_id", source
-                    )
-                ready = max(ready, ready_times[preceding])
-            if region.start_ns < ready:
+            bits: list[tuple[str, int]] = []
+            variables: set[str] = set()
+            if node.predicate is not None:
+                bits, variables = inputs(node.predicate)
+            elif node.register is not None:
+                size = node.register.size
+                indices = range(size) if node.bit_index is None else (node.bit_index,)
+                bits = [(node.register.name, bit) for bit in indices]
+            inputs_ready = available(bits, variables, region.reads, path, ".predicate", source)
+            if isinstance(inputs_ready, _TimingCheck):
+                return inputs_ready
+            if region.start_ns < inputs_ready:
                 return _TimingCheck("result_not_ready", path + ".start_ns", source)
-            cursor = max(cursor, ready)
+            cursor = max(cursor, inputs_ready)
             expected_start = cursor
-            issue = consume(region.op_start, region.op_stop, ready)
+            issue = consume(region.op_start, region.op_stop, inputs_ready)
             if issue:
                 return issue
             if region.start_ns != expected_start:
@@ -210,6 +305,20 @@ def _check_timing(
             if region.end_ns != cursor:
                 return _TimingCheck("condition_slot", path + ".end_ns", source)
             condition_index += 1
+        elif isinstance(node, ClassicalAssign):
+            assignment = schedule.assignments[assignment_index]
+            path = f"$.assignments[{assignment_index}]"
+            source = SourceLocation(gate_index=gate_index, body_offset=None)
+            bits, variables = inputs(node.expr)
+            inputs_ready = available(bits, variables, assignment.reads, path, ".expr", source)
+            if isinstance(inputs_ready, _TimingCheck):
+                return inputs_ready
+            # 赋值不推进游标；全部赋值按源序单调不减。
+            last_write = max(cursor, inputs_ready, last_write)
+            if assignment.at_ns != last_write:
+                return _TimingCheck("assignment_slot", path + ".at_ns", source)
+            written[node.target] = last_write
+            assignment_index += 1
         else:
             group = source_groups[gate_index, None]
             issue = consume(group.op_start, group.op_stop)

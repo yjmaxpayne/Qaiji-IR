@@ -61,6 +61,15 @@ def test_all_value_construction_protocol(cls):
             # Optional field: omitting it means a whole-register condition.
             assert cls(**kwargs).bit_index is None
             continue
+        if (cls, field) in (
+            (ConditionRegion, "predicate"),
+            (NativeScheduleIR, "classical_vars"),
+            (NativeScheduleIR, "assignments"),
+            (NativeScheduleIR, "tracked_qubits"),
+        ):
+            # 经典字段可省：省去即为不含经典特性的旧形式。
+            assert not getattr(cls(**kwargs), field)
+            continue
         del kwargs[field]
         with pytest.raises(TypeError):
             cls(**kwargs)
@@ -365,7 +374,7 @@ def test_report_group_completion_and_issue_order():
     report = make(
         NativeValidationReport,
         source=fail(issues[0]),
-        rules=fail(issues[1]),
+        rules=make(CheckResult, status="fail", issues=tuple(issues[1:3])),
         hp=fail(issues[3]),
         schedule=fail(issues[5]),
         groups=groups,

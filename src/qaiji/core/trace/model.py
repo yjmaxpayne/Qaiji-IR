@@ -14,8 +14,11 @@ from qaiji.core.semantics import EquivLevel
 from qaiji.exceptions import QaijiIRError
 
 TRACE_LOG_SCHEMA = "qaiji.t.trace_log/1.0"
-CERTIFICATE_SCHEMA = "qaiji.t.preservation_certificate/1.0"
+CERTIFICATE_SCHEMA = "qaiji.t.preservation_certificate/1.1"
+_LEGACY_CERTIFICATE_SCHEMA = "qaiji.t.preservation_certificate/1.0"
 TOLERANCES_SCHEMA = "qaiji.t.tolerances/1.0"
+_DECLARED_LIMITS = ("readout_chain_bypassed", "readout_resonator_static", "sync_controller_harness")
+_LEGACY_FORBIDDEN_COMPARISONS = ("emission_cycles", "branch_sequence")
 _BITS = re.compile(r"[01]+")
 _HEX = re.compile(r"[0-9a-f]{16}")
 _DECIDABLE_LEVELS = (EquivLevel.EXACT, EquivLevel.UP_TO_PHASE)
@@ -296,10 +299,18 @@ class Assumptions:
 
     result_latency_ns: ResultLatency
     """假定的结果延迟。"""
+    measurement_source: str | None
+    """测量结果来源：``adc``、``injected`` 或 ``none``；只有 1.0 遗留对象为 ``None``。"""
+    readout_model: str | None
+    """读出模型：``static_photon_number``；只有 1.0 遗留对象为 ``None``。"""
 
     def __post_init__(self) -> None:
         if not isinstance(self.result_latency_ns, ResultLatency):
             raise TraceInputError("assumptions.result_latency_ns must be a ResultLatency")
+        _choice(
+            "assumptions.measurement_source", self.measurement_source, ("adc", "injected", "none")
+        )
+        _choice("assumptions.readout_model", self.readout_model, ("static_photon_number",))
 
 
 def numerical_verdict_of(comparisons: Iterable[Comparison], exclusions: Iterable[Exclusion]) -> str:
@@ -341,11 +352,38 @@ class PreservationCertificate:
     """容差的来源。"""
     assumptions: Assumptions
     """记录的假设。"""
+    declared_limits: tuple[str, ...]
+    """证书声明的边界，按字典序升序且不重复；1.0 遗留对象为空。"""
     schema: str = CERTIFICATE_SCHEMA
-    """模式字面量；只接受 ``qaiji.t.preservation_certificate/1.0``。"""
+    """模式字面量；构造只接受 ``qaiji.t.preservation_certificate/1.1``。"""
 
     def __post_init__(self) -> None:
         _choice("certificate schema", self.schema, (CERTIFICATE_SCHEMA,))
+        self._check_values()
+        limits = tuple(self.declared_limits)
+        for limit in limits:
+            _choice("declared limit", limit, _DECLARED_LIMITS)
+        if limits != tuple(sorted(set(limits))):
+            raise TraceInputError(f"declared_limits must be sorted and unique, got {limits!r}")
+        object.__setattr__(self, "declared_limits", limits)
+        if (
+            self.assumptions.measurement_source == "injected"
+            and "readout_chain_bypassed" not in limits
+        ):
+            raise TraceInputError(
+                "measurement_source 'injected' requires declared limit 'readout_chain_bypassed'"
+            )
+        if (
+            self.assumptions.readout_model == "static_photon_number"
+            and "readout_resonator_static" not in limits
+        ):
+            raise TraceInputError(
+                "readout_model 'static_photon_number' requires declared limit "
+                "'readout_resonator_static'"
+            )
+
+    def _check_values(self) -> None:
+        """执行 1.0 与 1.1 共有的值检查。"""
         _text("program_ref", self.program_ref)
         _bits("expected_key", self.expected_key)
         if not isinstance(self.symbolic, SymbolicLevel):
@@ -364,6 +402,35 @@ class PreservationCertificate:
             raise TraceInputError("tolerance_source must be a ToleranceSource")
         if not isinstance(self.assumptions, Assumptions):
             raise TraceInputError("assumptions must be an Assumptions")
+
+
+def _legacy_certificate(
+    *, result_latency_ns: ResultLatency, **fields: Any
+) -> PreservationCertificate:
+    """由 1.0 文档建出遗留证书；只供解码器使用。
+
+    遗留证书绕过构造入口：模式为 1.0，``declared_limits`` 为空，两个新假设字段为
+    ``None``。共有的值检查照常执行。
+
+    Raises:
+        TraceInputError: 值违反共有契约，或比较项使用 1.0 不允许的名称。
+    """
+    assumptions = object.__new__(Assumptions)
+    object.__setattr__(assumptions, "result_latency_ns", result_latency_ns)
+    object.__setattr__(assumptions, "measurement_source", None)
+    object.__setattr__(assumptions, "readout_model", None)
+    certificate = object.__new__(PreservationCertificate)
+    fields.update(assumptions=assumptions, declared_limits=(), schema=_LEGACY_CERTIFICATE_SCHEMA)
+    for name, value in fields.items():
+        object.__setattr__(certificate, name, value)
+    certificate._check_values()
+    for comparison in certificate.comparisons:
+        if comparison.name in _LEGACY_FORBIDDEN_COMPARISONS:
+            raise TraceInputError(
+                f"certificate schema {_LEGACY_CERTIFICATE_SCHEMA!r} cannot carry comparison "
+                f"{comparison.name!r}"
+            )
+    return certificate
 
 
 @dataclass(frozen=True, kw_only=True)

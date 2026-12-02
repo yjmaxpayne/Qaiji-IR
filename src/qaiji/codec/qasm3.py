@@ -8,7 +8,7 @@ import copy
 import math
 import operator
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields
 from functools import partial
 from typing import Any, Literal, Never, overload
@@ -19,11 +19,29 @@ from openqasm3.parser import QASM3ParsingError
 
 from qaiji.codec._stdgates import _EXPANSIONS, _Expansion
 from qaiji.core.circuit import CANONICAL_ALIASES, Circuit, Gate, GateType
-from qaiji.core.classical import ClassicalBit, ClassicalRegister, Conditional, Measure
+from qaiji.core.classical import (
+    ClassicalAssign,
+    ClassicalBit,
+    ClassicalRegister,
+    ClassicalVar,
+    Conditional,
+    Measure,
+)
+from qaiji.core.classical_expr import (
+    Binary,
+    BinaryOp,
+    BitType,
+    ClassicalExpr,
+    ClassicalTypeError,
+    Const,
+    Not,
+    Var,
+)
 from qaiji.core.loop import (
     MAX_LOOP_ITERATIONS,
     BodyNode,
     BoundedLoop,
+    ClassicalAssignTemplate,
     ConditionalTemplate,
     GateTemplate,
     LoopedCircuit,
@@ -34,6 +52,7 @@ from qaiji.core.loop import (
 )
 from qaiji.exceptions import (
     LoopedCircuitError,
+    QaijiIRError,
     Qasm3ParseError,
     Qasm3UnsupportedConstructError,
     Qasm3UnsupportedGateError,
@@ -90,6 +109,11 @@ _CONSTANTS = {
     "tau": math.tau,
     "τ": math.tau,
 }
+_DECLARATION = "classical declaration"
+_ASSIGNMENT = "ClassicalAssignment"
+_MAX_BIT_EXPRESSION_DEPTH = 64
+"""比特表达式最长路径上运算节点个数的上限。"""
+_BIT_OPERATORS: dict[str, BinaryOp] = {"^": "XOR", "&": "AND", "|": "OR"}
 _FALLBACK_CONSTRUCT_NAMES = {
     "CalibrationDefinition": "defcal",
     "CalibrationGrammarDeclaration": "defcalgrammar",
@@ -192,6 +216,12 @@ class _ParseState:
     """每个循环在平坦操作序列中的起止位置与循环节点。"""
     counter: ast.ClassicalDeclaration | None = None
     """尚未被计数器 ``while`` 使用的计数器声明。"""
+    bit_variables: set[str] = field(default_factory=set)
+    """预扫描得到的比特变量名：带初值或被赋值、且不是测量目标的单比特名字。"""
+    measured_assigned: set[str] = field(default_factory=set)
+    """既被测量又被赋值的单比特名字：在赋值语句或带初值的声明处拒收。"""
+    variables: dict[str, ClassicalVar] = field(default_factory=dict)
+    """当前可见的比特变量。"""
 
 
 def _span(node: object) -> tuple[int, int, int, int]:
@@ -326,27 +356,34 @@ def _handle_qubit_declaration(stmt: ast.QubitDeclaration, state: _ParseState) ->
         state.circuit = circuit
         for register in state.registers.values():
             _core_call(stmt, "qubit", partial(circuit.add_register, register))
+        for variable in state.variables.values():
+            _core_call(stmt, "qubit", partial(circuit.add_classical_var, variable))
     state.qubit_registers[name] = (state.next_qubit, size)
     state.next_qubit += size
 
 
 def _handle_classical_declaration(stmt: ast.ClassicalDeclaration, state: _ParseState) -> None:
-    construct = "classical declaration"
+    construct = _DECLARATION
     _reject_annotations(stmt, construct)
     if not isinstance(stmt.type, ast.BitType):
         _raise_unsupported(stmt, construct, "only bit declarations are supported")
-    if stmt.init_expression is not None:
-        _raise_unsupported(stmt, construct, "initialized declarations are not supported")
+    is_variable = _is_bit_variable(stmt, state)
 
     name = str(stmt.identifier.name)
     if name in state.registers:
         error = ValueError(f"Classical register {name!r} is already declared")
         raise Qasm3UnsupportedConstructError(_message(stmt, construct, str(error))) from error
+    if name in state.variables:
+        _raise_value_error(stmt, construct, f"Classical variable {name!r} is already declared")
 
     if name in state.qubit_registers:
         _raise_value_error(
             stmt, construct, f"name {name!r} is already declared as a qubit register"
         )
+    if is_variable:
+        _add_variable(stmt, state, ClassicalVar(name, BitType()))
+        _add_initializer(stmt, state)
+        return
     size = _literal_size(stmt.type.size, stmt, construct)
     register = _core_call(stmt, construct, lambda: ClassicalRegister(name, size))
     circuit = state.circuit
@@ -608,29 +645,13 @@ def _handle_branching(stmt: ast.BranchingStatement, state: _ParseState) -> None:
     if stmt.else_block:
         _raise_unsupported(stmt, construct, "else branch is not supported")
     body_statements = _conditional_gate_body(stmt)
-    if not isinstance(stmt.condition, ast.BinaryExpression) or stmt.condition.op.name != "==":
-        _raise_unsupported(stmt, construct, "non-equality condition")
-    if not isinstance(stmt.condition.rhs, ast.IntegerLiteral):
-        _raise_unsupported(stmt, construct, "non-literal rhs")
-    bit_index = None
-    if isinstance(stmt.condition.lhs, ast.IndexExpression):
-        register_name, bit_index = _single_literal_index(stmt.condition.lhs, construct)
-    elif isinstance(stmt.condition.lhs, ast.Identifier):
-        register_name = str(stmt.condition.lhs.name)
+    condition = stmt.condition
+    make: Callable[[tuple[Gate, ...]], Conditional]
+    if isinstance(condition, ast.BinaryExpression) and condition.op.name == "==":
+        make = _equality_condition(stmt, condition, state)
     else:
-        _raise_unsupported(stmt, construct, "condition lhs must be a whole register")
-
-    if register_name not in state.registers:
-        _raise_unsupported(
-            stmt,
-            construct,
-            f"condition register {register_name!r} is not declared",
-        )
-    if bit_index is not None:
-        register = state.registers[register_name]
-        _core_call(stmt, construct, partial(ClassicalBit, register, bit_index))
-        if _checked_int(stmt.condition.rhs, construct) not in {0, 1}:
-            _raise_unsupported(stmt, construct, "bit condition value must be 0 or 1")
+        predicate = _bit_expression(condition, stmt, construct, _bit_scope(state))
+        make = partial(Conditional, None, None, predicate=predicate)
     circuit = _require_circuit(state, stmt, construct)
     body: list[Gate] = []
     body_origins: list[OperationOrigin] = []
@@ -645,13 +666,218 @@ def _handle_branching(stmt: ast.BranchingStatement, state: _ParseState) -> None:
         raise Qasm3UnsupportedConstructError(
             _message(stmt, construct, str(first_bounds_error))
         ) from first_bounds_error
-    register = state.registers[register_name]
-    value = _checked_int(stmt.condition.rhs, construct)
-    conditional = _core_call(
-        stmt, construct, lambda: Conditional(register, value, tuple(body), bit_index)
-    )
+    conditional = _core_call(stmt, construct, partial(make, tuple(body)))
     _core_call(stmt, construct, lambda: circuit.add_conditional(conditional))
     state.origins.append(_origin(stmt, state, construct, body=tuple(body_origins)))
+
+
+def _equality_condition(
+    stmt: ast.BranchingStatement, condition: ast.BinaryExpression, state: _ParseState
+) -> Callable[[tuple[Gate, ...]], Conditional]:
+    """检查 ``寄存器 == 常数`` 或 ``比特 == 常数`` 条件，返回由门体构造条件节点的函数。"""
+    construct = "if"
+    if not isinstance(condition.rhs, ast.IntegerLiteral):
+        _raise_unsupported(stmt, construct, "non-literal rhs")
+    bit_index = None
+    if isinstance(condition.lhs, ast.IndexExpression):
+        register_name, bit_index = _single_literal_index(condition.lhs, construct)
+    elif isinstance(condition.lhs, ast.Identifier):
+        register_name = str(condition.lhs.name)
+    else:
+        _raise_unsupported(stmt, construct, "condition lhs must be a whole register")
+
+    if register_name in state.variables:
+        _raise_unsupported(stmt, construct, "unsupported operator '==' in bit expression")
+    if register_name not in state.registers:
+        _raise_unsupported(
+            stmt,
+            construct,
+            f"condition register {register_name!r} is not declared",
+        )
+    register = state.registers[register_name]
+    value = _checked_int(condition.rhs, construct)
+    if bit_index is not None:
+        _core_call(stmt, construct, partial(ClassicalBit, register, bit_index))
+        if value not in {0, 1}:
+            _raise_unsupported(stmt, construct, "bit condition value must be 0 or 1")
+    return lambda body: Conditional(register, value, body, bit_index)
+
+
+def _scan_bit_variables(
+    statements: list[ast.Statement | ast.Pragma],
+) -> tuple[set[str], set[str]]:
+    """扫描整个程序（含循环体），返回比特变量名与既被测量又被赋值的名字。
+
+    带初值或被赋值的单比特 ``bit`` 名字读成变量，其余 ``bit`` 声明仍是寄存器。
+    同一名字又是测量目标时不读成变量。扫描只收集名字，不报错。
+    """
+    nodes = list(_descendants(statements))
+    single_bits = {
+        str(node.identifier.name)
+        for node in nodes
+        if isinstance(node, ast.ClassicalDeclaration)
+        and isinstance(node.type, ast.BitType)
+        and node.type.size is None
+    }
+    assignments = [
+        node
+        for node in nodes
+        if isinstance(node, ast.ClassicalAssignment) and isinstance(node.lvalue, ast.Identifier)
+    ]
+    initialized = {
+        str(node.identifier.name)
+        for node in nodes
+        if isinstance(node, ast.ClassicalDeclaration) and node.init_expression is not None
+    }
+    variables = single_bits & ({str(node.lvalue.name) for node in assignments} | initialized)
+    measured = {
+        str(target.name if isinstance(target, ast.Identifier) else target.name.name)
+        for node in nodes
+        if isinstance(node, ast.QuantumMeasurementStatement)
+        and isinstance(target := node.target, ast.Identifier | ast.IndexedIdentifier)
+    }
+    return variables - measured, variables & measured
+
+
+def _bit_expression_depth(node: object) -> int:
+    """返回从根到叶的最长路径上一元与二元运算节点的个数。"""
+    if isinstance(node, ast.UnaryExpression):
+        return 1 + _bit_expression_depth(node.expression)
+    if isinstance(node, ast.BinaryExpression):
+        return 1 + max(_bit_expression_depth(node.lhs), _bit_expression_depth(node.rhs))
+    return 0
+
+
+def _bit_expression(
+    node: object, stmt: object, construct: str, names: Mapping[str, str] | None = None
+) -> ClassicalExpr:
+    """把比特表达式转成 L3 表达式；先检查嵌套层数，再逐节点转换。
+
+    ``names`` 把源码作用域中的名字映射到电路中的名字；为 ``None`` 时保留源码名字。
+    """
+    if _bit_expression_depth(node) > _MAX_BIT_EXPRESSION_DEPTH:
+        _raise_unsupported(
+            stmt,
+            construct,
+            f"bit expression nesting exceeds {_MAX_BIT_EXPRESSION_DEPTH} levels",
+        )
+    return _bit_node(node, stmt, construct, names)
+
+
+def _bit_scope(state: _ParseState) -> dict[str, str]:
+    """返回当前源码作用域：变量名不变，寄存器名映射到电路中的寄存器（循环中为展开名）。"""
+    names = {name: name for name in state.variables}
+    names.update((base, register.name) for base, register in state.registers.items())
+    return names
+
+
+def _scoped_name(name: str, names: Mapping[str, str] | None, stmt: object, construct: str) -> str:
+    """返回源码名字在电路中的名字；名字不在作用域中时拒收。"""
+    if names is None:
+        return name
+    if name not in names:
+        _raise_unsupported(stmt, construct, f"name {name!r} is not declared")
+    return names[name]
+
+
+def _bit_node(
+    node: object, stmt: object, construct: str, names: Mapping[str, str] | None
+) -> ClassicalExpr:
+    """转换一个比特表达式节点：常量 0/1、名字、寄存器的一位、``!``、``^``、``&``、``|``。"""
+    if isinstance(node, ast.IntegerLiteral):
+        value = _checked_int(node, construct)
+        if value not in {0, 1}:
+            _raise_unsupported(stmt, construct, "bit constant must be 0 or 1")
+        return Const(value, BitType())
+    if isinstance(node, ast.UnaryExpression):
+        op = node.op.name
+        if op == "-" and isinstance(node.expression, ast.IntegerLiteral):
+            _raise_unsupported(stmt, construct, "bit constant must be 0 or 1")
+        if op != "!":
+            _raise_unsupported(stmt, construct, f"unsupported operator '{op}' in bit expression")
+        return Not(_bit_node(node.expression, stmt, construct, names))
+    if isinstance(node, ast.BinaryExpression):
+        op = node.op.name
+        if op not in _BIT_OPERATORS:
+            _raise_unsupported(stmt, construct, f"unsupported operator '{op}' in bit expression")
+        lhs = _bit_node(node.lhs, stmt, construct, names)
+        return Binary(_BIT_OPERATORS[op], lhs, _bit_node(node.rhs, stmt, construct, names))
+    if isinstance(node, ast.Identifier):
+        return Var(_scoped_name(str(node.name), names, stmt, construct))
+    if isinstance(node, ast.IndexExpression):
+        name, index = _single_literal_index(node, construct)
+        return Var(f"{_scoped_name(name, names, stmt, construct)}[{index}]")
+    _raise_unsupported(stmt, construct, f"{type(node).__name__} is not a bit expression")
+
+
+def _is_bit_variable(stmt: ast.ClassicalDeclaration, state: _ParseState) -> bool:
+    """检查 ``bit`` 声明的初值形态，返回该声明是否读成比特变量。"""
+    initializer = stmt.init_expression
+    if initializer is not None:
+        if isinstance(initializer, ast.QuantumMeasurement):
+            _raise_unsupported(stmt, _DECLARATION, "measurement initializers are not supported")
+        if isinstance(stmt.type, ast.BitType) and stmt.type.size is not None:
+            _raise_unsupported(stmt, _DECLARATION, "only a single bit takes an initializer")
+        _reject_measured_target(stmt, _DECLARATION, str(stmt.identifier.name), state)
+    return str(stmt.identifier.name) in state.bit_variables
+
+
+def _reject_measured_target(stmt: object, construct: str, name: str, state: _ParseState) -> None:
+    """名字既被测量又被赋值时，在该赋值或带初值的声明处拒收。"""
+    if name in state.measured_assigned:
+        _raise_unsupported(stmt, construct, f"name {name!r} is both measured and assigned")
+
+
+def _add_variable(stmt: object, state: _ParseState, variable: ClassicalVar) -> None:
+    """登记一个比特变量；电路已建立时同时加入电路，否则等量子比特声明时加入。"""
+    circuit = state.circuit
+    if circuit is not None:
+        _core_call(stmt, _DECLARATION, partial(circuit.add_classical_var, variable))
+    state.variables[variable.name] = variable
+
+
+def _add_initializer(stmt: ast.ClassicalDeclaration, state: _ParseState) -> None:
+    """把声明的初值作为一次赋值加在声明处；无初值时不做任何事。"""
+    if stmt.init_expression is not None:
+        target = str(stmt.identifier.name)
+        _add_assignment(stmt, state, _DECLARATION, target, stmt.init_expression)
+
+
+def _add_assignment(
+    stmt: object, state: _ParseState, construct: str, target: str, rvalue: object
+) -> None:
+    circuit = _require_circuit(state, stmt, construct)
+    assign = ClassicalAssign(target, _bit_expression(rvalue, stmt, construct, _bit_scope(state)))
+    _core_call(stmt, construct, partial(circuit.add_classical_assign, assign))
+    state.origins.append(_origin(stmt, state, construct))
+
+
+def _assignment_target(
+    stmt: ast.ClassicalAssignment,
+    state: _ParseState,
+    variables: Mapping[str, ClassicalVar],
+    declared: set[str],
+) -> str:
+    """检查赋值的运算符与左值，返回目标变量名。"""
+    if stmt.op.name != "=":
+        _raise_unsupported(
+            stmt, _ASSIGNMENT, f"compound assignment '{stmt.op.name}' is not supported"
+        )
+    lvalue = stmt.lvalue
+    name = str(lvalue.name.name if isinstance(lvalue, ast.IndexedIdentifier) else lvalue.name)
+    if isinstance(lvalue, ast.Identifier):
+        _reject_measured_target(stmt, _ASSIGNMENT, name, state)
+    if isinstance(lvalue, ast.Identifier) and name in variables:
+        return name
+    if isinstance(lvalue, ast.IndexedIdentifier) or name in declared:
+        _raise_unsupported(stmt, _ASSIGNMENT, "assignment target must be a name declared as 'bit'")
+    _raise_unsupported(stmt, _ASSIGNMENT, f"assignment target {name!r} is not declared")
+
+
+def _handle_assignment(stmt: ast.ClassicalAssignment, state: _ParseState) -> None:
+    _reject_annotations(stmt, _ASSIGNMENT)
+    target = _assignment_target(stmt, state, state.variables, _declared_names(state))
+    _add_assignment(stmt, state, _ASSIGNMENT, target, stmt.rvalue)
 
 
 def _descendants(node: object) -> Iterator[ast.QASMNode]:
@@ -690,7 +916,13 @@ def _sole_index(node: object, variable: str) -> int | None:
 
 
 def _declared_names(state: _ParseState) -> set[str]:
-    return {*state.qubit_registers, *state.registers, *state.constants, *state.loop_names}
+    return {
+        *state.qubit_registers,
+        *state.registers,
+        *state.variables,
+        *state.constants,
+        *state.loop_names,
+    }
 
 
 def _is_reserved(name: str, declared: set[str]) -> bool:
@@ -838,6 +1070,7 @@ def _conditional_template(
     state: _ParseState,
     variable: str,
     scope: dict[str, ClassicalRegister],
+    variables: Mapping[str, ClassicalVar],
 ) -> ConditionalTemplate:
     construct = "if"
     _reject_annotations(stmt, construct)
@@ -845,13 +1078,22 @@ def _conditional_template(
         _raise_unsupported(stmt, construct, "else branch is not supported")
     body_statements = _conditional_gate_body(stmt)
     condition = stmt.condition
-    if not isinstance(condition, ast.BinaryExpression) or condition.op.name != "==":
-        _raise_unsupported(stmt, construct, "non-equality condition")
+    if not (isinstance(condition, ast.BinaryExpression) and condition.op.name == "=="):
+        predicate = _bit_expression(condition, stmt, construct)
+        _require_circuit(state, stmt, construct)
+        templates = tuple(
+            template
+            for operation in body_statements
+            for template in _gate_templates(operation, state, variable, stmt)
+        )
+        return ConditionalTemplate(None, None, templates, predicate=predicate)
     if not isinstance(condition.rhs, ast.IntegerLiteral):
         _raise_unsupported(stmt, construct, "non-literal rhs")
     if not isinstance(condition.lhs, ast.IndexExpression | ast.Identifier):
         _raise_unsupported(stmt, construct, "condition lhs must be a whole register")
     register_name, bit = _loop_operand(condition.lhs, construct, variable)
+    if register_name in variables:
+        _raise_unsupported(stmt, construct, "unsupported operator '==' in bit expression")
     if register_name not in scope:
         _raise_unsupported(stmt, construct, f"condition register {register_name!r} is not declared")
     value = _checked_int(condition.rhs, construct)
@@ -895,14 +1137,17 @@ def _loop_body_allowed(operation: object) -> bool:
         return isinstance(operation.type, ast.BitType)
     return isinstance(
         operation,
-        ast.QuantumGate | ast.QuantumMeasurementStatement | ast.BranchingStatement,
+        ast.QuantumGate
+        | ast.QuantumMeasurementStatement
+        | ast.BranchingStatement
+        | ast.ClassicalAssignment,
     )
 
 
-def _loop_register(
+def _claim_loop_names(
     operation: ast.ClassicalDeclaration, count: int, taken: set[str], loop_construct: str
-) -> ClassicalRegister:
-    """检查循环体寄存器的声明形态，及其名称与各轮展开名是否已被占用。"""
+) -> str:
+    """检查循环体声明的名称及其各轮展开名未被占用，占用后返回该名称。"""
     base = str(operation.identifier.name)
     names = {base, *(f"{base}__{k}" for k in range(count))}
     if names & taken:
@@ -912,6 +1157,14 @@ def _loop_register(
             f"loop register {base!r} or its expanded name is already declared",
         )
     taken.update(names)
+    return base
+
+
+def _loop_register(
+    operation: ast.ClassicalDeclaration, count: int, taken: set[str], loop_construct: str
+) -> ClassicalRegister:
+    """检查循环体寄存器的声明形态，及其名称与各轮展开名是否已被占用。"""
+    base = _claim_loop_names(operation, count, taken, loop_construct)
     construct = "classical declaration"
     _reject_annotations(operation, construct)
     if operation.init_expression is not None:
@@ -1046,6 +1299,9 @@ def _add_loop(
             )
     nodes = list(_descendants(body))
     indexes = {index for node in nodes if (index := _sole_index(node, variable)) is not None}
+    if isinstance(stmt, ast.ForInLoop):
+        # for 循环的赋值左值交给赋值目标检查；while 循环仍按计数器只读的规则拒收。
+        indexes |= {id(node.lvalue) for node in nodes if isinstance(node, ast.ClassicalAssignment)}
     for node in nodes:
         if _is_variable(node, variable) and id(node) not in indexes:
             _raise_unsupported(
@@ -1055,18 +1311,32 @@ def _add_loop(
     taken = _declared_names(state)
     scope = dict(state.registers)
     registers: list[ClassicalRegister] = []
+    variables: dict[str, ClassicalVar] = {}
     templates: list[BodyNode] = []
     for operation in body:
-        if isinstance(operation, ast.ClassicalDeclaration):
+        if isinstance(operation, ast.ClassicalDeclaration) and _is_bit_variable(operation, state):
+            name = _claim_loop_names(operation, count, taken, construct)
+            variables[name] = ClassicalVar(name, BitType())
+            if operation.init_expression is not None:
+                expr = _bit_expression(operation.init_expression, operation, _DECLARATION)
+                templates.append(ClassicalAssignTemplate(name, expr))
+        elif isinstance(operation, ast.ClassicalDeclaration):
             register = _loop_register(operation, count, taken, construct)
             registers.append(register)
             scope[register.name] = register
+        elif isinstance(operation, ast.ClassicalAssignment):
+            visible = {**state.variables, **variables}
+            declared = _declared_names(state) | set(scope) | {variable}
+            target = _assignment_target(operation, state, visible, declared)
+            expr = _bit_expression(operation.rvalue, operation, _ASSIGNMENT)
+            templates.append(ClassicalAssignTemplate(target, expr))
         elif isinstance(operation, ast.QuantumGate):
             templates.extend(_gate_templates(operation, state, variable))
         elif isinstance(operation, ast.QuantumMeasurementStatement):
             templates.extend(_measure_templates(operation, state, variable, scope))
         elif isinstance(operation, ast.BranchingStatement):
-            templates.append(_conditional_template(operation, state, variable, scope))
+            visible = {**state.variables, **variables}
+            templates.append(_conditional_template(operation, state, variable, scope, visible))
     state.loop_names.update(taken - _declared_names(state))
     state.loop_variables.add(variable)
 
@@ -1074,7 +1344,14 @@ def _add_loop(
     for iteration, value in enumerate(range(start, stop + 1)):
         for operation in body:
             bound = _bind_loop_variable(operation, variable, value)
-            if isinstance(bound, ast.ClassicalDeclaration):
+            if isinstance(bound, ast.ClassicalDeclaration) and bound.identifier.name in variables:
+                # 展开电路只用于校验：循环变量按原名声明一次，每轮照常追加赋值。
+                if iteration == 0:
+                    _add_variable(bound, state, variables[bound.identifier.name])
+                _add_initializer(bound, state)
+            elif isinstance(bound, ast.ClassicalAssignment):
+                _handle_assignment(bound, state)
+            elif isinstance(bound, ast.ClassicalDeclaration):
                 base = str(bound.identifier.name)
                 size = scope[base].size
                 register = _core_call(
@@ -1090,8 +1367,16 @@ def _add_loop(
                 _handle_branching(bound, state)
     for register in registers:
         state.registers.pop(register.name, None)
+    for name in variables:
+        state.variables.pop(name, None)
     loop = BoundedLoop(
-        variable, start, stop, tuple(registers), tuple(templates), SourceSpan(*_span(stmt))
+        variable,
+        start,
+        stop,
+        tuple(registers),
+        tuple(templates),
+        SourceSpan(*_span(stmt)),
+        tuple(variables.values()),
     )
     state.loops.append((begin, len(circuit.gates), loop))
 
@@ -1149,7 +1434,12 @@ def _looped_circuit(state: _ParseState, circuit: Circuit) -> LoopedCircuit:
         operations.append(loop)
         position = end
     operations.extend(circuit.gates[position:])
-    return LoopedCircuit(circuit.num_qubits, tuple(state.registers.values()), tuple(operations))
+    return LoopedCircuit(
+        circuit.num_qubits,
+        tuple(state.registers.values()),
+        tuple(operations),
+        tuple(state.variables.values()),
+    )
 
 
 def _fallback_construct_name(statement: object) -> str:
@@ -1248,11 +1538,146 @@ def _conditional_to_ast(
     )
 
 
+_BIT_SYMBOLS = {op: symbol for symbol, op in _BIT_OPERATORS.items()}
+_REGISTER_BIT = re.compile(r"(\w+)\[(\d+)\]")
+_NO_READ_BACK = "Circuit does not read back from its OpenQASM text"
+
+
+def _bit_expr_to_ast(expr: ClassicalExpr) -> ast.Expression:
+    """把 L3 比特表达式转成 OpenQASM 表达式；列表外的运算与节点拒收。"""
+    if isinstance(expr, Const) and isinstance(expr.type, BitType):
+        return ast.IntegerLiteral(expr.value)
+    if isinstance(expr, Var):
+        match = _REGISTER_BIT.fullmatch(expr.name)
+        if match is None:
+            return ast.Identifier(expr.name)
+        return ast.IndexExpression(
+            collection=ast.Identifier(match[1]), index=[ast.IntegerLiteral(int(match[2]))]
+        )
+    if isinstance(expr, Not):
+        return ast.UnaryExpression(
+            op=ast.UnaryOperator["!"], expression=_bit_expr_to_ast(expr.operand)
+        )
+    if isinstance(expr, Binary):
+        symbol = _BIT_SYMBOLS.get(expr.op)
+        if symbol is None:
+            raise Qasm3UnsupportedConstructError(
+                f"Classical operator '{expr.op}' is not serializable to OpenQASM"
+            )
+        return ast.BinaryExpression(
+            op=ast.BinaryOperator[symbol],
+            lhs=_bit_expr_to_ast(expr.lhs),
+            rhs=_bit_expr_to_ast(expr.rhs),
+        )
+    raise Qasm3UnsupportedConstructError(
+        f"Classical expression {expr!r} is not serializable to OpenQASM"
+    )
+
+
+def _checked_bit_expr(expr: ClassicalExpr) -> ast.Expression:
+    """转换比特表达式，并检查嵌套层数不超过上限。"""
+    node = _bit_expr_to_ast(expr)
+    if _bit_expression_depth(node) > _MAX_BIT_EXPRESSION_DEPTH:
+        raise Qasm3UnsupportedConstructError(
+            f"Classical expression nesting exceeds {_MAX_BIT_EXPRESSION_DEPTH} levels "
+            "and is not serializable to OpenQASM"
+        )
+    return node
+
+
+def _assign_to_ast(target: str, expr: ClassicalExpr) -> ast.ClassicalAssignment:
+    return ast.ClassicalAssignment(
+        lvalue=ast.Identifier(target),
+        op=ast.AssignmentOperator["="],
+        rvalue=_checked_bit_expr(expr),
+    )
+
+
+def _predicate_to_ast(
+    predicate: ClassicalExpr,
+    body: tuple[Gate, ...] | tuple[GateTemplate, ...],
+    qubit_name: str,
+    variable: str = "",
+) -> ast.BranchingStatement:
+    return ast.BranchingStatement(
+        condition=_checked_bit_expr(predicate),
+        if_block=[_gate_to_ast(gate, qubit_name, variable) for gate in body],
+        else_block=[],
+    )
+
+
+def _assigned_names(nodes: Iterable[Operation | BodyNode]) -> set[str]:
+    """返回节点中被赋值的名字，循环体也包括在内。"""
+    names: set[str] = set()
+    for node in nodes:
+        if isinstance(node, BoundedLoop):
+            names |= _assigned_names(node.body)
+        elif isinstance(node, ClassicalAssign | ClassicalAssignTemplate):
+            names.add(node.target)
+    return names
+
+
+def _variable_declarations(
+    cvars: Iterable[ClassicalVar], assigned: set[str]
+) -> list[ast.ClassicalDeclaration]:
+    """返回 ``bit <name>;`` 声明；不是比特或没有赋值的变量读不回，所以拒收。"""
+    declarations: list[ast.ClassicalDeclaration] = []
+    for variable in cvars:
+        if not isinstance(variable.type, BitType):
+            raise Qasm3UnsupportedConstructError(
+                f"Classical variable '{variable.name}' is not a bit "
+                "and is not serializable to OpenQASM"
+            )
+        if variable.name not in assigned:
+            raise Qasm3UnsupportedConstructError(
+                f"Classical variable '{variable.name}' has no assignment "
+                "and is not serializable to OpenQASM"
+            )
+        declarations.append(
+            ast.ClassicalDeclaration(
+                type=ast.BitType(size=None),
+                identifier=ast.Identifier(variable.name),
+                init_expression=None,
+            )
+        )
+    return declarations
+
+
+def _is_classical(node: Operation | BodyNode) -> bool:
+    """检查节点是经典赋值、谓词条件，或含经典变量、赋值、谓词的循环。"""
+    if isinstance(node, BoundedLoop):
+        return bool(node.cvars) or any(_is_classical(item) for item in node.body)
+    if isinstance(node, Conditional | ConditionalTemplate):
+        return node.predicate is not None
+    return isinstance(node, ClassicalAssign | ClassicalAssignTemplate)
+
+
+def _check_read_back(circuit: Circuit | LoopedCircuit, text: str) -> None:
+    """用与电路种类对应的解析函数读回 ``text``，要求读回的电路等于原电路。"""
+    try:
+        if isinstance(circuit, LoopedCircuit):
+            back: Circuit | LoopedCircuit = parse_looped_qasm3(text).circuit
+        else:
+            back = from_qasm3(text)
+    except QaijiIRError as fault:
+        raise Qasm3UnsupportedConstructError(_NO_READ_BACK) from fault
+    if back != circuit:
+        raise Qasm3UnsupportedConstructError(_NO_READ_BACK)
+
+
 def _template_to_ast(node: BodyNode, qubit_name: str, variable: str) -> ast.Statement:
     if isinstance(node, GateTemplate):
         return _gate_to_ast(node, qubit_name, variable)
     if isinstance(node, MeasureTemplate):
         return _measure_to_ast(node.qubit, (node.register, node.bit), qubit_name, variable)
+    if isinstance(node, ClassicalAssignTemplate):
+        return _assign_to_ast(node.target, node.expr)
+    if node.predicate is not None:
+        return _predicate_to_ast(node.predicate, node.body, qubit_name, variable)
+    if node.register is None or node.value is None:
+        raise Qasm3UnsupportedConstructError(
+            "Predicate conditionals in loop bodies are not serializable to OpenQASM"
+        )
     return _conditional_to_ast(
         (node.register, node.bit, node.value), node.body, qubit_name, variable
     )
@@ -1261,6 +1686,7 @@ def _template_to_ast(node: BodyNode, qubit_name: str, variable: str) -> ast.Stat
 def _loop_to_ast(loop: BoundedLoop, qubit_name: str) -> ast.ForInLoop:
     """把循环写成 ``for int v in [start:stop]``；计数器 ``while`` 解析后也是此节点。"""
     block: list[ast.Statement] = [_register_declaration(register) for register in loop.registers]
+    block.extend(_variable_declarations(loop.cvars, _assigned_names(loop.body)))
     block.extend(_template_to_ast(node, qubit_name, loop.variable) for node in loop.body)
     return ast.ForInLoop(
         type=ast.IntType(size=None),
@@ -1280,8 +1706,17 @@ def _operation_to_ast(operation: Operation, qubit_name: str) -> ast.Statement:
     if isinstance(operation, Measure):
         target = operation.target
         return _measure_to_ast(operation.qubit, (target.register.name, target.index), qubit_name)
+    if isinstance(operation, ClassicalAssign):
+        return _assign_to_ast(operation.target, operation.expr)
     if isinstance(operation, Conditional):
-        condition = (operation.register.name, operation.bit_index, operation.value)
+        if operation.predicate is not None:
+            return _predicate_to_ast(operation.predicate, operation.body, qubit_name)
+        register, value = operation.register, operation.value
+        if register is None or value is None:
+            raise Qasm3UnsupportedConstructError(
+                "Predicate conditionals are not serializable to OpenQASM"
+            )
+        condition = (register.name, operation.bit_index, value)
         return _conditional_to_ast(condition, operation.body, qubit_name)
     if isinstance(operation, BoundedLoop):
         return _loop_to_ast(operation, qubit_name)
@@ -1327,9 +1762,10 @@ def parse_looped_qasm3(src: str) -> ParsedLoopedQasm3:
     1. 区间写成 ``[start:stop]``，两端含在内，不带步长；边界是整数常量表达式。
     2. 迭代数不超过 :data:`~qaiji.core.loop.MAX_LOOP_ITERATIONS`，在实例化前由边界算出。
     3. 程序只有一个量子寄存器，并且在所有循环之前声明。
-    4. 循环体只含门、测量、``if`` 与 ``bit`` 声明；循环不得嵌套，也不得位于 ``if`` 体内。
+    4. 循环体只含门、测量、``if``、比特赋值与 ``bit`` 声明；循环不得嵌套，也不得位于 ``if`` 体内。
     5. 循环变量只能作单个下标；与已声明名称、门名或常量（如 ``x``、``pi``）同名时拒收。
-    6. 循环体的 ``bit`` 寄存器第 ``k`` 轮展开为 ``<名称>__k``，不得与已声明名称相同。
+    6. 循环体的 ``bit`` 寄存器与比特变量只在循环体内可见，第 ``k`` 轮展开为 ``<名称>__k``，
+       不得与已声明名称相同。比特表达式按源码作用域读名字，不能读展开名。
     7. ``const`` 必须是不带宽度的 ``int``，并且必须用于循环边界。
 
     Args:
@@ -1370,7 +1806,12 @@ def _parse_source(src: str, *, allow_loops: bool = False) -> ParsedQasm3 | Parse
         program = ast.Program(statements=[])
 
     _validate_version(program)
-    state = _ParseState(total_qubits=_count_qubits(program.statements))
+    bit_variables, measured_assigned = _scan_bit_variables(program.statements)
+    state = _ParseState(
+        total_qubits=_count_qubits(program.statements),
+        bit_variables=bit_variables,
+        measured_assigned=measured_assigned,
+    )
     for statement_index, statement in enumerate(program.statements):
         state.statement_index = statement_index
         if allow_loops and _looped_statement(statement, state):
@@ -1387,6 +1828,8 @@ def _parse_source(src: str, *, allow_loops: bool = False) -> ParsedQasm3 | Parse
             _handle_measurement(statement, state)
         elif isinstance(statement, ast.BranchingStatement):
             _handle_branching(statement, state)
+        elif isinstance(statement, ast.ClassicalAssignment):
+            _handle_assignment(statement, state)
         else:
             construct = _fallback_construct_name(statement)
             _raise_unsupported(statement, construct, "construct is not supported")
@@ -1411,7 +1854,7 @@ def _check_writable(circuit: LoopedCircuit) -> None:
         circuit.expand()
     except LoopedCircuitError:
         raise
-    except ValueError as fault:
+    except (ValueError, ClassicalTypeError) as fault:
         raise LoopedCircuitError(f"LoopedCircuit cannot be expanded: {fault}") from fault
     taken = {register.name for register in circuit.cregs}
     for loop in circuit.operations:
@@ -1432,10 +1875,17 @@ def to_qasm3(circuit: Circuit | LoopedCircuit) -> str:
 
     循环写成 ``for int v in [start:stop]``，循环体寄存器在循环体内声明；计数器 ``while``
     解析后与等价 ``for`` 是同一个节点，所以也写成 ``for``。量子寄存器名避开全部经典寄存器名
-    与循环变量名。不含循环的电路输出与只接受 :class:`Circuit` 时逐字节相同。
+    与循环变量名、经典变量名。不含循环的电路输出与只接受 :class:`Circuit` 时逐字节相同。
+
+    比特变量写成 ``bit <name>;``，位于寄存器声明之后，按 ``cvars`` 的顺序；循环体的变量
+    在循环体内声明。赋值与谓词条件的表达式只能含比特常量 0 与 1、比特变量、寄存器的
+    一位、``!``、``^``、``&``、``|``。含经典特性的电路在返回前解析一次输出，读回的电路
+    须等于原电路。
 
     Raises:
         LoopedCircuitError: 循环电路写出的文本会被 :func:`parse_looped_qasm3` 拒收。
+        Qasm3UnsupportedConstructError: 经典变量没有赋值或不是比特，表达式含列表外的
+            运算或节点，或嵌套超过 64 层，或输出读不回原电路。
     """
     if isinstance(circuit, LoopedCircuit):
         _check_writable(circuit)
@@ -1446,6 +1896,8 @@ def to_qasm3(circuit: Circuit | LoopedCircuit) -> str:
     reserved = {register.name for register in circuit.cregs}
     reserved.update(loop.variable for loop in loops)
     reserved.update(register.name for loop in loops for register in loop.registers)
+    reserved.update(variable.name for variable in circuit.cvars)
+    reserved.update(variable.name for loop in loops for variable in loop.cvars)
     qubit_name = "q"
     suffix = 0
     while qubit_name in reserved:
@@ -1459,5 +1911,9 @@ def to_qasm3(circuit: Circuit | LoopedCircuit) -> str:
         ),
     ]
     statements.extend(_register_declaration(register) for register in circuit.cregs)
+    statements.extend(_variable_declarations(circuit.cvars, _assigned_names(operations)))
     statements.extend(_operation_to_ast(operation, qubit_name) for operation in operations)
-    return openqasm3.dumps(ast.Program(statements=statements, version="3.0"))
+    text = openqasm3.dumps(ast.Program(statements=statements, version="3.0"))
+    if circuit.cvars or any(_is_classical(operation) for operation in operations):
+        _check_read_back(circuit, text)
+    return text

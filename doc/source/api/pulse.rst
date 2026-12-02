@@ -13,6 +13,27 @@ L0 采样见 :doc:`waveform`。
 ``PulseProgramIR`` 的构造入口检查全部 L1 不变量，不合法的记录无法构造。
 ``check_pulse_program(program, schedule)`` 检查 L1 程序与生成它的 L2 调度一致：
 引用、时间、来源、目标帧、覆盖与测量。检查项的完整列表见自动生成的接口说明。
+不一致时抛出 ``PulseContractError``，诊断的 ``category`` 为 ``SCHEDULE_MISMATCH``。
+
+L2 含经典特性时，本函数还比较测量读取的来源与时刻、L2 变量的声明，以及每个 L2 变量的写入值与时刻。
+L2 没有赋值的变量可以不在 L1 中声明。无论 L2 是否含经典特性，本函数都检查经典记录的来源下标、谓词记录与追踪帧。
+经典记录的 ``source`` 不为 ``None`` 时，须是 L2 操作的合法下标，否则诊断的 ``code`` 为 ``SOURCE``。
+L2 含经典特性时，测量读取的来源错误仍先报告为 ``READ_SOURCE``。
+谓词记录与 L2 的谓词条件一一对应。记录的变量在条件开始时等于谓词的值。
+追踪帧恰好是各追踪比特的单比特驱动帧，每个帧有独占的相位变量。
+
+L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多比特寄存器时，本函数拒收该调度。
+诊断的 ``code`` 为 ``SCHEDULE_CLASSICAL``，``message`` 给出该读取在 L2 调度中的路径。
+1 位寄存器可以按名读取。
+
+主要局限：
+
+* 值的比较是结构性的。本函数拒收代数上等价但写法不同的表达式，也拒收省略了多余写入的 L1 程序。
+* 不检查寄存器是否在读取前被后来的测量覆盖，也不检查 ALU 延迟。它们由目标负责。
+* 不检查动态参数使用的变量与数值。动态参数可以使用任一已声明变量，包括追踪帧的相位变量。
+  也不比较 ``Play`` 的相位。
+* 对 ``Assign`` 与 extern 读取，只检查 ``source`` 是否在范围内，不检查它的归属。
+* 相位变量在时刻 0 的值定义为 0。目标必须在首次使用前把它置为 0，本函数不能验证这一点。
 
 ``dump_pulse_program(program)`` 返回规范字节。``load_pulse_program(data)`` 严格解码字节，
 再经构造入口检查全部不变量。``pulse_program_id(program)`` 返回内容身份
@@ -20,10 +41,14 @@ L0 采样见 :doc:`waveform`。
 ``sha256(schema_version + b"\0" + to_json() 字节)``，用于填写 ``source_schedule_ref``。
 两者都返回带 ``sha256:`` 前缀的小写十六进制摘要。
 
-``frame_phase(program, play)`` 返回 ``play`` 的帧相位：帧初相、同一帧上
-``at_ns <= play.start_ns`` 的全部 ``ShiftPhase`` 增量与 ``play.phase_rad`` 之和，单位 rad，不取模。
-``carrier_phase(program, play, t_ns)`` 返回绝对时刻 ``t_ns`` 的载波相位
-``2π·f·t·1e-9 + 帧相位``。``phases_equal(a, b)`` 按 2π 取模比较两个相位，
+``frame_phase(program, play)`` 返回 ``play`` 的静态相位：帧初相、同一帧上
+``at_ns <= play.start_ns`` 的 ``ShiftPhase`` 增量与 ``play.phase_rad`` 之和，单位 rad，不取模。
+追踪帧只累加没有 ``condition_id`` 的增量，其他帧累加全部增量。
+``carrier_phase(program, play, t_ns)`` 返回绝对时刻 ``t_ns`` 的静态载波相位
+``2π·f·t·1e-9 + 静态相位``。两个函数都不读取运行时的变量。
+在追踪帧上，实际发出的相位是静态相位加 2π 乘以帧变量，按 2π 取模。
+``play.dynamic`` 的字段是 ``phase`` 时，实际发出的相位是静态相位加 2π 乘以该变量，按 2π 取模。
+``phases_equal(a, b)`` 按 2π 取模比较两个相位，
 容差为 ``PHASE_ATOL``\ （1e-10）。
 
 ``PulseContractError`` 继承 ``QaijiIRError``，携带不可变的 ``PulseDiagnostic`` 序列。

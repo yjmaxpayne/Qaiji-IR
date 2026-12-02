@@ -441,7 +441,8 @@ def _in_physical_basis(matrix: Matrix2, index_map: Mapping[int, str]) -> Matrix2
 
 
 def _rz_coupling_at(facts: Facts, theta: float) -> str | None:
-    # 光学下标下 Z 的物理含义反号，所以同一物理作用对应本仓的 RZ(-theta)。
+    # 每侧的标签按该侧的哈密顿量表示 σz 的本征态：光学的 excited 与本仓的 ground 都是 +1。
+    # 按能级标签对齐时下标翻转，所以对方的 RZ(theta) 对应本仓的 RZ(-theta)。
     theirs = _in_physical_basis(
         gate_matrix(facts["XR-RZ"], theta=theta), conventions.OPTICS_INDEX_TO_PHYSICAL
     )
@@ -465,9 +466,7 @@ def _rz_coupling(facts: Facts, thetas: tuple[float, ...]) -> str | None:
 
 def _initial_claim(facts: Facts, _thetas: tuple[float, ...]) -> str | None:
     text = facts["XR-INIT"].verbatim
-    missing = [
-        phrase for phrase in ("all ground state", "all 1's = all spin down") if phrase not in text
-    ]
+    missing = [phrase for phrase in ("|1>", "Z = -1") if phrase not in text]
     return f"initial-state comment lacks {missing}" if missing else None
 
 
@@ -550,12 +549,20 @@ def r0_application_order(facts: Facts) -> str | None:
 
 
 def r1_sigma_direction(facts: Facts) -> str | None:
-    """判定 Sp 把 ground 升到 excited、Sm 把 excited 降到 ground。"""
+    """判定 Sp 把 ground 升到 excited、Sm 把 excited 降到 ground。
+
+    标签按 ``OPTICS_INDEX_TO_PHYSICAL`` 的定义表示 σz 的本征态：
+    excited 的本征值是 +1，ground 的本征值是 -1。
+    """
     return _verdict("R1", facts)
 
 
 def r2_sigma_z(facts: Facts) -> str | None:
-    """判定 Z = [Sp, Sm] 且 Z 在 excited 上为 +1。"""
+    """判定 Z = [Sp, Sm]，且 Z 在 excited 上为 +1，在 ground 上为 -1。
+
+    标签按 ``OPTICS_INDEX_TO_PHYSICAL`` 的定义表示 σz 的本征态。
+    本判据检查该表的下标与 σz 本征值的对应。
+    """
     return _verdict("R2", facts)
 
 
@@ -565,12 +572,20 @@ def r3_rz_formula(facts: Facts, thetas: tuple[float, ...] = NON_DEGENERATE_THETA
 
 
 def r3_rz_coupling(facts: Facts, thetas: tuple[float, ...] = NON_DEGENERATE_THETAS) -> str | None:
-    """判定物理基下对方 RZ(theta) 等于本仓 RZ(-theta)；样本退化时抛 ``AssertionError``。"""
+    """判定按能级标签对齐时，对方 RZ(theta) 等于本仓 RZ(-theta)。
+
+    每侧的标签按该侧下标表的定义表示 σz 的本征态：
+    光学的 excited 与本仓的 ground 都是 +1。样本退化时抛 ``AssertionError``。
+    """
     return _verdict("R3b", facts, thetas)
 
 
 def r4_initial_state(facts: Facts) -> str | None:
-    """判定对方默认初态（全 '1' 自旋串）是全 ground 态。"""
+    """判定对方默认初态（全 '1' 自旋串）是全 ground 态。
+
+    标签按 ``OPTICS_INDEX_TO_PHYSICAL`` 的定义表示 σz 的本征态：
+    ground 的本征值是 -1。
+    """
     return _verdict("R4", facts)
 
 
@@ -619,7 +634,7 @@ assert len(n)==1;print(n[0].lineno,n[0].end_lineno)" \\
          | awk -F'"' '{{split($2,a,",");print (substr(a[1],2,1)=="x")?"OK":"CHECK", $2}}' | sort | uniq -c
   4. spot-check the trust boundary: these must still only convert dtype/device or store as-is:
        base.py: _as_tensor and the self._matrix/self._mpo assignments in Gate.__init__;
-       mps_strategy.py: _ensure_device; statevector_strategy.py: _match_state_precision
+       base_strategy.py: _ensure_device; statevector_strategy.py: _match_state_precision
   5. spot-check the recorded divergences: has the counterpart QASM loader or the
      alternative-backend naming changed?
   6. update verbatim / lines / commit / extracted_on in tests/core/_optics_snapshot.py

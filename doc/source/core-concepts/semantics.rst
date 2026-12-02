@@ -24,13 +24,18 @@ L4 记录
      - ``measurement_id``、``qubit_index``、``creg_name``、``creg_index``、``source``。
        句柄保留寄存器名和位索引。
    * - 经典边
-     - ``source_handle``、``target``、``edge_kind``。声明一条从测量到条件的依赖。
+     - ``source_handle``、``target``、``edge_kind``。声明一条从测量或经典赋值到条件或
+       经典赋值的依赖。谓词与赋值表达式只为直接引用的名字连边。来自测量的边
+       不判断先后。来自变量的边只取源序中最近一次在它之前的赋值。
    * - 保持性判决
      - ``stage``、``status``、``diagnostic_count``、``failed_gate_indices``、
        ``equiv_level``、``original_morphism``、``lowered_morphism``、``pass_trace_ref``。
    * - L4 摘要
      - 模式版本 ``qaiji.semantic_summary.v0``；含 ``num_qubits``、``cregs``、有序的
        ``operations``、各类计数、测量句柄、经典边和 ``condition_model``。
+       电路含经典变量声明、经典赋值或谓词条件时，模式版本为
+       ``qaiji.semantic_summary.v1``，并增加 ``classical_vars``。它按声明顺序记录
+       变量名与完整类型。
 
 操作分类
 --------
@@ -56,6 +61,7 @@ L4 记录
      - 测量节点（:class:`qaiji.Measure`）。
    * - ``CLASSICAL_CTRL``
      - 条件节点（:class:`qaiji.Conditional`）；体内的门按各自类别另行标注。
+       经典赋值节点（``ClassicalAssign``）。
 
 整圈判定使用绝对容差 :data:`qaiji.constants.DEFAULT_TOLERANCE`，即 ``1e-10``。
 Cartan 角色（``K``、``A``、``MIXED``、``NONE``）只是优化提示，不作为等价判决的输入。
@@ -99,13 +105,20 @@ Cartan 角色（``K``、``A``、``MIXED``、``NONE``）只是优化提示，不�
 
 1. 两个电路的顶层测量数量不同时，返回 ``failed``。
    ``failed_gate_indices`` 列出从第一个不匹配处开始的原电路测量位置。
-2. 量子比特数、经典寄存器、节点数量或逐位置的节点种类不同时，返回 ``unsupported``。
+2. 量子比特数、经典寄存器、经典变量声明、节点数量或逐位置的节点种类不同时，
+   返回 ``unsupported``。变量声明须逐个相同：名字、类型与顺序都比较，未使用的声明也比较。
 3. 逐位置比对每一对节点：
 
    - 每一对门必须作用于相同的量子比特，并命中下表中的一条规则。
    - 每一对测量节点的量子比特和目标位必须相同。
-   - 每一对条件节点的寄存器、比较值和体长度必须相同；体内的门按下表逐个比对，
-     并计入相位。
+   - 每一对赋值节点的目标和表达式必须相同。
+   - 每一对条件节点的条件和体长度必须相同。等值条件比较寄存器、比较值与比特下标，
+     谓词条件比较表达式。能归一的谓词在加入电路时已换成等值条件；
+     归一后仍是谓词形式的条件与等值条件总是不同。
+     体内的门按下表逐个比对，并计入相位。
+
+   表达式按结构相等比较，不做代数化简：``a ^ b`` 与 ``b ^ a`` 不同。
+   所以取值总是相等的两个表达式也可能得到 ``unsupported``。region 判决用同一规则。
 
    任何一对不满足上述条件时，返回 ``unsupported``，并列出所有不满足的位置。
 4. 汇总各对门的全局相位。相位为 1 时级别为 ``EXACT``，为 :math:`-1` 时为
@@ -138,12 +151,14 @@ region 判决
 region 判决只比较一个循环体或条件体，不走上面的 4 步：
 
 1. 只给出 ``region`` 或只请求 ``UP_TO_LOCAL`` 时，返回 ``unsupported``。
-2. 两侧的电路类型、比特数、寄存器或 region 划分不同时，返回 ``unsupported``。
-   region 不存在时返回 ``unsupported``。该 region 之外的节点、条件或循环边界不同时，
-   也返回 ``unsupported``。
+2. 两侧的电路类型、比特数、寄存器、经典变量声明或 region 划分不同时，
+   返回 ``unsupported``。region 不存在时返回 ``unsupported``。
+   该 region 之外的节点（含赋值）或循环边界（含循环内的变量声明）不同时，
+   也返回 ``unsupported``。条件体 region 自身的条件不同时，同样返回 ``unsupported``。
+   循环内的条件与赋值在展开之前比较。
 3. 取 region 的实例。循环体的实例是全部迭代依次作用的合成酉。
    循环内的条件体按迭代逐个判决，结果取最弱的级别。
-4. 下列情形返回 ``unsupported``：实例含测量或条件节点，比特并集超过 6 个，
+4. 下列情形返回 ``unsupported``：实例含测量、条件或赋值节点，比特并集超过 6 个，
    全部实例两侧门数总和超过 256 个，门没有矩阵定义，循环内条件体所在循环的迭代数为 0，
    奇异值迭代未收敛。
 5. 计算 :math:`W=U_\text{after}U_\text{before}^\dagger`。

@@ -102,7 +102,12 @@ def _certificate(**changes: object) -> PreservationCertificate:
         exclusions=(),
         numerical_verdict="within",
         tolerance_source=ToleranceSource(rule="max_spread", digest="sha256:ee"),
-        assumptions=Assumptions(result_latency_ns=ResultLatency(value=200, source="config")),
+        assumptions=Assumptions(
+            result_latency_ns=ResultLatency(value=200, source="config"),
+            measurement_source="adc",
+            readout_model="static_photon_number",
+        ),
+        declared_limits=("readout_resonator_static",),
     )
     fields.update(changes)
     return PreservationCertificate(**fields)
@@ -233,7 +238,7 @@ def test_trace_log_round_trip_preserves_every_bit() -> None:
 def test_certificate_round_trip_is_identity() -> None:
     certificate = _certificate()
     data = dump_certificate(certificate)
-    assert json.loads(data)["schema"] == "qaiji.t.preservation_certificate/1.0"
+    assert json.loads(data)["schema"] == "qaiji.t.preservation_certificate/1.1"
     assert load_certificate(data) == certificate
     assert dump_certificate(load_certificate(data)) == data
 

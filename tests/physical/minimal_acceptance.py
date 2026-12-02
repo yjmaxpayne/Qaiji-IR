@@ -95,7 +95,8 @@ def check_legacy_contract() -> None:
     additions = {
         "qaiji": loop | {"LoopNotExpandedError", "LoopedCircuitError"},
         "qaiji.codec": {"ParsedLoopedQasm3", "parse_looped_qasm3"},
-        "qaiji.core": loop,
+        "qaiji.core": loop | {"ClassicalAssign", "ClassicalVar", "FprocRegister"},
+        "qaiji.core.native": {"ClassicalAssignment"},
         "qaiji.core.program": {
             "ProgramCall",
             "ProgramIf",

@@ -17,7 +17,10 @@ from qaiji.exceptions import QaijiIRError
 
 
 def compute_kernel_ref(circuit: Circuit) -> str:
-    """用单参数固定配方计算引用，不 canonicalize，绑定 qaiji.semantic_summary.v0。
+    """用单参数固定配方计算引用，不 canonicalize。
+
+    不含经典特性的电路绑定 qaiji.semantic_summary.v0，含经典特性的电路绑定
+    qaiji.semantic_summary.v1。
 
     Args:
         circuit: 待计算引用的 L4 电路。

@@ -6,14 +6,11 @@ from dataclasses import replace
 
 import pytest
 
-from _pulse_fixtures import lower_to_l1, rejects, schedule
-from qaiji.core.native import NativeScheduleIR
+from _pulse_fixtures import lower_to_l1, rejects, schedule, two_body
 from qaiji.core.pulse import (
     Play,
-    Port,
     PortResourceEntry,
     PortResourceMap,
-    PulseProgramIR,
     check_port_resources,
     check_pulse_program,
     dump_pulse_program,
@@ -22,25 +19,9 @@ from qaiji.core.pulse import (
 )
 
 
-def _two_body(targets: tuple[int, ...] = (0, 1)) -> tuple[NativeScheduleIR, PulseProgramIR]:
-    native = schedule("cz q[0], q[1];")
-    pulse = lower_to_l1(native)
-    pulse = replace(
-        pulse,
-        ports=tuple(
-            Port(id=p.id, role="two_body_drive", targets=targets) if p.id == "f01" else p
-            for p in pulse.ports
-        ),
-        frames=tuple(
-            replace(f, frequency_hz=219_825_000) if f.port == "f01" else f for f in pulse.frames
-        ),
-    )
-    return native, pulse
-
-
 @pytest.mark.parametrize("targets", [(0, 1), (1, 0)])
 def test_two_body_cz_accepts_exact_pair_and_nonzero_carrier(targets: tuple[int, ...]) -> None:
-    native, pulse = _two_body(targets)
+    native, pulse = two_body(targets)
     check_pulse_program(pulse, native)
     check_port_resources(
         native,
@@ -58,7 +39,7 @@ def test_two_body_cz_accepts_exact_pair_and_nonzero_carrier(targets: tuple[int, 
 
 @pytest.mark.parametrize("targets", [(0,), (2,), (0, 2), (0, 1, 2)])
 def test_two_body_cz_rejects_inexact_targets(targets: tuple[int, ...]) -> None:
-    native, pulse = _two_body(targets)
+    native, pulse = two_body(targets)
     index = next(i for i, item in enumerate(pulse.instructions) if isinstance(item, Play))
     rejects("TARGET", f"/instructions/{index}/frame", check_pulse_program, pulse, native)
 
@@ -76,7 +57,7 @@ def test_single_qubit_operations_reject_two_body_role(body: str, port: str) -> N
 
 
 def test_unknown_role_is_rejected_at_decode_boundary() -> None:
-    _, pulse = _two_body()
+    _, pulse = two_body()
     data = dump_pulse_program(pulse).replace(b"two_body_drive", b"unknown_drive")
     index = next(i for i, p in enumerate(pulse.ports) if p.id == "f01")
     rejects("ROLE", f"/ports/{index}/role", load_pulse_program, data)

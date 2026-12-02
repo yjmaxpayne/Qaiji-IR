@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Explicit synthetic nanosecond inputs; not a device default configuration."""
 
+from qaiji.core.classical_expr import BitType, Const
 from qaiji.core.native.config import OperationSpec, QubitResource, ScheduleConfig
 from qaiji.core.native.diagnostics import (
     CheckResult,
@@ -10,6 +11,7 @@ from qaiji.core.native.diagnostics import (
     NativeValidationReport,
 )
 from qaiji.core.native.model import (
+    ClassicalAssignment,
     ConditionRead,
     ConditionRegion,
     MeasurementEvent,
@@ -22,6 +24,7 @@ from qaiji.core.native.model import (
 
 REF = "sha256:" + "a" * 64
 FIELDS = {
+    ClassicalAssignment: ("gate_index", "target", "expr", "reads", "at_ns"),
     SourceLocation: ("gate_index", "body_offset"),
     RegisterDecl: ("name", "size"),
     NativeOperation: (
@@ -59,6 +62,7 @@ FIELDS = {
         "start_ns",
         "end_ns",
         "bit_index",
+        "predicate",
     ),
     NativeScheduleIR: (
         "schema_version",
@@ -71,6 +75,9 @@ FIELDS = {
         "events",
         "conditions",
         "end_ns",
+        "classical_vars",
+        "assignments",
+        "tracked_qubits",
     ),
     QubitResource: ("qubit", "resource"),
     OperationSpec: ("kind", "qubits", "duration_ns", "resources", "result_latency_ns"),
@@ -124,6 +131,9 @@ def values():
             op_stop=1,
             start_ns=40,
             end_ns=40,
+        ),
+        ClassicalAssignment: dict(
+            gate_index=0, target="s", expr=Const(1, BitType()), reads=(), at_ns=0
         ),
         NativeScheduleIR: dict(
             schema_version="qaiji.native_schedule.v0",

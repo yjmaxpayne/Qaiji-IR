@@ -121,7 +121,7 @@ class NativeValidationError(QaijiIRError):
     def issues(self) -> tuple[NativeIssue, ...]:
         return (
             self.report.source.issues
-            + tuple(issue for group in self.report.groups for issue in group.rule.issues)
+            + self.report.rules.issues
             + tuple(issue for group in self.report.groups for issue in group.hp.issues)
             + self.report.schedule.issues
         )

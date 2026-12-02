@@ -325,9 +325,9 @@ def test_from_json_rejects_missing_fields(path: tuple[str | int, ...], key: str)
 
 def test_from_json_rejects_another_schema() -> None:
     tree = json.loads(rich_looped_circuit().to_json())
-    tree["schema"] = "qaiji.looped_circuit/0.2"
+    tree["schema"] = "qaiji.looped_circuit/0.3"
 
-    with pytest.raises(LoopedCircuitError, match=re.escape("qaiji.looped_circuit/0.2")):
+    with pytest.raises(LoopedCircuitError, match=re.escape("qaiji.looped_circuit/0.3")):
         LoopedCircuit.from_json(canonical_json(tree))
 
 

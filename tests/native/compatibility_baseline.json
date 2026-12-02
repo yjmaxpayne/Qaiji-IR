@@ -123,23 +123,23 @@
   "frozen_sources": {
     "src/qaiji/__init__.py": "93fc5646dd76bb1e18e35e861df09811aca3d798bf793deea330393710693667",
     "src/qaiji/codec/__init__.py": "cbe4e75bc1024e24075ba1f7909871438e78d2b93205cc8f08b9430654fbb670",
-    "src/qaiji/codec/qasm3.py": "f7a7d69cd99d9f83487c24246094a87b266b7b4de5835c552ad6d470f0a4e7e4",
+    "src/qaiji/codec/qasm3.py": "07ae892e3d284d0a1c68b1c884d3ac50aaa74a1fbd2a1e07f665c5fe898f373b",
     "src/qaiji/constants.py": "c38d491059de235ae71c4351e9dc355a87b6eb450fe46c8a46055f0c365aadd0",
     "src/qaiji/core/__init__.py": "af33db4a43be455b0394cde31526b9506e3574a2043bf3b26cf921c00bd3ea19",
-    "src/qaiji/core/circuit.py": "be98a50d34446ae9d3c3a5766b3273d721c6fbd6aa803d4408b08dec2f04cd12",
-    "src/qaiji/core/classical.py": "f4f664356f64a6bb2dd788bde5fb40a5a24eaef810044eb1718a953100177f0e",
-    "src/qaiji/core/conventions.py": "df921285b3dbef49d379fc023d0e0a6e77b9630481548f9ac3a0ee01b8a1954f",
+    "src/qaiji/core/circuit.py": "c1fe253318311e4044a797a25d2882d114cd82e50341b308aaf530a473cdef44",
+    "src/qaiji/core/classical.py": "20ca77fe15cec3ac994b46a788afd3d4ed0525a989c696904cd2a12f7412afed",
+    "src/qaiji/core/conventions.py": "6d65dc81834bfda87ffcb0ce50aa091a2dd6da8c5b790284334f83970fe1be23",
     "src/qaiji/core/program/__init__.py": "5e1e1bcbacb85d3034c4b093a3fb129feef8481b84891b13b7a71754c8e38ca2",
     "src/qaiji/core/program/model.py": "7ee988d7e8ee5c87e04c39ed5e63aa005eb5e630270c28fe6c9f34ffdf073f95",
     "src/qaiji/core/program/validation.py": "9da3c91089a0945e252151ba732a54cdfac7786514de4cbe9ab2ee83d3431f19",
     "src/qaiji/core/semantics/__init__.py": "f5715a714dd3e79cb61592a587a7b0a7db988cb13022b55e00ff5af9fbc9c5c1",
     "src/qaiji/core/semantics/annotation.py": "ca3f8fea48d01d87611e5cb7e476976d85ff94b403a0526d0ad0dabfa31834d3",
-    "src/qaiji/core/semantics/dataflow.py": "701f4f525eb263c8bcc1f59277137aac82458dba664e298e984a04186f4edf8e",
+    "src/qaiji/core/semantics/dataflow.py": "a9934cba06123545e27c3bcd4ee2f91e8ca2ca88d29c09c0b4bd12a1e53d9576",
     "src/qaiji/core/semantics/handle.py": "0c21f817e3adf027b70bc316e3c7faa71774b88f87a543f10c97c97c03cc1a64",
-    "src/qaiji/core/semantics/preservation.py": "8bc5b3040378a630931c33206bee39581dd0b25dc46a0fca4cf27f04fddd88ee",
-    "src/qaiji/core/semantics/registry.py": "04f8cc635e04e2db6f53338cc1f96eb61f4b05808f89a1e6d275da75f5730201",
-    "src/qaiji/core/semantics/summary.py": "7cc2db82af074f679aefba5c646cbfe2af7913f9551969877a0a65f70e4e32b1",
-    "src/qaiji/core/semantics/types.py": "6f2935054ee1329e7caa37d510d7d727541e6b5689da060fbfb8d011d7b55caf",
+    "src/qaiji/core/semantics/preservation.py": "82053f92d4166be9500c8d86fc7e0fdfaac3cc7c550a5769f16cd5537127d23b",
+    "src/qaiji/core/semantics/registry.py": "a4f99a3102c93946031663955b9865e85b2e578fbd4dbee70e45c077128e414c",
+    "src/qaiji/core/semantics/summary.py": "0e497b9d6075c7a2eb90985f6c8532410e18830248d0747b2d458a661595c008",
+    "src/qaiji/core/semantics/types.py": "447fca7cfc52775ce81c544bb766a76c6e201ce192febfc56be31f393386513a",
     "src/qaiji/exceptions.py": "20256139b7f3361989e7be1985ba870a08ae587f73f028bb24fcda50cdae56f8",
     "src/qaiji/version.py": "39a2fa1ba47a0d4e301aa1c241a6add1e95296a1b484947f0af4c14eec2b5adf",
     "src/qaiji/codec/_stdgates.py": "b1738a3335907d5475279edd952c98a91ffb254193cbeab867700909137fcda7",
@@ -156,7 +156,8 @@
     "src/qaiji/core/semantics/summary.py": "1f049c343b017377b232099050df1635bbc12356e2f480bb66a9fb659694f8a6",
     "src/qaiji/core/circuit.py": "71a6d94dba9aca5c66cb668c96401bdf98b04ebc9f97d7595ffd13914df954e9",
     "src/qaiji/core/classical.py": "db07b191897426d34b6ba7e44780d1a45a228420e08b4d19bf0e3370440976e3",
-    "src/qaiji/core/semantics/preservation.py": "ed8c912cc533a931aa5540c00223069db021ee090049238855b6738e9f4edfda"
+    "src/qaiji/core/semantics/preservation.py": "ed8c912cc533a931aa5540c00223069db021ee090049238855b6738e9f4edfda",
+    "src/qaiji/core/semantics/registry.py": "04f8cc635e04e2db6f53338cc1f96eb61f4b05808f89a1e6d275da75f5730201"
   },
   "ledger": [
     {
@@ -777,6 +778,490 @@
         "src/qaiji/core/semantics/types.py": {
           "before": "819cfad698a45550f2b65b8d4a2d90147669dfcb591d55e7f34812a502854aa7",
           "after": "6f2935054ee1329e7caa37d510d7d727541e6b5689da060fbfb8d011d7b55caf"
+        }
+      }
+    },
+    {
+      "id": "L10-01",
+      "kind": "extend",
+      "surface": "semantics vocabulary",
+      "decision": "Name the feedback-processor condition model after the register it reads, and keep the new value-source type out of the frozen vocabulary file",
+      "before": "ConditionModel had the members REGISTER_ALU and FPROC_PLACEHOLDER. FPROC_PLACEHOLDER was a reserved name with no production path. qaiji.core had no type for the source of a feedback-processor register value.",
+      "after": "ConditionModel has the members REGISTER_ALU and FPROC_REGISTER, and each value equals its member name. FPROC_PLACEHOLDER no longer exists. qaiji.core exports FprocRegister(kind, key), defined in qaiji.core.classical_expr: kind must be exactly 'measurement' or 'extern' (else ValueError), and key must be str (else TypeError) and nonblank (else ValueError). The dataflow summary still writes only REGISTER_ALU, so existing summaries and hashes do not change.",
+      "tests_rewritten": [
+        "tests/semantics/test_types.py::test_fproc_register_replaces_the_reserved_member"
+      ],
+      "guard_tests": [
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract",
+        "tests/semantics/test_types.py::test_enum_member_set_is_the_frozen_contract",
+        "tests/semantics/test_types.py::test_literal_value_equals_member_name",
+        "tests/core/test_classical_expr.py::test_fproc_register_keeps_kind_and_key",
+        "tests/core/test_classical_expr.py::test_fproc_register_rejects_unknown_kinds",
+        "tests/core/test_classical_expr.py::test_fproc_register_rejects_blank_or_non_text_keys",
+        "tests/core/test_classical_expr.py::test_fproc_register_is_exported_from_core"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/types.py": {
+          "before": "6f2935054ee1329e7caa37d510d7d727541e6b5689da060fbfb8d011d7b55caf",
+          "after": "447fca7cfc52775ce81c544bb766a76c6e201ce192febfc56be31f393386513a"
+        }
+      }
+    },
+    {
+      "id": "L10-02",
+      "kind": "extend",
+      "surface": "qaiji.core.classical nodes",
+      "decision": "Let a conditional carry a classical predicate and let a circuit declare classical variables and assignments, while every existing positional Conditional call and every existing equality-form identity stays unchanged",
+      "before": "Conditional(register, value, body, bit_index=None) always required a register and a value. qaiji.core had no classical variable declaration and no classical assignment node.",
+      "after": "Conditional(register, value, body, bit_index=None, *, predicate=None) takes either the equality form (register and value, optional bit_index) or a predicate with register, value and bit_index all None. Both forms given raises ValueError('Conditional takes either a predicate or a register value, not both'); neither form raises ValueError. The predicate field defaults to None, so positional calls and equality-form nodes keep their fields, equality and repr prefix. qaiji.core exports ClassicalVar(name, type), whose name must be a non-empty identifier (else ValueError), and ClassicalAssign(target, expr).",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_positional_conditional_has_no_predicate",
+        "tests/core/test_classical_predicate.py::test_conditional_accepts_a_predicate_alone",
+        "tests/core/test_classical_predicate.py::test_conditional_rejects_a_predicate_with_an_equality_form",
+        "tests/core/test_classical_predicate.py::test_conditional_rejects_a_missing_condition",
+        "tests/core/test_classical_predicate.py::test_classical_var_rejects_a_non_identifier_name",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/core/classical.py": {
+          "before": "f4f664356f64a6bb2dd788bde5fb40a5a24eaef810044eb1718a953100177f0e",
+          "after": "ec2ba51821e74b3bc05b2b096138718e6dcc0dd4f44093a780ea8cdf3a1e0044"
+        }
+      }
+    },
+    {
+      "id": "L10-03",
+      "kind": "extend",
+      "surface": "qaiji.core.Circuit classical declarations and conditionals",
+      "decision": "Type-check predicates and assignments against the circuit's own registers and variables, and store each equality condition in one encoding only",
+      "before": "Circuit held only cregs. add_conditional accepted only equality-form conditionals. Circuit equality and canonicalize ignored any predicate.",
+      "after": "Circuit has cvars, add_classical_var and add_classical_assign. A register and a variable may not share a name (ValueError). Names resolve as: register 'c' has type FixedType(size, 0, signed=False), or BitType for a 1-bit register; 'c[i]' has type BitType; a variable has its declared type. add_conditional rejects a predicate whose type is not BitType or that names an undeclared reference (ClassicalTypeError). It rewrites a predicate of the form Var EQ Const, Const EQ Var or a bare bit reference to a register into the equality form; any other predicate stays a predicate. canonicalize applies the same rewrite. add_classical_assign requires a declared variable as target (ValueError) and an expression of the target's type (ClassicalTypeError). Circuit equality compares cvars and each conditional's predicate. Circuits without predicates, variables or assignments keep their equality, canonical form and digests.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_equality_predicates_share_one_encoding",
+        "tests/core/test_classical_predicate.py::test_canonicalize_normalizes_a_bypassed_equality_predicate",
+        "tests/core/test_classical_predicate.py::test_other_predicates_keep_the_predicate_form",
+        "tests/core/test_classical_predicate.py::test_non_bit_predicate_is_rejected",
+        "tests/core/test_classical_predicate.py::test_unknown_predicate_name_is_rejected",
+        "tests/core/test_classical_predicate.py::test_circuits_differing_only_in_predicate_are_not_equal",
+        "tests/core/test_classical_predicate.py::test_classical_var_name_must_not_clash",
+        "tests/core/test_classical_predicate.py::test_assign_rejects_a_type_mismatch",
+        "tests/core/test_classical_predicate.py::test_assign_rejects_an_undeclared_target",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/core/circuit.py": {
+          "before": "be98a50d34446ae9d3c3a5766b3273d721c6fbd6aa803d4408b08dec2f04cd12",
+          "after": "c1fe253318311e4044a797a25d2882d114cd82e50341b308aaf530a473cdef44"
+        }
+      }
+    },
+    {
+      "id": "L10-04",
+      "kind": "fix",
+      "surface": "to_qasm3 and the OpenQASM parser with classical nodes",
+      "decision": "Reject circuit nodes the OpenQASM codec cannot express with the codec's own error instead of a generic failure",
+      "before": "to_qasm3 read register.name of every conditional and passed every circuit node on as a codec operation.",
+      "after": "to_qasm3 raises Qasm3UnsupportedConstructError('Predicate conditionals are not serializable to OpenQASM') for a predicate conditional and Qasm3UnsupportedConstructError('Classical assignments are not supported by the OpenQASM codec') for a classical assignment. Equality-form circuits serialize to the same bytes.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_a_predicate",
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_an_assignment"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "f7a7d69cd99d9f83487c24246094a87b266b7b4de5835c552ad6d470f0a4e7e4",
+          "after": "05c4c3272370ba08381fb0b379a7b64421a209ea9e1d11b62f58a414ba6eae3e"
+        }
+      }
+    },
+    {
+      "id": "L10-05",
+      "kind": "fix",
+      "surface": "annotate_circuit and classify_operation with classical assignments",
+      "decision": "An assignment has no semantic morphism yet, so classification rejects it explicitly",
+      "before": "classify_operation accepted Gate, Measure and Conditional and raised TypeError('Cannot classify ...') for any other node.",
+      "after": "classify_operation raises TypeError('Classical assignments have no semantic classification') for a classical assignment. A predicate conditional is classified like an equality conditional. Annotations of other circuits do not change.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_semantic_classification_labels_an_assignment"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/registry.py": {
+          "before": "04f8cc635e04e2db6f53338cc1f96eb61f4b05808f89a1e6d275da75f5730201",
+          "after": "37296d44ab63291cfa4a25edae38cc5fcce6ef1d739e66a9983b2932ea26dbd4"
+        }
+      }
+    },
+    {
+      "id": "L10-06",
+      "kind": "fix",
+      "surface": "build_dataflow_summary with predicate conditionals",
+      "decision": "Dataflow edges are derived from the condition register, which a predicate conditional does not have",
+      "before": "build_dataflow_summary read register.name of every conditional while it matched measurement handles.",
+      "after": "build_dataflow_summary raises TypeError('Predicate conditionals are not supported by the dataflow summary') for a predicate conditional, with or without measurements. Summaries of equality-form circuits do not change.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_dataflow_summary_accepts_a_predicate"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/dataflow.py": {
+          "before": "701f4f525eb263c8bcc1f59277137aac82458dba664e298e984a04186f4edf8e",
+          "after": "ee89b917c049be403c1965ee805caa3e2067292ded0298856ce566382c41a5c6"
+        }
+      }
+    },
+    {
+      "id": "L10-07",
+      "kind": "fix",
+      "surface": "build_semantic_summary operation encoding with classical nodes",
+      "decision": "The operations encoding has no form for a predicate or an assignment yet, so the encoder rejects both explicitly",
+      "before": "_encode_operation read register.name of every conditional and raised TypeError('Cannot encode ...') for any other node.",
+      "after": "_encode_operation raises TypeError('Predicate conditionals are not encoded into operations') for a predicate conditional and TypeError('Classical assignments are not encoded into operations') for a classical assignment. Encodings and hashes of other circuits do not change.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_semantic_summary_encodes_an_assignment",
+        "tests/core/test_classical_predicate.py::test_operation_encoding_encodes_a_predicate"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/summary.py": {
+          "before": "7cc2db82af074f679aefba5c646cbfe2af7913f9551969877a0a65f70e4e32b1",
+          "after": "a2f3e8a3a846bbd052e5c73ff5f1d5e9dea8f93bb322247851cb9ee9754cb049"
+        }
+      }
+    },
+    {
+      "id": "L10-08",
+      "kind": "fix",
+      "surface": "check_preservation with predicate conditionals",
+      "decision": "A preservation verdict must never pass a pair it cannot decide, and predicates are outside the decidable set",
+      "before": "Step 3 compared conditionals by register, value, bit_index and body only, so two different predicates with all three fields None compared equal.",
+      "after": "Step 3 marks every predicate conditional as a violation, so the verdict is unsupported. Node kinds accept classical assignments in the type signature. Verdicts for equality-form circuits do not change.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_preservation_compares_predicates"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/preservation.py": {
+          "before": "8bc5b3040378a630931c33206bee39581dd0b25dc46a0fca4cf27f04fddd88ee",
+          "after": "c57cc5954649b646d2e06251fd7087777d196c90fd25852132d32f55bc665787"
+        }
+      }
+    },
+    {
+      "id": "L10-09",
+      "kind": "fix",
+      "surface": "to_qasm3 with classical nodes in loop bodies",
+      "decision": "Reject loop-body nodes the OpenQASM codec cannot express with the codec's own error instead of a generic failure",
+      "before": "to_qasm3 passed every non-gate, non-measure loop-body node to the conditional writer, which read register.name and value of the node.",
+      "after": "to_qasm3 raises Qasm3UnsupportedConstructError('Classical assignments in loop bodies are not serializable to OpenQASM') for a classical assignment template and Qasm3UnsupportedConstructError('Predicate conditionals in loop bodies are not serializable to OpenQASM') for a predicate conditional template. Equality-form loops serialize to the same bytes.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_classical_loop_templates"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "05c4c3272370ba08381fb0b379a7b64421a209ea9e1d11b62f58a414ba6eae3e",
+          "after": "8411c32fa2065b39d6b653fa2e5d07c0bfb30810d177a3a7ab15998da91ce49b"
+        }
+      }
+    },
+    {
+      "id": "L10-10",
+      "kind": "extend",
+      "surface": "build_dataflow_summary with predicate conditionals and classical assignments",
+      "decision": "Declare an edge for each name that a predicate or an assignment expression references directly. This row supersedes the rejection in L10-06 and renames its guard test_dataflow_summary_rejects_a_predicate to test_dataflow_summary_accepts_a_predicate",
+      "before": "build_dataflow_summary raised TypeError('Predicate conditionals are not supported by the dataflow summary') for a predicate conditional and ignored classical assignments.",
+      "after": "build_dataflow_summary adds measurement_to_condition, assignment_to_condition, measurement_to_assignment and assignment_to_assignment edges, one for each pair of endpoints. An assignment node has the ID assign<gates index>. condition_model depends only on the presence of a conditional. An unknown expression node raises TypeError. Edges and their order for equality conditions do not change.",
+      "tests_rewritten": [
+        "tests/core/test_classical_predicate.py::test_dataflow_summary_accepts_a_predicate"
+      ],
+      "guard_tests": [
+        "tests/semantics/test_classical_summary.py::test_classical_edges",
+        "tests/semantics/test_classical_summary.py::test_assignment_without_a_conditional_has_no_condition_model",
+        "tests/semantics/test_classical_summary.py::test_predicate_without_sources_has_a_condition_model",
+        "tests/semantics/test_classical_summary.py::test_dataflow_rejects_an_unknown_expression",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/dataflow.py": {
+          "before": "ee89b917c049be403c1965ee805caa3e2067292ded0298856ce566382c41a5c6",
+          "after": "3d356671086ee31a44ebdf11bdda442c5a90fe3fbada080a321d8809a9d611a1"
+        }
+      }
+    },
+    {
+      "id": "L10-11",
+      "kind": "extend",
+      "surface": "annotate_circuit and classify_operation with classical assignments",
+      "decision": "Label an assignment as classical control so that it is not counted as an identity gate. This row supersedes the rejection in L10-05 and renames its guard test_semantic_classification_rejects_an_assignment to test_semantic_classification_labels_an_assignment",
+      "before": "classify_operation raised TypeError('Classical assignments have no semantic classification') for a classical assignment.",
+      "after": "classify_operation returns one CLASSICAL_CTRL, EXACT, NONE annotation for a classical assignment. The TypeError for any other unknown node keeps its 'Cannot classify' prefix and also names ClassicalAssign as an expected type. Annotations of other nodes do not change.",
+      "tests_rewritten": [
+        "tests/core/test_classical_predicate.py::test_semantic_classification_labels_an_assignment"
+      ],
+      "guard_tests": [
+        "tests/semantics/test_classical_summary.py::test_assignment_annotation_and_position",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/registry.py": {
+          "before": "37296d44ab63291cfa4a25edae38cc5fcce6ef1d739e66a9983b2932ea26dbd4",
+          "after": "a4f99a3102c93946031663955b9865e85b2e578fbd4dbee70e45c077128e414c"
+        }
+      }
+    },
+    {
+      "id": "L10-12",
+      "kind": "extend",
+      "surface": "build_semantic_summary and compute_kernel_ref with classical features",
+      "decision": "Give a circuit with a classical variable, an assignment or a predicate an identity that covers these features under a new schema literal. This row supersedes the rejections in L10-07 and renames its guards test_semantic_summary_rejects_an_assignment to test_semantic_summary_encodes_an_assignment and test_operation_encoding_rejects_a_predicate to test_operation_encoding_encodes_a_predicate",
+      "before": "_encode_operation raised TypeError for a predicate conditional and for a classical assignment. Summaries used qaiji.semantic_summary.v0 and did not contain declared classical variables.",
+      "after": "Summaries of circuits with a classical feature, including an unused declaration, use qaiji.semantic_summary.v1 and add classical_vars with each name and complete type in declaration order. operations encodes predicates as ['conditional_predicate', expression, body] and assignments as ['assign', target, expression]. An unknown expression or type and a non-integer field raise TypeError. Keys, bytes and hashes of circuits without classical features do not change.",
+      "tests_rewritten": [
+        "tests/core/test_classical_predicate.py::test_semantic_summary_encodes_an_assignment",
+        "tests/core/test_classical_predicate.py::test_operation_encoding_encodes_a_predicate"
+      ],
+      "guard_tests": [
+        "tests/semantics/test_classical_summary.py::test_complete_classical_summary",
+        "tests/semantics/test_classical_summary.py::test_each_feature_selects_the_classical_version",
+        "tests/semantics/test_classical_summary.py::test_single_difference_changes_the_identity",
+        "tests/semantics/test_classical_summary.py::test_equal_nodes_share_an_identity",
+        "tests/semantics/test_classical_summary.py::test_unknown_expression_content_is_rejected",
+        "tests/semantics/test_classical_summary.py::test_unknown_variable_type_is_rejected",
+        "tests/semantics/test_classical_summary.py::test_canonical_bytes_without_classical_features",
+        "tests/semantics/test_classical_summary.py::test_kernel_ref_without_classical_features",
+        "tests/semantics/test_classical_summary.py::test_kernel_ref_covers_classical_features",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/summary.py": {
+          "before": "a2f3e8a3a846bbd052e5c73ff5f1d5e9dea8f93bb322247851cb9ee9754cb049",
+          "after": "0e497b9d6075c7a2eb90985f6c8532410e18830248d0747b2d458a661595c008"
+        }
+      }
+    },
+    {
+      "id": "L10-13",
+      "kind": "fix",
+      "surface": "check_preservation with predicates, classical assignments and classical variables",
+      "decision": "A preservation verdict must not pass two circuits that differ in a predicate, an assignment or a variable declaration, and equal classical features must not block a verdict. Comparison is structural. This row supersedes the rejection of every predicate conditional in L10-08 and renames its guard test_preservation_does_not_pass_predicate_conditionals to test_preservation_compares_predicates",
+      "before": "Whole-circuit and region verdicts ignored declared classical variables. The condition check of a region compared only register, value and bit, so a region with a different predicate on each side could pass. A top-level classical assignment outside a region raised AssertionError. Whole-circuit verdicts were unsupported for every predicate conditional and every classical assignment.",
+      "after": "Different declared classical variables give unsupported, as different cregs do. Conditionals and conditional templates compare predicates. In a whole-circuit verdict, different assignments or conditions are violations at their index, and equal conditions leave the verdict to their bodies. In a region verdict, these differences give unsupported. a ^ b and b ^ a differ. A loop body region that contains an assignment stays unsupported. Verdicts for circuits without classical variables, assignments and predicates do not change.",
+      "tests_rewritten": [
+        "tests/core/test_classical_predicate.py::test_preservation_compares_predicates"
+      ],
+      "guard_tests": [
+        "tests/semantics/test_classical_preservation.py::test_equal_conditions_keep_the_level",
+        "tests/semantics/test_classical_preservation.py::test_circuit_reports_the_different_node",
+        "tests/semantics/test_classical_preservation.py::test_circuit_rejects_different_variables",
+        "tests/semantics/test_classical_preservation.py::test_conditional_region_compares_its_condition",
+        "tests/semantics/test_classical_preservation.py::test_conditional_region_compares_the_nodes_outside",
+        "tests/semantics/test_classical_preservation.py::test_conditional_region_rejects_different_variables",
+        "tests/semantics/test_classical_preservation.py::test_loop_conditional_compares_its_predicate",
+        "tests/semantics/test_classical_preservation.py::test_loop_conditional_compares_the_nodes_outside",
+        "tests/semantics/test_classical_preservation.py::test_loop_conditional_rejects_different_variables",
+        "tests/semantics/test_classical_preservation.py::test_loop_body_with_an_assignment_is_undecided"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/preservation.py": {
+          "before": "c57cc5954649b646d2e06251fd7087777d196c90fd25852132d32f55bc665787",
+          "after": "82053f92d4166be9500c8d86fc7e0fdfaac3cc7c550a5769f16cd5537127d23b"
+        }
+      }
+    },
+    {
+      "id": "L10-14",
+      "kind": "fix",
+      "surface": "ClassicalVar construction",
+      "decision": "A classical variable rejects a name or a type of the wrong Python type at construction",
+      "before": "A name that was not a str normally raised AttributeError. Any object was accepted as a type, for example a string. A native schedule document with an integer variable name raised AttributeError.",
+      "after": "A name that is not a str and a type that is not a BitType, FixedType or TimeType raise TypeError. A subclass of str is accepted. A str that is not a non-empty identifier still raises ValueError. The document case gives NativeInputError with the code classical_value and the path of the variable.",
+      "tests_rewritten": [
+        "tests/semantics/test_classical_summary.py::test_unknown_variable_type_is_rejected"
+      ],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_classical_var_rejects_a_field_of_a_wrong_type",
+        "tests/core/test_classical_predicate.py::test_classical_var_accepts_a_str_subclass_name",
+        "tests/native/test_native_v1.py::test_variable_name_of_a_wrong_type_is_a_diagnostic"
+      ],
+      "sources": {
+        "src/qaiji/core/classical.py": {
+          "before": "ec2ba51821e74b3bc05b2b096138718e6dcc0dd4f44093a780ea8cdf3a1e0044",
+          "after": "20ca77fe15cec3ac994b46a788afd3d4ed0525a989c696904cd2a12f7412afed"
+        }
+      }
+    },
+    {
+      "id": "L10-15",
+      "kind": "fix",
+      "surface": "to_qasm3 with declared classical variables and loop expansion type errors",
+      "decision": "The writer must not drop a declared classical variable, and an expansion type error is a LoopedCircuitError",
+      "before": "to_qasm3 omitted unused variables that a circuit, a loop container or a loop body declared. Type errors from the expansion of a loop container were raised as ClassicalTypeError.",
+      "after": "A declared classical variable in a circuit, a loop container or a loop body raises Qasm3UnsupportedConstructError, also if the variable is not used. Assignments and predicates are checked first and keep their errors. An expansion type error raises LoopedCircuitError with the prefix 'LoopedCircuit cannot be expanded:'. Output for circuits without declared variables does not change.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_an_unused_variable",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_unused_container_variables",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_a_container_assignment",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_reports_an_out_of_range_bit"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "8411c32fa2065b39d6b653fa2e5d07c0bfb30810d177a3a7ab15998da91ce49b",
+          "after": "a3107a4fccbed93adb2229e5d859bc237cedd1a6af2f29c7744a65fd02dc753f"
+        }
+      }
+    },
+    {
+      "id": "L10-16",
+      "kind": "fix",
+      "surface": "build_dataflow_summary edges from classical assignments",
+      "decision": "A read of a classical variable depends only on the latest earlier assignment. This row supersedes the part of L10-10 about edges from assignments",
+      "before": "A predicate or an assignment expression that referenced a classical variable got an edge from each assignment of this variable, also from itself and from later assignments. The number of these edges could grow quadratically.",
+      "after": "The edge comes only from the latest assignment of the variable before the reading node in source order. There is no edge if there is no earlier assignment. An assignment reads before it writes. Thus, it has no edge from itself. Edge kinds, node IDs, the order by the first reference and one edge for each pair of endpoints do not change. Edges from measurements do not change and still do not judge the order. Edges and identities of circuits without classical variables do not change.",
+      "tests_rewritten": [
+        "tests/semantics/test_classical_summary.py::test_complete_classical_summary",
+        "tests/semantics/test_classical_summary.py::test_kernel_ref_covers_classical_features",
+        "tests/semantics/test_classical_summary.py::test_classical_edges"
+      ],
+      "guard_tests": [
+        "tests/semantics/test_classical_summary.py::test_classical_edges",
+        "tests/semantics/test_classical_summary.py::test_variable_edges_grow_linearly"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/dataflow.py": {
+          "before": "3d356671086ee31a44ebdf11bdda442c5a90fe3fbada080a321d8809a9d611a1",
+          "after": "a9934cba06123545e27c3bcd4ee2f91e8ca2ca88d29c09c0b4bd12a1e53d9576"
+        }
+      }
+    },
+    {
+      "id": "L10-17",
+      "kind": "docs",
+      "surface": "docstrings of the basis and RZ conventions",
+      "decision": "Energy labels depend on the sign of the Hamiltonian. The computational basis indices are the same on both sides. The values and the code do not change",
+      "before": "The docstrings described the two tables as maps to the names of physical states, without a Hamiltonian. They described QASM3_TO_OPTICS_BIT as the translation from OpenQASM basis labels to the storage indices of the optics adapter. They gave RZ_optics(theta) = RZ_qasm(-theta) for each transfer to these indices.",
+      "after": "The docstrings define the OpenQASM energy labels for H = -(omega/2) sigma_z and the optics energy labels for H = +(omega/2) sigma_z, with omega > 0. Index 0 is the +1 eigenstate of sigma_z on both sides. A conversion by computational basis keeps the bits and the RZ matrix. QASM3_TO_OPTICS_BIT and RZ_optics(theta) = RZ_qasm(-theta) apply only to a conversion by energy label. Gates, initial states and measurement results must be transformed together. The cross-repository criteria can falsify the relation between the index and the sigma_z eigenvalue, but not the energy labels. The falsification status of each constant does not change.",
+      "tests_rewritten": [
+        "tests/core/test_conventions_crossrepo.py::test_exclusive_killer",
+        "tests/core/test_conventions_crossrepo.py::test_mismatch_report_is_neutral_ascii",
+        "tests/core/test_conventions_crossrepo.py::test_falsification_matrix",
+        "tests/core/test_conventions_crossrepo.py::test_clause_condition_killer"
+      ],
+      "guard_tests": [
+        "tests/native/test_compatibility.py::test_docs_rows_preserve_stripped_ast",
+        "tests/core/test_conventions_crossrepo.py::test_conventions_docstrings_link_to_snapshot",
+        "tests/core/test_conventions_crossrepo.py::test_computational_basis_needs_no_bit_flip"
+      ],
+      "sources": {
+        "src/qaiji/core/conventions.py": {
+          "before": "df921285b3dbef49d379fc023d0e0a6e77b9630481548f9ac3a0ee01b8a1954f",
+          "after": "724c828f2077a794f1a02a709d60d02925907038467b4958dc0373cbdb9ec79d"
+        }
+      }
+    },
+    {
+      "id": "L10-18",
+      "kind": "docs",
+      "surface": "docstrings of the optics energy labels and the bit map",
+      "decision": "The docstrings do not say which energy labels the optics adapter declares. They give the condition in which the labels and the bit map do not apply. The values and the code do not change",
+      "before": "The docstring of OPTICS_INDEX_TO_PHYSICAL said that the optics adapter declares no energy labels. The docstring of QASM3_TO_OPTICS_BIT said that the Hamiltonians of the two sides have opposite signs.",
+      "after": "The docstring of OPTICS_INDEX_TO_PHYSICAL says that the labels must not be used if the Hamiltonian of a model has a different sign. The docstring of QASM3_TO_OPTICS_BIT says that the Hamiltonians of the two label definitions have opposite signs. It also says that the map must not be used if the sign of the Hamiltonian of a model is different from the definition.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/native/test_compatibility.py::test_docs_rows_preserve_stripped_ast",
+        "tests/core/test_conventions_crossrepo.py::test_conventions_docstrings_link_to_snapshot"
+      ],
+      "sources": {
+        "src/qaiji/core/conventions.py": {
+          "before": "724c828f2077a794f1a02a709d60d02925907038467b4958dc0373cbdb9ec79d",
+          "after": "6d65dc81834bfda87ffcb0ce50aa091a2dd6da8c5b790284334f83970fe1be23"
+        }
+      }
+    },
+    {
+      "id": "L10-19",
+      "kind": "extend",
+      "surface": "OpenQASM 3 bit expressions in from_qasm3, parse_looped_qasm3 and to_qasm3",
+      "decision": "The parser accepts bit-expression conditions, bit assignments and initialized single-bit declarations. It reads a single bit name as a variable when the program assigns it. The writer writes bit variables, assignments and predicate conditions. It rejects what it cannot write, and it checks that its output reads back as an equal circuit",
+      "before": "The parser rejected conditions other than a register or a register bit compared with a constant, bit assignments and declarations with an initializer. The writer rejected all classical variables, assignments and predicate conditions.",
+      "after": "The parser accepts the bit constants 0 and 1, bit variables, register bits and the operators !, ^, & and | in conditions, assignments and single-bit initializers, up to 64 nesting levels. A single bit name that the program assigns is a bit variable. The writer declares each assigned bit variable after the register declarations and writes the assignments and predicates. It rejects variables without an assignment, variables that are not bits, other operators, nesting deeper than 64 levels and output that does not read back as an equal circuit.",
+      "tests_rewritten": [
+        "tests/codec/test_rejection.py::test_non_equality_condition_is_rejected",
+        "tests/codec/test_rejection.py::test_compound_condition_is_rejected",
+        "tests/codec/test_rejection.py::test_statement_error_precedence_matches_slice_a",
+        "tests/codec/test_rejection.py::test_rejection_matrix",
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_an_unused_variable",
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_a_predicate",
+        "tests/core/test_classical_predicate.py::test_qasm3_writer_rejects_an_assignment",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_classical_loop_templates",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_unused_container_variables",
+        "tests/core/test_loop_classical.py::test_qasm3_writer_rejects_a_container_assignment"
+      ],
+      "guard_tests": [
+        "tests/codec/test_qasm3_bit_expressions.py::test_probe_row_is_accepted",
+        "tests/codec/test_qasm3_bit_expressions.py::test_probe_row_is_rejected",
+        "tests/codec/test_qasm3_bit_expressions.py::test_probe_loop_row_is_accepted",
+        "tests/codec/test_qasm3_bit_expressions.py::test_assigned_bit_reads_as_variable_in_condition",
+        "tests/codec/test_qasm3_bit_expressions.py::test_initializer_sits_at_the_declaration",
+        "tests/codec/test_qasm3_bit_expressions.py::test_measured_and_assigned_name_is_rejected",
+        "tests/codec/test_qasm3_bit_expressions.py::test_loop_body_conditions",
+        "tests/codec/test_qasm3_bit_expressions.py::test_bad_bit_expression_is_rejected",
+        "tests/codec/test_qasm3_bit_expressions.py::test_writer_text",
+        "tests/codec/test_qasm3_bit_expressions.py::test_writer_rejects",
+        "tests/codec/test_qasm3_bit_expressions.py::test_round_trip_top",
+        "tests/codec/test_qasm3_bit_expressions.py::test_round_trip_loop",
+        "tests/codec/test_qasm3_bit_expressions.py::test_round_trip_depth",
+        "tests/codec/test_qasm3_bit_expressions.py::test_parser_rejects_deep_expression",
+        "tests/codec/test_qasm3_bit_expressions.py::test_parser_keeps_recursion_error_text",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "a3107a4fccbed93adb2229e5d859bc237cedd1a6af2f29c7744a65fd02dc753f",
+          "after": "d550238242b89b6cf9e5ce112d41e610304a49ccf14874a2817fc55f807376ad"
+        }
+      }
+    },
+    {
+      "id": "L10-20",
+      "kind": "fix",
+      "surface": "OpenQASM 3 bit expressions in from_qasm3 and parse_looped_qasm3",
+      "decision": "Names in bit expressions resolve by source scope. Bits of the loop's own register are renamed. Undeclared names and unsupported nodes are rejected with a location. The measured-and-assigned error is raised at the assignment or the initialized declaration. Note: L10-19 also rewrote tests/codec/test_looped_parse.py::test_looped_entry_rejects_outside_the_subset, which its tests_rewritten list omits",
+      "before": "The parser checked names in bit expressions against the validation circuit. A loop body could not read a bit of its own register, the top level accepted expanded names such as r__0, and a loop-local variable read after the loop failed without a source location. The prescan raised the measured-and-assigned error before errors in earlier statements and did not check initialized declarations. An equality condition on a bit variable reported an undeclared register.",
+      "after": "A name in a bit expression must be a visible bit variable or register. Inside a loop, a bit of the loop's own register reads the current iteration's register. Other names are rejected with \"name '<name>' is not declared\" at the statement. Nodes that are not bit expressions keep \"<NodeType> is not a bit expression\". A single bit name that is both measured and assigned stays a register, and the error is raised at the assignment or the initialized declaration. An equality condition on a bit variable reports the unsupported operator '=='.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/codec/test_qasm3_bit_expressions.py::test_loop_reads_its_own_register",
+        "tests/codec/test_qasm3_bit_expressions.py::test_scope_and_order_rejections",
+        "tests/codec/test_qasm3_bit_expressions.py::test_measured_and_assigned_name_is_rejected",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "d550238242b89b6cf9e5ce112d41e610304a49ccf14874a2817fc55f807376ad",
+          "after": "982a7ab8da7602d0f86f1627cfa4cb25dbb1ef79cb4181e89b9ef918be9ac344"
+        }
+      }
+    },
+    {
+      "id": "L10-21",
+      "kind": "fix",
+      "surface": "OpenQASM 3 equality conditions in parse_looped_qasm3 loop bodies",
+      "decision": "An equality condition on a bit variable in a loop body is rejected like at the top level. The check covers top-level variables and the loop's own variables. A new case loop-variable-equality was added to test_scope_and_order_rejections; no existing expectation changed",
+      "before": "In a loop body, an equality condition on a bit variable reported \"condition register '<name>' is not declared\".",
+      "after": "In a loop body, an equality condition on a bit variable reports \"unsupported operator '==' in bit expression\" at the statement, as at the top level.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/codec/test_qasm3_bit_expressions.py::test_scope_and_order_rejections",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "982a7ab8da7602d0f86f1627cfa4cb25dbb1ef79cb4181e89b9ef918be9ac344",
+          "after": "07ae892e3d284d0a1c68b1c884d3ac50aaa74a1fbd2a1e07f665c5fe898f373b"
         }
       }
     }

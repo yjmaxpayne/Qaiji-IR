@@ -58,9 +58,12 @@ CORE_PUBLIC_NAMES = LOOP_PUBLIC_NAMES | {
     "SINGLE_QUBIT_GATES",
     "TWO_QUBIT_GATES",
     "Circuit",
+    "ClassicalAssign",
     "ClassicalBit",
     "ClassicalRegister",
+    "ClassicalVar",
     "Conditional",
+    "FprocRegister",
     "Gate",
     "GateType",
     "Measure",
@@ -132,6 +135,7 @@ TRACE_PUBLIC_NAMES = {
     "load_tolerances",
     "load_trace_log",
     "numerical_verdict_of",
+    "verify_declared_limits",
 }
 
 

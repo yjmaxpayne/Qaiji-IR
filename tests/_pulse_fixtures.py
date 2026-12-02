@@ -4,11 +4,14 @@
 
 测试内的降级只用于构造输入。它按 VZ 规则把 RZ(θ) 写成 ShiftPhase(−θ)，Z 写成
 ShiftPhase(−π)。生产降级在 EmuPlat，不在本包。
+
+多个测试模块共用的金值文档与程序构造器也放在本模块，测试模块之间不互相导入。
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -193,3 +196,82 @@ def rejects(code: str, path: str, call: Callable[..., Any], *args: Any) -> Pulse
     (diagnostic,) = caught.value.diagnostics
     assert (diagnostic.code, diagnostic.path) == (code, path), diagnostic
     return diagnostic
+
+
+def full_program() -> PulseProgramIR:
+    """覆盖全部记录种类、3 种包络、条件记录、−0.0 与空 source。"""
+    return program(
+        [
+            shift(at_ns=0, delta_rad=-0.0, source=0),
+            play(frame="d0", start_ns=0, envelope=DRAG, phase_rad=-1.25, source=1),
+            play(frame="f01", start_ns=40, duration_ns=96, envelope=FLAT, amplitude=-0.3),
+            acquire(port="a0", start_ns=136, duration_ns=1000, event_id="m0"),
+            play(frame="r0", start_ns=136, duration_ns=1000, envelope=FLAT, source=3),
+            shift(frame="d1", at_ns=1336, delta_rad=-math.pi, condition_id="c1", source=4),
+            shift(frame="d1", at_ns=1336, delta_rad=math.pi, condition_id="c1", source=5),
+            play(frame="d1", start_ns=1336, condition_id="c1", source=6),
+        ],
+        [("c1", 1336, 1376)],
+        end_ns=1376,
+    )
+
+
+GOLDEN = (
+    '{"conditions":[{"condition_id":"c1","end_ns":40,"start_ns":0}],"end_ns":40,'
+    '"frames":[{"frequency_hz":5000000000,"id":"d0","phase_rad":"0000000000000000","port":"d0"}],'
+    '"instructions":[{"at_ns":0,"condition_id":null,"delta_rad":"8000000000000000","frame":"d0",'
+    '"kind":"shift_phase","origin":"gate","source":0},{"amplitude":"3fe0000000000000",'
+    '"condition_id":null,"duration_ns":40,"envelope":{"beta_ns":"3fe6666666666666",'
+    '"rel_sigma":"4014000000000000","shape":"drag"},"frame":"d0","kind":"play",'
+    '"phase_rad":"0000000000000000","source":1,"start_ns":0}],'
+    '"ports":[{"id":"d0","role":"drive","targets":[0]}],'
+    '"schema":"qaiji.pulse/0.1","source_schedule_ref":"sha256:' + "0" * 64 + '"}'
+).encode()
+
+
+def without_dynamics(tree: dict[str, Any]) -> dict[str, Any]:
+    """把文档树中每条 Play 的 ``dynamic`` 置为 null，原地修改并返回该树。"""
+    for item in tree["instructions"]:
+        if item["kind"] == "play":
+            item["dynamic"] = None
+    return tree
+
+
+def v2_bit_tree() -> dict[str, Any]:
+    """手写的合法 0.2 文档：以存档 0.1 金值文档为基，段只含比特类型，不经被测编码器。"""
+    tree = without_dynamics(json.loads(GOLDEN))
+    bit = {"kind": "bit"}
+    tree["schema"] = "qaiji.pulse/0.2"
+    tree["classical"] = dict(
+        vars=[{"name": "x", "type": bit}],
+        ops=[
+            {
+                "kind": "assign",
+                "at_ns": 0,
+                "dest": "x",
+                "expr": {"kind": "const", "value": 1, "type": bit},
+                "source": None,
+            }
+        ],
+        tracked_frames=[],
+        predicates=[],
+    )
+    return tree
+
+
+def two_body(targets: tuple[int, ...] = (0, 1)) -> tuple[NativeScheduleIR, PulseProgramIR]:
+    """CZ 调度降级后，把 f01 端口改为给定目标的两体驱动，载频改为非零。"""
+    native = schedule("cz q[0], q[1];")
+    pulse = lower_to_l1(native)
+    pulse = dataclasses.replace(
+        pulse,
+        ports=tuple(
+            Port(id=p.id, role="two_body_drive", targets=targets) if p.id == "f01" else p
+            for p in pulse.ports
+        ),
+        frames=tuple(
+            dataclasses.replace(f, frequency_hz=219_825_000) if f.port == "f01" else f
+            for f in pulse.frames
+        ),
+    )
+    return native, pulse

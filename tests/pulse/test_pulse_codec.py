@@ -18,9 +18,9 @@ import pytest
 
 from _pulse_fixtures import (
     DRAG,
-    FLAT,
+    GOLDEN,
     REF,
-    acquire,
+    full_program,
     lower_to_l1,
     play,
     program,
@@ -39,43 +39,12 @@ from qaiji.core.pulse import (
 )
 
 
-def full_program() -> PulseProgramIR:
-    """覆盖全部记录种类、3 种包络、条件记录、−0.0 与空 source。"""
-    return program(
-        [
-            shift(at_ns=0, delta_rad=-0.0, source=0),
-            play(frame="d0", start_ns=0, envelope=DRAG, phase_rad=-1.25, source=1),
-            play(frame="f01", start_ns=40, duration_ns=96, envelope=FLAT, amplitude=-0.3),
-            acquire(port="a0", start_ns=136, duration_ns=1000, event_id="m0"),
-            play(frame="r0", start_ns=136, duration_ns=1000, envelope=FLAT, source=3),
-            shift(frame="d1", at_ns=1336, delta_rad=-math.pi, condition_id="c1", source=4),
-            shift(frame="d1", at_ns=1336, delta_rad=math.pi, condition_id="c1", source=5),
-            play(frame="d1", start_ns=1336, condition_id="c1", source=6),
-        ],
-        [("c1", 1336, 1376)],
-        end_ns=1376,
-    )
-
-
 def test_round_trip() -> None:
     """往返相等，−0.0 的符号位保留。"""
     original = full_program()
     restored = load_pulse_program(dump_pulse_program(original))
     assert restored == original
     assert math.copysign(1.0, restored.instructions[0].delta_rad) == -1.0
-
-
-GOLDEN = (
-    '{"conditions":[{"condition_id":"c1","end_ns":40,"start_ns":0}],"end_ns":40,'
-    '"frames":[{"frequency_hz":5000000000,"id":"d0","phase_rad":"0000000000000000","port":"d0"}],'
-    '"instructions":[{"at_ns":0,"condition_id":null,"delta_rad":"8000000000000000","frame":"d0",'
-    '"kind":"shift_phase","origin":"gate","source":0},{"amplitude":"3fe0000000000000",'
-    '"condition_id":null,"duration_ns":40,"envelope":{"beta_ns":"3fe6666666666666",'
-    '"rel_sigma":"4014000000000000","shape":"drag"},"frame":"d0","kind":"play",'
-    '"phase_rad":"0000000000000000","source":1,"start_ns":0}],'
-    '"ports":[{"id":"d0","role":"drive","targets":[0]}],'
-    '"schema":"qaiji.pulse/0.1","source_schedule_ref":"sha256:' + "0" * 64 + '"}'
-).encode()
 
 
 def test_dump_golden_bytes() -> None:
@@ -226,7 +195,7 @@ NEGATIVE: list[tuple[str, Callable[[], bytes], str, str]] = [
         "BINARY64",
         "/instructions/1/phase_rad",
     ),
-    ("schema", lambda: _mutate(_set(("schema",), "qaiji.pulse/0.2")), "SCHEMA", "/schema"),
+    ("schema", lambda: _mutate(_set(("schema",), "qaiji.pulse/0.3")), "SCHEMA", "/schema"),
     (
         "duration",
         lambda: _mutate(_set(("instructions", 1, "duration_ns"), 0)),

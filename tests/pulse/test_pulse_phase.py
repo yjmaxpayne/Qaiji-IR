@@ -21,15 +21,20 @@ from _pulse_fixtures import (
     schedule,
     shift,
 )
+from qaiji.core.classical_expr import FixedType
 from qaiji.core.pulse import (
     PHASE_ATOL,
+    ClassicalSection,
+    DynamicParam,
     Play,
+    PulseProgramIR,
     ShiftPhase,
     carrier_phase,
     check_pulse_program,
     frame_phase,
     phases_equal,
 )
+from qaiji.core.pulse.model import PULSE_SCHEMA_CLASSICAL
 
 TAU = 2 * math.pi
 
@@ -114,6 +119,119 @@ def test_carrier_phase_uses_absolute_time() -> None:
     frequency = 4_900_000_123  # d0 帧，不是 10 MHz 的整数倍
     expected = 2 * math.pi * frequency * 112.5 * 1e-9 + 0.25
     assert abs(carrier_phase(built, target, 112.5) - expected) <= 1e-9
+
+
+def _classical_program(
+    items, conditions=(), *, tracked=(), variables=(), **d_frames
+) -> PulseProgramIR:
+    """构造 schema 带经典段的程序。追踪帧的变量名与帧 id 不同，``d_frames`` 改写帧字段。"""
+    turns = FixedType(16, 16, signed=False)
+    names = [f"ph{index}" for index in range(len(tracked))]
+    _, frames = ports_frames()
+    return program(
+        items,
+        conditions,
+        frames=tuple(dataclasses.replace(f, **d_frames.get(f.id, {})) for f in frames),
+        classical=ClassicalSection(
+            vars=tuple((name, turns) for name in sorted([*names, *variables])),
+            ops=(),
+            tracked_frames=tuple(zip(tracked, names, strict=True)),
+            predicates=(),
+        ),
+        schema=PULSE_SCHEMA_CLASSICAL,
+    )
+
+
+@pytest.mark.parametrize(
+    ("start_ns", "units"),
+    [
+        # 初相 1 + t=0 的 2 + Play 的 16。不计入条件增量 8。
+        pytest.param(120, 1 + 2 + 16, id="inside"),
+        # 初相 1 + t=0 的 2 + 区间内的无条件增量 256 + 起点处的 32 + Play 的 64。
+        # 不计入条件增量 8、另一帧的 4 与起点之后的 128。
+        pytest.param(400, 1 + 2 + 256 + 32 + 64, id="after"),
+    ],
+)
+def test_tracked_frame_phase_is_static(start_ns: int, units: int) -> None:
+    """追踪帧只累加无条件增量。相位都是 1/64 rad 的不同 2 的幂，每种错误选择的和都不同。"""
+    unit = 1 / 64
+    built = _classical_program(
+        [
+            shift(at_ns=0, delta_rad=2 * unit),
+            shift(frame="d1", at_ns=10, delta_rad=4 * unit),
+            shift(at_ns=100, delta_rad=8 * unit, condition_id="c0"),
+            play(start_ns=120, phase_rad=16 * unit, condition_id="c0"),
+            shift(at_ns=200, delta_rad=256 * unit),
+            shift(at_ns=400, delta_rad=32 * unit),
+            play(start_ns=400, phase_rad=64 * unit),
+            shift(at_ns=500, delta_rad=128 * unit),
+        ],
+        [("c0", 100, 300)],
+        tracked=("d0",),
+        d0={"phase_rad": unit},
+    )
+    (target,) = [item for item in _plays(built) if item.start_ns == start_ns]
+    assert frame_phase(built, target) == units * unit
+
+
+@pytest.mark.parametrize(
+    ("start_ns", "expected"),
+    [
+        pytest.param(150, 0.5 + 1.0 + 0.25, id="between"),
+        pytest.param(400, 0.5 + 1.0 + (TAU - 1.0) + 0.25, id="after"),
+    ],
+)
+@pytest.mark.parametrize(
+    "tracked",
+    [pytest.param(("d0",), id="other-frame-tracked"), pytest.param((), id="no-tracked-frames")],
+)
+def test_untracked_conditional_shifts_still_count(
+    tracked: tuple[str, ...], start_ns: int, expected: float
+) -> None:
+    """未追踪帧 d1 仍累加条件增量 1.0 与 2π−1.0，不取模。初相为 0.5，Play 的相位为 0.25。"""
+    items = [
+        shift(frame="d1", at_ns=100, delta_rad=1.0, condition_id="c0"),
+        play(frame="d1", start_ns=150, phase_rad=0.25, condition_id="c0"),
+        shift(frame="d1", at_ns=250, delta_rad=TAU - 1.0, condition_id="c0"),
+        play(frame="d1", start_ns=400, phase_rad=0.25),
+        play(
+            frame="d1",
+            start_ns=600,
+            dynamic=DynamicParam(field="amplitude", var="x"),
+        ),
+    ]
+    if tracked:
+        items.insert(0, shift(at_ns=100, delta_rad=0.75, condition_id="c0"))
+    built = _classical_program(
+        items,
+        [("c0", 100, 300)],
+        tracked=tracked,
+        variables=("x",),
+        d1={"phase_rad": 0.5},
+    )
+    (target,) = [item for item in _plays(built) if item.start_ns == start_ns]
+    assert abs(frame_phase(built, target) - expected) <= 1e-14
+
+
+def test_carrier_phase_is_static_on_a_tracked_frame() -> None:
+    """250 MHz 在 13 ns 处转过 3.25 圈，即 6.5π。静态相位为 0.5 + 0.25，不含条件增量 1.0。"""
+    target = play(frame="d1", start_ns=10, phase_rad=0.25)
+    built = _classical_program(
+        [shift(frame="d1", at_ns=0, delta_rad=1.0, condition_id="c0"), target],
+        [("c0", 0, 5)],
+        tracked=("d0", "d1"),
+        d1={"frequency_hz": 250_000_000, "phase_rad": 0.5},
+    )
+    assert abs(carrier_phase(built, target, 13.0) - (6.5 * math.pi + 0.75)) <= 1e-12
+
+
+def test_dynamic_phase_is_not_part_of_the_static_phase() -> None:
+    """动态相位不改变静态相位：初相 0.5 + 增量 1.0 + Play 的相位 0.25。"""
+    target = play(start_ns=40, phase_rad=0.25, dynamic=DynamicParam(field="phase", var="x"))
+    built = _classical_program(
+        [shift(delta_rad=1.0), target], variables=("x",), d0={"phase_rad": 0.5}
+    )
+    assert frame_phase(built, target) == 1.75
 
 
 def test_condition_phase_accepts_full_turns() -> None:

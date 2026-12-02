@@ -191,7 +191,12 @@ def _certificate(comparisons=None, document: bytes = DOC, **changes) -> Preserva
         exclusions=(),
         numerical_verdict="within",
         tolerance_source=ToleranceSource(rule="precision_ladder", digest=_digest(document)),
-        assumptions=Assumptions(result_latency_ns=ResultLatency(value=200, source="config")),
+        assumptions=Assumptions(
+            result_latency_ns=ResultLatency(value=200, source="config"),
+            measurement_source="adc",
+            readout_model="static_photon_number",
+        ),
+        declared_limits=("readout_resonator_static",),
     )
     fields.update(changes)
     return PreservationCertificate(**fields)
@@ -227,7 +232,11 @@ def test_consistent_certificate_passes() -> None:
 
 
 def test_latency_assumption_does_not_change_the_result() -> None:
-    other = Assumptions(result_latency_ns=ResultLatency(value=7, source="verilator"))
+    other = Assumptions(
+        result_latency_ns=ResultLatency(value=7, source="verilator"),
+        measurement_source="adc",
+        readout_model="static_photon_number",
+    )
     for expected_key in ("11", "10"):
         base = _check(_certificate(), expected_key=expected_key)
         assert _check(_certificate(assumptions=other), expected_key=expected_key) == base
@@ -360,6 +369,48 @@ def _tolerance_case(case: str) -> tuple[PreservationCertificate, bytes]:
 def test_tolerance_source_mismatch(case: str) -> None:
     certificate, document = _tolerance_case(case)
     assert _check(certificate, document=document) == ("TOLERANCE_SOURCE_MISMATCH",)
+
+
+def test_exact_comparisons_take_zero_tolerance() -> None:
+    """发出周期与分支序列的容差固定为 0；其他名称写容差 0 时仍按精度阶梯拒收。"""
+    exact = ("branch_sequence", "emission_cycles")
+    events = tuple(
+        TraceEvent(
+            id=f"o:{name}",
+            kind="observable",
+            value=_population(L1_WEIGHTS),
+            result_digest=_digest(DEF),
+        )
+        for name in exact
+    )
+    l0, l1 = (
+        # 可观测事件按 id 排序，新事件排在 o:encoded_population 之前。
+        replace(log, events=(*log.events[:-1], *events, log.events[-1]))
+        # 两层布居数相同，使 encoded_population 也能写容差 0。
+        for log in (_log(L0, "l0", L0_WEIGHTS, L1_POP), LOG_L1)
+    )
+    rows = tuple(
+        Comparison(
+            name=name,
+            kind="cross_layer",
+            tolerance=0.0,
+            delta=0.0,
+            verdict="within",
+            evidence_refs=((L1, f"o:{name}"), (L0, f"o:{name}")),
+        )
+        for name in exact
+    )
+    zero = ToleranceEntry(max_abs_delta=0.0, tolerance=0.0)
+    table = replace(_table(), comparisons={**_table().comparisons, **dict.fromkeys(exact, zero)})
+    document = dump_tolerances(table)
+    certificate = _certificate((*_comparisons(l0, l1), *rows), document=document)
+    assert _check(certificate, (l0, l1), document=document) == ()
+
+    table = replace(table, comparisons={**table.comparisons, "encoded_population": zero})
+    document = dump_tolerances(table)
+    comparisons = _comparisons(l0, l1, pop_tolerance=0.0)
+    certificate = _certificate((*comparisons, *rows), document=document)
+    assert _check(certificate, (l0, l1), document=document) == ("TOLERANCE_SOURCE_MISMATCH",)
 
 
 # --- observation documents --------------------------------------------------------------
