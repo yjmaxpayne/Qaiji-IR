@@ -12,12 +12,9 @@ PEP 517 构建后端，版本号取自 Git 标签）：
 
 .. code-block:: bash
 
-   # 同步开发依赖（自动创建 .venv）
-   uv sync --group tests --group analysis
-
-   # 需要构建本文档时，在同一条命令中加入 docs 依赖组。
-   # uv sync 默认精确同步：只写 --group docs 会卸载 tests 与 analysis 组。
-   uv sync --group tests --group analysis --group docs
+   # 按锁文件同步全部依赖组（自动生成 .venv）
+   # uv sync 默认精确同步：只写部分依赖组会卸载其他组。
+   uv sync --locked --all-groups
 
    source .venv/bin/activate
 
@@ -35,7 +32,9 @@ PEP 517 构建后端，版本号取自 Git 标签）：
    * - 物理约定测试
      - ``uv run pytest -m physics --no-cov``
    * - 覆盖率
-     - ``uv run pytest --cov=qaiji``
+     - ``uv run pytest``\ （默认选项已含 ``--cov=qaiji --cov-fail-under=90``），之后执行
+       ``uv run coverage report --include='src/qaiji/core/*' --fail-under=95`` 与
+       ``uv run coverage report --include='src/qaiji/codec/*' --fail-under=95``
    * - 静态检查与格式化
      - ``uv run ruff check src tests`` / ``uv run ruff format src tests``
    * - 类型检查
@@ -138,6 +137,7 @@ PEP 517 构建后端，版本号取自 Git 标签）：
 --------
 
 本仓库实现电路前端、L4 语义、L5 程序、L2 原生调度及其桥接层。本仓库也实现 L1 脉冲与
-L0 采样波形的记录与检查，以及 P 层交换契约与分级检查。L3 只实现条件依赖。
-L2 到 L1 的降级、T 轨迹、硬件 ISA、反馈运行时与 QIR 不在公开接口内。新增层级或扩大公开接口之前，
+L0 采样波形的记录与检查，P 层交换契约与分级检查，以及 T 层轨迹日志、保持证书与证书检查。
+L3 部分实现：含等值与谓词条件、经典变量与赋值、有界循环及其依赖。
+本包不产生轨迹。L2 到 L1 的降级、硬件 ISA、反馈运行时与 QIR 不在公开接口内。新增层级或扩大公开接口之前，
 先在议题或设计文档中对齐范围。

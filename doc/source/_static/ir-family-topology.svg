@@ -51,17 +51,17 @@
 <text x="491" y="221" text-anchor="middle" font-size="13" font-weight="bold">P  动力学 IR</text>
 <text x="402" y="244">Hamiltonian · 坍缩</text>
 <text x="402" y="265">求解器策略</text>
-<text x="402" y="286">投影（规划中）</text>
+<text x="402" y="286">投影观测（V†ρV）</text>
 <path d="M350,240 H390" stroke="#047857" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrowP)"/>
 <path d="M390,260 H350" stroke="#047857" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrowP)"/>
 <path d="M350,538 C370,538 370,291 390,291" stroke="#047857" stroke-width="1.2" stroke-dasharray="3,3" fill="none"/>
 <path d="M350,628 C378,628 378,304 390,304" stroke="#047857" stroke-width="1.2" stroke-dasharray="3,3" fill="none"/>
 <rect x="390" y="486" width="202" height="150" rx="5" fill="#fef3c7" stroke="#a16207"/>
 <text x="491" y="507" text-anchor="middle" font-size="13" font-weight="bold">T  轨迹 IR</text>
-<text x="402" y="525">运行日志（部分）</text>
+<text x="402" y="525">轨迹日志（测量、分支事件）</text>
 <text x="402" y="542">分支决策</text>
 <text x="402" y="559">测量事件</text>
-<text x="402" y="576">元数据；证明证书（规划中）</text>
+<text x="402" y="576">元数据。保持证书</text>
 <text x="402" y="610" fill="#92400e">从 L3 / L1 / L0 读取决策</text>
 <path d="M350,362 C363,362 363,522 390,522" stroke="#b45309" stroke-width="1.2" stroke-dasharray="3,3" fill="none" marker-end="url(#arrowT)"/>
 <path d="M350,540 H390" stroke="#b45309" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrowT)"/>

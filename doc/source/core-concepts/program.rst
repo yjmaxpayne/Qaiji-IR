@@ -26,6 +26,11 @@ L5 ProgramIR 描述一次实验的程序结构：有序的量子调用、实验�
      - ``invocation_index`` 为非负整数，且不得超出调用列表；``register_name`` 为标识符。
 
 记录在构造时检查上述约束，违反时抛出 ``ValueError``。
+
+``ProgramIRV1`` 的 ``schema_version`` 固定为 ``qaiji.program.v1``。它在 v0 的字段之外增加
+控制树 ``control_flow``。控制树由 ``ProgramCall`` 与 ``ProgramIf`` 组成。
+``ProgramCall`` 引用调用表中的一个调用。``ProgramIf`` 按先前调用的测量寄存器值
+选择 ``then_body`` 或 ``else_body``。``dump_program`` 与 ``load_program`` 按 schema 读写两个版本。
 ``to_json`` 与 ``from_json`` 在程序记录与 JSON 之间往返转换；JSON 中没有电路，读回后仍须提供解析表。
 
 内核引用

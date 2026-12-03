@@ -10,8 +10,8 @@ L2 原生调度
 
 Python 电路输入支持 19 种已有门类型（:class:`qaiji.GateType`）：I、X、Y、Z、H、S、T、
 RX、RY、RZ、U3、RX90、RX180、CNOT、CX、CZ、SWAP、ISWAP、SQISWAP，
-以及顶层测量节点（:class:`qaiji.Measure`）和仅含门的条件节点
-（:class:`qaiji.Conditional`）。参数须为有限的 Python 内置整数或浮点数，
+以及顶层测量节点（:class:`qaiji.Measure`）、仅含门的条件节点
+（:class:`qaiji.Conditional`，含等值条件与谓词条件）、经典变量声明与经典赋值。参数须为有限的 Python 内置整数或浮点数，
 角度绝对值不超过 ``2*pi``；RX90、RX180 的单个参数表示旋转轴相位。
 原有 OpenQASM 编解码器仍拒收 RX90、RX180、ISWAP、SQISWAP；
 使用这些门时须从 Python 构造电路。

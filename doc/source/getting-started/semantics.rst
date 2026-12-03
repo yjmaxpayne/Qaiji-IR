@@ -47,8 +47,9 @@ L4 操作语义：摘要与保持性判决
 ``AVAILABLE``。内容哈希只标识摘要的内容；它不表示调度已通过认证，也不表示物理结果
 已验证。
 
-``build_dataflow_summary`` 按寄存器名把条件连接到测量，不检查门的顺序。
-条件位于匹配的测量之前时，也会产生一条边。条件是否读取了已写入的结果、
+``build_dataflow_summary`` 按寄存器名或位把条件连接到测量，不检查先后顺序。
+条件位于匹配的测量之前时，也会产生一条边。
+引用经典变量时，边只来自源序中此前最近一次对该变量的赋值。条件是否读取了已写入的结果、
 是否晚于结果就绪时刻，由 L2 原生调度检查，见 :doc:`/core-concepts/native-schedule`。
 
 保持性判决的范围
@@ -56,8 +57,10 @@ L4 操作语义：摘要与保持性判决
 
 ``check_preservation`` 逐位置比较变换前后的两个电路。规则 R1–R4 覆盖结构相等、
 CNOT 与 CX 别名、同位置的整圈旋转等情形。整电路判决可判定的级别只有 ``EXACT`` 与
-``UP_TO_PHASE``。给出 region 时，``UP_TO_LOCAL`` 可以在该 region 内判定。
-证书的可判定级别仍只有 ``EXACT`` 与 ``UP_TO_PHASE``。规则不能确立关系时，判决为 ``unsupported``；不要把 ``unsupported``
+``UP_TO_PHASE``。同时给出 region 与 ``requested_level=UP_TO_LOCAL`` 时，
+``UP_TO_LOCAL`` 可以在该 region 内判定。
+T 层保持证书（:class:`~qaiji.core.trace.PreservationCertificate`，见 :doc:`/api/trace`）
+的可判定级别仍只有 ``EXACT`` 与 ``UP_TO_PHASE``。规则不能确立关系时，判决为 ``unsupported``；不要把 ``unsupported``
 当作通过。把一个门展开为多个门、一般的重新排序，都不在逐位置判决的范围内。
 判决的步骤与完整规则见 :doc:`/core-concepts/semantics`。
 

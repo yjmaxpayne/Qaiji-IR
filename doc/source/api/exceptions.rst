@@ -15,6 +15,9 @@
 - :class:`~qaiji.core.waveform.WaveformContractError`，见 :doc:`waveform`。
 - :class:`~qaiji.core.native.NativeInputError`，见 :doc:`native`。它同时继承 ``ValueError``，
   所以 ``except QaijiIRError`` 与 ``except ValueError`` 都捕获它。
+- :class:`~qaiji.core.trace.TraceInputError`，见 :doc:`trace`。它同时继承 ``ValueError``。
+- :class:`~qaiji.core.classical_expr.ClassicalTypeError`，见 :doc:`classical_expr`。
+  它同时继承 ``TypeError``。
 
 .. autoclass:: qaiji.QaijiIRError
    :show-inheritance:
@@ -36,7 +39,8 @@
 
 两个循环异常从包根 ``qaiji`` 导入。在未展开的 :class:`qaiji.LoopedCircuit` 上读取平坦
 操作序列时抛出 ``LoopNotExpandedError``。读取 ``gates``、调用 ``check_invariants``，以及不带
-``region`` 调用 ``check_preservation`` 都属于这种情况。循环容器、循环 JSON 或循环电路的写出
+``region`` 且 ``requested_level`` 为 ``EXACT`` 或 ``UP_TO_PHASE`` 时调用 ``check_preservation``
+都属于这种情况。循环容器、循环 JSON 或循环电路的写出
 不合法时抛出 ``LoopedCircuitError``，它同时继承 ``ValueError``。
 
 .. autoclass:: qaiji.LoopNotExpandedError

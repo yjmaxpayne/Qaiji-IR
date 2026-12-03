@@ -39,6 +39,12 @@ L1 PulseIR 描述原生操作降级后的控制脉冲：脉冲、frame、port �
 4. 与 L2 一致：``check_pulse_program`` 检查程序的引用、时间、来源、目标帧、覆盖与测量是否与 L2 调度一致。
    它还比较经典段与 L2 的经典特性。比较的内容与局限见 :doc:`/api/pulse`。
 5. 身份：程序身份为 schema 与规范字节的 SHA-256。
+6. 模式：不含经典特性的程序使用 ``qaiji.pulse/0.1``。
+   带经典段或动态参数的程序使用 ``qaiji.pulse/0.2``。
+7. 端口资源：``check_port_resources`` 用独立的端口资源映射（``qaiji.port_resources/0.1``）
+   检查每条带来源的 ``Play``。
+8. 字段宽度：``check_field_widths`` 检查经典变量的宽度与值域能否写入目标的脉冲字段。
+   规则 6 至 8 的细节见 :doc:`/api/pulse`。
 
 边界
 ----

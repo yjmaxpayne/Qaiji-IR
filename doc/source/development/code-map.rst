@@ -19,13 +19,14 @@
      - 测试
      - 入口函数所在的文件
    * - 包根
-     - ``src/qaiji/__init__.py``、``exceptions.py``、``constants.py``
+     - ``src/qaiji/__init__.py``、``exceptions.py``、``constants.py``、``version.py``
      - ``tests/test_public_api.py``、``tests/test_distribution.py``
      - ``__init__.py``：包根冻结导出
    * - 前端：电路模型
-     - ``src/qaiji/core/circuit.py``、``classical.py``
+     - ``src/qaiji/core/circuit.py``、``classical.py``、``loop.py``、``classical_expr.py``
      - ``tests/core/``
-     - ``circuit.py``：``Circuit``、``Gate``、``GateType``
+     - ``circuit.py``：``Circuit``、``Gate``、``GateType``。``loop.py``：``LoopedCircuit``。
+       ``classical_expr.py``：``evaluate``、``value_range``
    * - 前端：编解码器
      - ``src/qaiji/codec/``
      - ``tests/codec/``
@@ -67,12 +68,22 @@
      - ``tests/physical/``
      - ``model.py``：记录类型；``validation.py``：``check_problem``；
        ``results.py``：``check_result``；``capabilities.py``：``match_capabilities``
+   * - T
+     - ``src/qaiji/core/trace/``
+     - ``tests/trace/``
+     - ``model.py``：值类型。``codec.py``：``load_*``、``dump_*``。
+       ``check.py``：``check_certificate``、``verify_declared_limits``
 
-L3 没有独立的子包：条件节点在 ``core/classical.py`` 中定义，依赖边由 L4 的 ``dataflow.py``
-生成，读前写入与结果就绪由 L2 的 ``validation.py`` 检查。T 层没有源码。
+L3 没有独立的子包：条件节点、经典变量与赋值在 ``core/classical.py`` 中定义，
+有界循环在 ``core/loop.py`` 中定义，经典表达式在 ``core/classical_expr.py`` 中定义。
+依赖边由 L4 的 ``dataflow.py`` 生成，读前写入与结果就绪由 L2 的 ``validation.py`` 检查。
 
-``src/qaiji/core/_codec.py`` 是 L1、L0 与 P 层共用的私有模块，提供编码原语与严格 JSON 解析。
+``src/qaiji/core/_codec.py`` 是 L1、L0、P、T 层与 ``core/loop.py`` 共用的私有模块，提供编码原语与严格 JSON 解析。
 它不在 ``qaiji`` 或 ``qaiji.core`` 的 ``__all__`` 中。各层的编解码测试覆盖它。
+
+``src/qaiji/core/invariants.py`` 绑定各层的检查输入与稳定的不变量诊断。
+入口为 ``check_invariants``、``check_waveform_events`` 与 ``check_cross_layer``，
+接口见 :doc:`/api/program`。一致性测试在 ``tests/conformance/`` 中。
 
 ``src/qaiji/core/gate_matrix.py`` 是 L2 与 L4 共用的中立模块，提供源门的矩阵定义。
 L2 的原生检验与 L4 的 region 判决都用它。它不在 ``qaiji`` 或 ``qaiji.core`` 的 ``__all__`` 中。

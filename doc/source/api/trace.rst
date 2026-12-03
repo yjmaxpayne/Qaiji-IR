@@ -18,16 +18,31 @@ T 层轨迹与保持证书接口
 任一比较超限时为 ``exceeded``；否则有层被排除时为 ``excluded``；否则为 ``within``。
 ``ToleranceTable`` 是冻结容差文件，每个跨层比较名一项。
 
+``Assumptions`` 记录证书的假设，检查与引用都不使用这些假设。
+``measurement_source`` 取 ``adc``、``injected`` 或 ``none``。
+``readout_model`` 取 ``static_photon_number``。1.0 遗留对象的这两个字段为 ``None``。
+
+``declared_limits`` 是证书声明的边界，规则如下：
+
+1. 每项只取 ``readout_chain_bypassed``、``readout_resonator_static``、
+   ``sync_controller_harness`` 之一。
+2. 各项须按字典序升序排列，且不重复。1.0 遗留对象为空元组。
+3. ``measurement_source`` 为 ``injected`` 时，须声明 ``readout_chain_bypassed``。
+4. ``readout_model`` 为 ``static_photon_number`` 时，须声明 ``readout_resonator_static``。
+
+``PreservationCertificate`` 的构造只接受模式 ``qaiji.t.preservation_certificate/1.1``。
+
 值或编码文档违反本层契约时，抛出 ``TraceInputError``。
 
 编解码
 ------
 
 ``dump_trace_log``、``dump_certificate``、``dump_tolerances`` 输出规范 JSON 字节。
-轨迹日志与容差表中的浮点数写为 binary64 十六进制字符串。
-对应的 ``load_*`` 函数只接受各自的模式字面量：
-``qaiji.t.trace_log/1.0``、``qaiji.t.preservation_certificate/1.0``、
-``qaiji.t.tolerances/1.0``。``load_tolerances`` 不检查精度阶梯。
+三类文档中的浮点数都写为 binary64 十六进制字符串。
+``load_trace_log`` 只接受 ``qaiji.t.trace_log/1.0``。
+``load_tolerances`` 只接受 ``qaiji.t.tolerances/1.0``，不检查精度阶梯。
+``load_certificate`` 接受 ``qaiji.t.preservation_certificate/1.1`` 与遗留的 ``/1.0``。
+``dump_certificate`` 把 1.0 遗留证书按原 1.0 形式写回。
 
 证书检查
 --------
@@ -37,14 +52,38 @@ T 层轨迹与保持证书接口
 它返回无重复、顺序固定的失败码；证书成立时返回值为空。
 检查每个引用时，依次检查其种类、记录与事件；引用有误时，不进入后续检查。
 每份文档先核对哈希，再解析。
-检查器只接受 ``EXACT`` 与 ``UP_TO_PHASE`` 两个符号级别。
+检查器只判决 ``EXACT`` 与 ``UP_TO_PHASE`` 两个符号级别。
+其他级别不抛出异常，检查器返回失败码 ``SYMBOLIC_LEVEL_UNDECIDABLE``。
+
+边界声明检查
+------------
+
+``verify_declared_limits(certificate, logs, *, injected_kinds, harness_sync)``
+把证书的边界声明与被引用的轨迹日志绑定。
+被引用记录是全部比较项 ``evidence_refs`` 中的记录哈希。
+``injected_kinds`` 是注入格式名的集合，由目标登记给出。
+``harness_sync`` 表示目标是否经外壳同步控制器。
+
+各条规则相互独立。函数求值全部规则，再按下面的顺序输出失败码：
+
+1. ``LOG_SET_MISMATCH``：传入日志的 ``source.digest`` 集合不等于被引用记录集合。
+2. ``INJECTED_SOURCE_UNDECLARED``：被引用日志来自注入格式，
+   但 ``measurement_source`` 不是 ``injected``。
+3. ``HARNESS_SYNC_UNDECLARED``：``harness_sync`` 为真，被引用日志含 ``rtl`` 层，
+   但证书未声明 ``sync_controller_harness``。
+4. ``LEGACY_EVIDENCE_REJECTED``：1.0 遗留证书引用了 ``rtl`` 层或注入格式的日志。
+5. ``NEW_COMPARISON_FORM``：``emission_cycles`` 或 ``branch_sequence`` 比较
+   不是跨层比较，或容差不为 0。
+
+证书成立时返回空元组。参数类型不符时抛出 ``TraceInputError``。
 
 符号级别的来源
 --------------
 
 :func:`qaiji.core.native.equiv_level_of_native` 从原生验证报告给出符号等价级别。
 报告无效时返回 ``None``。每个组相位均为 0 或 ``None`` 时返回 ``EXACT``，
-否则返回 ``UP_TO_PHASE``。该函数从 ``qaiji.core.native`` 导入，接口说明见 :doc:`native`。
+否则返回 ``UP_TO_PHASE``。参数不是 ``NativeValidationReport`` 时抛出 ``TraceInputError``。
+该函数从 ``qaiji.core.native`` 导入，接口说明见 :doc:`native`。
 
 自动生成的接口说明
 ------------------

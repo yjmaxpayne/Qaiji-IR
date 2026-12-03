@@ -59,6 +59,7 @@ JSON 往返只承载程序描述，L4 解析表由调用方另行提供。
 该异常定义在程序子包，继承 :class:`qaiji.QaijiIRError`，从
 ``qaiji.core.program`` 导入；包根、``qaiji.core`` 与 ``qaiji.exceptions``
 不导出它。``problems`` 为按报告顺序排列的不可修改字符串元组。
+``code`` 为诊断码，未指定时为 ``None``。``path`` 为问题位置，未指定时为空字符串。
 
 .. autoclass:: qaiji.core.program.ProgramValidationError
    :show-inheritance:
@@ -85,7 +86,8 @@ v1 保存 ``control_flow``，节点为 ``ProgramCall`` 或 ``ProgramIf``。
 深度 4 通过。深度 5 报 ``DEPTH``。
 v0 缺少权威控制树，不能认证该深度不变量。
 原生桥接接受 v1 的无条件调用序列。
-原生桥接以 ``CONTROL_FLOW_UNSUPPORTED`` 拒绝条件 v1。
+原生桥接拒绝条件 v1，抛出 ``ProgramValidationError``。
+该异常的 ``code`` 为 ``CONTROL_FLOW_UNSUPPORTED``，``path`` 为 ``/control_flow``。
 
 .. autoclass:: qaiji.core.program.ProgramCall
    :members:

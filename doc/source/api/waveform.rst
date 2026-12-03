@@ -21,7 +21,8 @@ L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.na
 参考采样函数：
 
 - ``sample_count(duration_ns, sample_rate_hz)`` 返回样本数
-  N = ``duration_ns · sample_rate_hz / 1e9``。
+  N = ``duration_ns · sample_rate_hz / 1e9``。两个参数须为正整数，否则诊断码为
+  ``DURATION`` 或 ``RATE``。N 须为整数，否则诊断码为 ``SAMPLE_COUNT``。
 - ``sample_envelope(envelope, duration_ns, sample_rate_hz)`` 按中点规则对单位幅度包络采样，
   返回 I 与 Q 两个序列。
 - ``sample_play(program, play, sample_rate_hz)`` 把一条 L1 ``Play`` 混频为实值实验室系样本。
@@ -29,6 +30,8 @@ L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.na
   静态相位是 ``frame_phase`` 的返回值，见 :doc:`/api/pulse`。
   ``play`` 带 ``dynamic`` 或在追踪帧上时，波形取决于运行时的变量。
   此时函数抛 ``WaveformContractError``，诊断码为 ``RUNTIME_VALUE``，路径为空。
+  ``program`` 不是 ``PulseProgramIR`` 时诊断码为 ``TYPE``。``play`` 不是该程序的指令时
+  诊断码为 ``PLAY_REF``。样本数不合法时，诊断码同 ``sample_count``。
 
 ``WaveformContractError`` 继承 ``QaijiIRError``，携带不可变的 ``WaveformDiagnostic`` 序列。
 每条诊断含 ``category``、``code``、``path`` 与 ``message``，``category`` 为 ``INVALID_WAVEFORM``。
@@ -62,7 +65,9 @@ L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.na
 根段使用空元组。``bit`` 必须是整数 0 或 1。
 分支树必须保留全部父前缀、兄弟与同深度叶段。
 同层段使用相同的事件序列。单条路径不得重复事件。
-三次测量形成 15 段。树的叶事件须与 L1 Acquire 顺序一致。
+三次测量形成 15 段。
+构造入口不比较叶事件与 L1 Acquire。``qaiji.core.invariants`` 的 ``check_waveform_events``
+与 ``check_cross_layer`` 检查树的叶事件与 L1 Acquire 顺序一致，见 :doc:`program`。
 0.1 字节以 ``SCHEMA`` 拒绝。新导出的波形身份随 schema 改变。
 每个段的 ``samples`` 按通道 ``id`` 升序列出，每项的样本为 f64le ``bytes``。
 ``time_origin_ns · sample_rate_hz`` 须为 1e9 的整数倍。

@@ -43,9 +43,11 @@
 
 页面顺序与 :doc:`/core-concepts/index` 一致：安装与快速开始之后，按层自底向上排列，
 然后是 P 侧层。L0 采样波形与 L1 脉冲层暂无入门页，接口见 :doc:`/api/waveform` 与 :doc:`/api/pulse`。
-T 执行轨迹层没有公开接口。
-L3 只有条件节点及其测量依赖，没有单独的入门页：条件的依赖边见 :doc:`semantics`，
-条件的读前写入与结果就绪检查见 :doc:`native-schedule`。
+T 层暂无入门页，接口见 :doc:`/api/trace`，概念见 :doc:`/core-concepts/trace`。
+L3 部分实现：含等值与谓词条件、经典变量与赋值、有界循环及其依赖。L3 没有单独的入门页。
+条件的依赖边见 :doc:`semantics`，条件的读前写入与结果就绪检查见 :doc:`native-schedule`。
+有界循环的入口是 :func:`qaiji.codec.parse_looped_qasm3`，循环类型见 :doc:`/api/core`。
+比特表达式与经典类型见 :doc:`/api/classical_expr`。
 
 .. toctree::
    :maxdepth: 2

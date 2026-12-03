@@ -2,7 +2,7 @@
 ========
 
 本页按「现象 → 排查」列出常见错误：安装与导入、OpenQASM 解析、约定自检、
-L2 原生调度认证和 L5 程序校验。P 层契约的检查级别与诊断见 :doc:`/core-concepts/physical`。
+L2 原生调度认证、L5 程序校验、循环电路与等价级别。P 层契约的检查级别与诊断见 :doc:`/core-concepts/physical`。
 文档构建本身的问题（Sphinx、Make、intersphinx）见 ``doc/README.md``
 的故障排查表。
 
@@ -181,3 +181,33 @@ cu3 与 Qiskit 的相位不一致
 输出错误则检查寄存器名、调用索引，以及该寄存器每一位是否被测量写入。
 程序 JSON 仅保存引用，不附带电路；校准和设备引用不参与该校验。
 完整示例见 :doc:`program`。
+
+读取循环电路的操作序列失败
+--------------------------
+
+**现象**：读取 :class:`qaiji.LoopedCircuit` 的 ``gates``，或把它传给 ``check_preservation``，
+抛出 :class:`qaiji.LoopNotExpandedError`。消息为
+``LoopedCircuit has no flat gate list; call expand() first`` 或
+``Expand the looped circuit before checking preservation``。
+
+**排查**：``parse_looped_qasm3`` 返回的容器保留循环结构，没有平坦操作序列。
+先调用 ``expand()``，再使用返回值的 ``circuit``。容器说明见 :doc:`/api/core`。
+
+请求的等价级别无法判定
+----------------------
+
+**现象**：``check_preservation`` 抛出 :class:`qaiji.UnsupportedEquivLevelError`，消息为
+``check_preservation cannot decide requested_level=ENTANGLEMENT``。
+
+**排查**：判决器不判定 ``ENTANGLEMENT``。请求 ``EXACT`` 或 ``UP_TO_PHASE``。
+判定 ``UP_TO_LOCAL`` 时，同时给出 ``region``。判决范围见 :doc:`semantics`。
+
+其他子包的异常
+--------------
+
+下列异常的条件与诊断码见对应接口页：
+
+- ``ClassicalTypeError``：见 :doc:`/api/classical_expr`。
+- ``TraceInputError``：见 :doc:`/api/trace`。
+- ``PulseContractError``：见 :doc:`/api/pulse`。
+- ``WaveformContractError``：见 :doc:`/api/waveform`。
