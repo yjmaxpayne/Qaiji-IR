@@ -6,6 +6,28 @@ git tags via `poetry-dynamic-versioning`.
 
 ## [Unreleased]
 
+## v0.8.1 (2026-12-03)
+
+This release changes only the documentation and the citation metadata. The code, the
+dependencies and the lock file are the same as in 0.8.0.
+
+### Docs
+
+- calibrate documentation against current code
+
+### Release notes
+
+- The README files and the concept pages describe the T layer as implemented. The T layer
+  provides trace and certificate contracts with checks. It does not collect traces from other
+  layers.
+- The README files and the L3 pages describe the classical features of 0.8.0: bit expressions,
+  one-bit variables, bit assignments, and bounded loops in `parse_looped_qasm3`.
+- The API pages describe certificate schema 1.1, `qaiji.pulse/0.2`, `qaiji.looped_circuit/0.2`
+  and `ProgramIRV1` (`qaiji.program.v1`).
+- New pages: the API page of `qaiji.core.classical_expr` and the concept page of the T layer.
+- The core API page lists `ClassicalVar`, `ClassicalAssign` and `FprocRegister`. These names
+  are exported only from `qaiji.core`.
+
 ## v0.8.0 (2026-12-02)
 
 ### Feat
