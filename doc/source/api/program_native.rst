@@ -7,6 +7,7 @@ L5 / L2 桥接接口
 :doc:`/getting-started/native-schedule`。
 
 ``bridge_program_native(program, kernels, bindings)`` 返回 ``ProgramNativeMap``。
+``program`` 可以是 ``ProgramIR``（v0）或 ``ProgramIRV1``。v1 只限无条件调用序列。
 ``kernels`` 按 ``kernel_ref``\ （内核引用）提供电路；``bindings`` 按从零开始的调用索引提供
 ``NativeBinding(schedule=..., config=...)``。即便多个调用使用同一电路，每次调用
 也必须有绑定并独立认证；没有声明输出的调用也必须认证。
@@ -15,7 +16,8 @@ L5 / L2 桥接接口
 --------------
 
 首先调用原有的 ``validate_program``，其 ``ProgramValidationError`` 保持原样且优先。
-随后检查映射与 Python 内置整数键，结构错误可抛 ``NativeInputError``。逐调用收集缺失绑定
+随后检查 v1 的控制树。控制树含 ``ProgramIf`` 时，抛出 ``ProgramValidationError``，
+``code`` 为 ``CONTROL_FLOW_UNSUPPORTED``。随后检查映射与 Python 内置整数键，结构错误可抛 ``NativeInputError``。逐调用收集缺失绑定
 或原生调度认证失败后，统一抛出 ``ProgramNativeValidationError``；不会返回部分成功输出。
 该异常继承 ``QaijiIRError``，``issues`` 为按调用顺序排列的 ``ProgramNativeIssue`` 元组。
 

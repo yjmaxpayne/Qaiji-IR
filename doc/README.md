@@ -15,9 +15,11 @@
 首次检出仓库后，安装项目与文档依赖：
 
 ```bash
-uv sync --group docs
+uv sync --locked --all-groups
 source .venv/bin/activate
 ```
+
+`uv sync` 默认精确同步。只写 `--group docs` 会卸载 tests 与 analysis 依赖组。
 
 检查当前环境中的工具：
 
@@ -78,6 +80,9 @@ make -C doc html SPHINXOPTS="-E -W --keep-going"
 
 `-E` 忽略已保存的 Sphinx 环境；HTML 目标已内置 `-a`，会输出全部页面。
 该重建不会删除输出目录中已废弃的文件；需要干净的输出树时使用下面的清理命令。
+
+`pyproject.toml` 也定义了 poe 任务：`uv run poe docs`、`uv run poe docs-doctest` 与
+`uv run poe docs-clean`。前两个任务不带 `-W --keep-going`。CI 的文档工作流带这两个选项。
 
 ## 运行文档测试
 

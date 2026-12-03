@@ -4,10 +4,10 @@ P 动力学接口
 公开入口为 ``qaiji.core.physical``。
 该入口包含 33 个类型与 20 个函数。
 这些名称不加入包根的 ``__all__``。
-P 层只依赖标准库、同层模块与基础异常。
+P 层只依赖标准库、同层模块、基础异常与私有的规范 JSON 模块 ``qaiji.core._codec``。
 
 相关页面：契约规格与检查边界见 :doc:`/core-concepts/physical`；示例见
-:doc:`/getting-started/physical`。
+:doc:`/getting-started/physical`。P 层输入的不变量检查 ``check_invariants`` 见 :doc:`program`。
 
 记录与异常
 ----------

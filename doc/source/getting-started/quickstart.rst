@@ -52,10 +52,10 @@ OpenQASM 往返
 支持边界
 --------
 
-编解码器只接受已登记的 OpenQASM 构件。输入含循环、脉冲语句或未登记的门时，
-编解码器抛出 :class:`qaiji.QaijiIRError` 的具体子类，不静默丢弃信息。
+编解码器只接受已登记的 OpenQASM 构件。``from_qasm3`` 与 ``parse_qasm3`` 的输入含循环、
+脉冲语句或未登记的门时，编解码器抛出 :class:`qaiji.QaijiIRError` 的具体子类，不静默丢弃信息。
 序列化输出总是 OpenQASM 3.0；OpenQASM 2.0 输入只作为兼容入口读取。
-完整的支持边界见 :doc:`/api/codec`。
+含有界循环的程序使用 :func:`qaiji.codec.parse_looped_qasm3` 解析。完整的支持边界见 :doc:`/api/codec`。
 
 保持性判决最小示例
 ------------------
@@ -88,3 +88,4 @@ OpenQASM 往返
 
 下一步：:doc:`native-schedule` 从 L2 开始，按层自底向上说明各层的接口。
 L2 是有入门页的最低层。L1 与 L0 的接口见 :doc:`/api/pulse` 与 :doc:`/api/waveform`。
+有界循环的类型见 :doc:`/api/core`。T 层轨迹与保持证书见 :doc:`/api/trace`。

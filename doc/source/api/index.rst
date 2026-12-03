@@ -19,12 +19,16 @@
    * - 模块
      - 层
      - 页面
-   * - ``qaiji.core``\ （核心类型也从包根导出）
+   * - ``qaiji.core``\ （核心类型也从包根导出。``ClassicalAssign``、``ClassicalVar``、
+       ``FprocRegister`` 只从 ``qaiji.core`` 导出）
      - 前端
      - :doc:`core`
    * - ``qaiji.codec``\ （``from_qasm3``、``to_qasm3`` 也从包根导出）
      - 前端
      - :doc:`codec`
+   * - ``qaiji.core.classical_expr``
+     - L3
+     - :doc:`classical_expr`
    * - ``qaiji.core.conventions``
      - 约定
      - :doc:`conventions`
@@ -55,6 +59,9 @@
    * - ``qaiji.core.trace``
      - T
      - :doc:`trace`
+   * - ``qaiji.core.invariants``
+     - 跨层
+     - :doc:`program`
    * - ``qaiji`` 与各子包
      - 通用
      - :doc:`exceptions`
@@ -65,7 +72,8 @@
 L3 没有独立的模块，它的接口分布在三个页面中：条件节点 :class:`qaiji.Conditional` 见
 :doc:`core`；条件的依赖边 ``build_dataflow_summary`` 见 :doc:`semantics`；
 条件读前写入与结果就绪的检查 ``validate_native_schedule`` 见 :doc:`native`。
-T 层没有公开接口。各层的实现状态见 :doc:`/core-concepts/architecture`。
+比特表达式、经典类型与求值见 :doc:`classical_expr`。
+T 层接口从 ``qaiji.core.trace`` 导入，见 :doc:`trace`。各层的实现状态见 :doc:`/core-concepts/architecture`。
 
 包根冻结导出
 ------------
@@ -105,6 +113,7 @@ T 层没有公开接口。各层的实现状态见 :doc:`/core-concepts/architec
 
    core
    codec
+   classical_expr
    conventions
    waveform
    pulse

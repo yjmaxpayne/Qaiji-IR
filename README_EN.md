@@ -32,7 +32,12 @@ from them.
   output to 3.0; text round trips preserve circuit equality. It supports 14 registered gate names,
   and expands 19 further standard gate names at parse time into serializable gates without adding
   `GateType` kinds. Register broadcasting, flattening of multiple quantum registers, and indexed
-  conditions on one-bit classical registers are supported. Out-of-scope constructs raise a
+  conditions on single bits of classical registers are supported. A condition can also be a bit
+  expression (`!`, `^`, `&`, `|`, 0 and 1, bits, and one-bit variables). The codec accepts one-bit
+  declarations with an initial value and bit assignments. `to_qasm3` writes them, rejects content
+  that it cannot write, and checks that the output reads back as an equal circuit.
+  `parse_looped_qasm3` parses bounded `for` loops, counter `while` loops, and `const int` bounds
+  into a `LoopedCircuit`. `from_qasm3` rejects loops. Out-of-scope constructs raise a
   specific `QaijiIRError` subclass instead of being silently discarded. See the
   [codec documentation](doc/source/api/codec.rst) for equivalence levels, the `cu3` phase
   difference, and broadcasting boundaries.
@@ -40,7 +45,8 @@ from them.
   ports, frames, and absolute-time instructions (`Play`, `ShiftPhase`, `Acquire`).
   `check_pulse_program` checks that an L1 program agrees with the L2 schedule it comes from. L0
   records real-valued DAC channels, segment samples, and transforms. `sample_play` gives reference
-  samples for one `Play`. Both layers have strict codecs and content identities and use only the
+  samples for one static `Play`. It rejects a `Play` on a tracked frame and a `Play` with a
+  dynamic parameter. Both layers have strict codecs and content identities and use only the
   standard library.
 - **L2 native schedules** (`qaiji.core.native`, `qaiji.core.program_native`): CZ-basis expansion
   and deterministic scheduling under explicit timing and resource configuration, strict JSON
@@ -52,15 +58,20 @@ from them.
   extracts measurement and conditional data flow, produces a structural-identity `sha256` content
   hash, and runs an R1–R4 verdict engine that decides whether position-wise correspondence, a
   CNOT/CX alias collapse, or folding a whole-turn rotation preserves operator semantics (`EXACT`
-  or `UP_TO_PHASE`). The layer does not depend on the OpenQASM parser.
+  or `UP_TO_PHASE`). With a region, it can also decide `UP_TO_LOCAL`. The layer does not depend on the OpenQASM parser.
 - **L5 programs** (`qaiji.core.program`): ordered quantum invocations, experiment metadata, result
   outputs, and strict JSON round trips. `compute_kernel_ref` derives kernel references with a fixed
   L4 recipe; `validate_program` authenticates circuits in the supplied table, checks measurement
-  writes for output registers, and reports all problems together.
+  writes for output registers, and reports all problems together. `ProgramIRV1`
+  (`qaiji.program.v1`) also keeps a control tree of calls and conditions.
 - **P continuous-evolution contract** (`qaiji.core.physical`): immutable problems, requests, and
   results; strict exchange with explicit array attachments; content identities for physical fields
   and execution policy; tiered checks for structure, capabilities, numerical conditions, and resource
   budgets. The P layer uses only the standard library and does not execute time evolution.
+- **T traces and preservation certificates** (`qaiji.core.trace`): value types and strict codecs
+  for trace logs, preservation certificates, and tolerance tables. `check_certificate`
+  recomputes each claim of a certificate independently. `verify_declared_limits` checks that the
+  declared limits of a certificate agree with the cited logs. The package does not produce traces.
 
 Executable tutorials: [L2 native scheduling](doc/source/getting-started/native-schedule.rst),
 [L4 semantic summaries](doc/source/getting-started/semantics.rst),
@@ -69,7 +80,8 @@ Executable tutorials: [L2 native scheduling](doc/source/getting-started/native-s
 
 **Scope**: the package does not execute shots or time evolution, provide a feedback runtime,
 emit ISA, materialize a whole L1 program as waveforms, or claim physical fidelity. Calibration and device-model references are
-passed through. The trace (T) layer has no public interface yet.
+passed through. The trace (T) layer provides trace and certificate contracts with checks. It does not collect
+traces from other layers.
 The P layer provides exchange and checking contracts. Consumers implement solvers and hardware
 adapters themselves.
 

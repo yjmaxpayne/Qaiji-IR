@@ -62,6 +62,12 @@ region 标识与带 region 的标注见 :doc:`region`。
 规范摘要与内容哈希
 ------------------
 
+摘要版本由电路内容决定。不含经典变量声明、经典赋值与谓词条件的电路使用
+``SUMMARY_SCHEMA_VERSION``\ （``qaiji.semantic_summary.v0``），摘要中没有 ``classical_vars``。
+其余电路使用 ``qaiji.semantic_summary.v1``，摘要总是含 ``classical_vars``。
+v1 的常量 ``SUMMARY_SCHEMA_CLASSICAL`` 定义在 ``qaiji.core.semantics.summary``，
+不在 ``qaiji.core.semantics`` 的 ``__all__`` 中。
+
 .. autodata:: qaiji.core.semantics.SUMMARY_SCHEMA_VERSION
 
 .. autodata:: qaiji.core.semantics.GATE_COVERAGE_TOTAL

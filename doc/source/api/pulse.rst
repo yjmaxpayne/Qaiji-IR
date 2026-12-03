@@ -2,10 +2,11 @@ L1 脉冲接口
 ===========
 
 从 ``qaiji.core.pulse`` 显式导入。包根与 ``qaiji.core`` 不导出这些名称。
-本包只依赖标准库、``qaiji.exceptions``、``qaiji.core._codec`` 与 L2 原生调度层 ``qaiji.core.native``。
+本包只依赖标准库、``qaiji.exceptions``、``qaiji.core._codec``、经典表达式模块
+``qaiji.core.classical_expr`` 与 L2 原生调度层 ``qaiji.core.native``。
 
 相关页面：层的角色、规则与边界见 :doc:`/core-concepts/pulse`。L2 输入见 :doc:`native`。
-L0 采样见 :doc:`waveform`。
+L0 采样见 :doc:`waveform`。跨层不变量检查 ``check_invariants`` 见 :doc:`program`。
 
 入口与异常
 ----------
@@ -34,6 +35,28 @@ L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多�
   也不比较 ``Play`` 的相位。
 * 对 ``Assign`` 与 extern 读取，只检查 ``source`` 是否在范围内，不检查它的归属。
 * 相位变量在时刻 0 的值定义为 0。目标必须在首次使用前把它置为 0，本函数不能验证这一点。
+* L2 没有经典特性时，不检查 L1 变量的来源与取值。
+* 过深的表达式可能抛出 ``RecursionError``。
+
+字段宽度
+--------
+
+``FieldSpec(width, modular=False)`` 描述目标的一个脉冲字段：位宽与是否取模。
+``width`` 不是不小于 1 的整数，或 ``modular`` 不是布尔值时，诊断码为 ``FIELD_SPEC``。
+
+``check_field_widths(program, fields)`` 检查经典变量能否写入目标的脉冲字段。
+检查对象是带 ``dynamic`` 的 ``Play`` 与追踪帧的相位变量。每个用途依次检查：
+
+1. ``fields`` 描述了该字段。``phase`` 字段须描述为取模字段。
+2. 变量声明宽度等于字段宽度。比特的宽度为 1。
+3. 取模字段不做值域检查，函数把该用途的路径记入返回值。
+4. ``amplitude`` 的变量值域按小数位换算后落在 [-1, 1]。``frequency`` 与 ``envelope``
+   的变量值域落在 ``table`` 的下标范围内。
+
+函数返回取模用途的 JSON Pointer 路径元组。程序没有经典段时返回空元组。
+检查失败时抛出 ``PulseContractError``，类别为 ``INVALID_PROGRAM``。
+字段未描述或 ``phase`` 描述为非取模时，诊断码为 ``FIELD_SPEC``。
+宽度不等时为 ``FIELD_WIDTH``。值域无法证明在范围内时为 ``FIELD_RANGE``。
 
 ``dump_pulse_program(program)`` 返回规范字节。``load_pulse_program(data)`` 严格解码字节，
 再经构造入口检查全部不变量。``pulse_program_id(program)`` 返回内容身份
@@ -63,6 +86,10 @@ L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多�
 下列记录均不可修改、采用 ``slots``、仅接受关键字参数，且不可哈希。
 时间为整数 ns，频率为整数 Hz，相位为 rad，幅度为无量纲值，范围 [-1, 1]。
 ``PulseProgramIR.schema`` 的默认值为 ``PULSE_SCHEMA``\ （``qaiji.pulse/0.1``）。
+程序带经典段 ``classical``，或任一 ``Play`` 带 ``dynamic`` 时，须使用 ``qaiji.pulse/0.2``。
+该字面量的常量不在 ``qaiji.core.pulse`` 的 ``__all__`` 中。
+不含经典特性的程序写 ``qaiji.pulse/0.2`` 时，诊断码为 ``NON_CANONICAL``。
+其他 schema 不符时，诊断码为 ``SCHEMA``。
 
 .. list-table:: 公开记录字段（构造时均仅接受关键字参数）
    :header-rows: 1
@@ -77,13 +104,22 @@ L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多�
    * - ``Envelope``
      - ``shape``, ``rel_sigma``, ``beta_ns``
    * - ``Play``
-     - ``frame``, ``start_ns``, ``duration_ns``, ``envelope``, ``amplitude``, ``phase_rad``, ``condition_id``, ``source``
+     - ``frame``, ``start_ns``, ``duration_ns``, ``envelope``, ``amplitude``, ``phase_rad``, ``condition_id``, ``source``, ``dynamic``
    * - ``ShiftPhase``
      - ``frame``, ``at_ns``, ``delta_rad``, ``origin``, ``condition_id``, ``source``
    * - ``Acquire``
      - ``port``, ``start_ns``, ``duration_ns``, ``event_id``, ``condition_id``
    * - ``PulseProgramIR``
-     - ``source_schedule_ref``, ``ports``, ``frames``, ``instructions``, ``conditions``, ``end_ns``, ``schema``
+     - ``source_schedule_ref``, ``ports``, ``frames``, ``instructions``, ``conditions``, ``end_ns``,
+       ``classical``, ``schema``
+   * - ``DynamicParam``
+     - ``field``, ``var``, ``table``
+   * - ``ClassicalSection``
+     - ``vars``, ``ops``, ``tracked_frames``, ``predicates``
+   * - ``ReadFproc``
+     - ``at_ns``, ``dest``, ``fproc``, ``source``
+   * - ``Assign``
+     - ``at_ns``, ``dest``, ``expr``, ``source``
    * - ``PulseDiagnostic``
      - ``category``, ``code``, ``path``, ``message``
 
@@ -92,6 +128,8 @@ L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多�
 其 ``targets`` 必须恰为 CZ 的两个比特，顺序不限。
 ``flux`` 与 ``coupler_flux`` 保留目标子集规则，帧载频必须为零。
 ``Envelope.shape`` 取 ``constant``、``gaussian`` 或 ``drag``。
+``DynamicParam.field`` 取 ``phase``、``amplitude``、``frequency`` 或 ``envelope``，
+其他值的诊断码为 ``DYNAMIC_PARAM``。
 ``ShiftPhase.origin`` 取 ``gate``\ （来自 Z 或 RZ）或 ``correction``\ （来自 CZ）。
 
 独立端口资源映射
