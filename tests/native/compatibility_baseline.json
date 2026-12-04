@@ -123,7 +123,7 @@
   "frozen_sources": {
     "src/qaiji/__init__.py": "93fc5646dd76bb1e18e35e861df09811aca3d798bf793deea330393710693667",
     "src/qaiji/codec/__init__.py": "cbe4e75bc1024e24075ba1f7909871438e78d2b93205cc8f08b9430654fbb670",
-    "src/qaiji/codec/qasm3.py": "07ae892e3d284d0a1c68b1c884d3ac50aaa74a1fbd2a1e07f665c5fe898f373b",
+    "src/qaiji/codec/qasm3.py": "22feba55e1eb92b137f1f9f9dd812d1f04fb2166183374f1a506ef5c249d3175",
     "src/qaiji/constants.py": "c38d491059de235ae71c4351e9dc355a87b6eb450fe46c8a46055f0c365aadd0",
     "src/qaiji/core/__init__.py": "af33db4a43be455b0394cde31526b9506e3574a2043bf3b26cf921c00bd3ea19",
     "src/qaiji/core/circuit.py": "c1fe253318311e4044a797a25d2882d114cd82e50341b308aaf530a473cdef44",
@@ -1262,6 +1262,27 @@
         "src/qaiji/codec/qasm3.py": {
           "before": "982a7ab8da7602d0f86f1627cfa4cb25dbb1ef79cb4181e89b9ef918be9ac344",
           "after": "07ae892e3d284d0a1c68b1c884d3ac50aaa74a1fbd2a1e07f665c5fe898f373b"
+        }
+      }
+    },
+    {
+      "id": "L10-22",
+      "kind": "extend",
+      "surface": "Source origins of loop-expanded programs in parse_looped_qasm3",
+      "decision": "Keep the origins that the looped parse already computes for its flat validation circuit, and add ParsedLoopedQasm3.expand(). No public name is added; the origins field stays out of == and repr. No existing expectation changed",
+      "before": "ParsedLoopedQasm3 had only circuit and declared_version. A consumer of parse_looped_qasm3 got no origins for the expanded operations.",
+      "after": "ParsedLoopedQasm3 also has origins, aligned with the expanded operations. ParsedLoopedQasm3.expand() returns a ParsedQasm3 for the expanded circuit and the provenance of LoopedCircuit.expand(). Each loop body operation has the origin of its body statement in every iteration; operations outside loops have the origins that parse_qasm3 gives. A length mismatch raises ValueError.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/codec/test_looped_origins.py::test_loop_free_expand_equals_strict_parse",
+        "tests/codec/test_looped_origins.py::test_body_origins_repeat_per_iteration",
+        "tests/codec/test_looped_origins.py::test_origins_stay_out_of_looped_equality",
+        "tests/test_public_api.py::test_public_exports_are_the_exact_contract"
+      ],
+      "sources": {
+        "src/qaiji/codec/qasm3.py": {
+          "before": "07ae892e3d284d0a1c68b1c884d3ac50aaa74a1fbd2a1e07f665c5fe898f373b",
+          "after": "22feba55e1eb92b137f1f9f9dd812d1f04fb2166183374f1a506ef5c249d3175"
         }
       }
     }

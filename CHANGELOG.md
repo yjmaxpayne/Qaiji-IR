@@ -6,6 +6,10 @@ git tags via `poetry-dynamic-versioning`.
 
 ## [Unreleased]
 
+### Feat
+
+- **codec**: keep source origins through loop expansion
+
 ## v0.8.1 (2026-12-03)
 
 This release changes only the documentation and the citation metadata. The code, the

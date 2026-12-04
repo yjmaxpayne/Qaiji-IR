@@ -157,7 +157,7 @@
     },
     "compatibility_baseline": {
       "path": "tests/native/compatibility_baseline.json",
-      "sha256": "f6397ec4e783c22691d347e3c79c0c444301ff8f41b6c329906190d7fa1b2cca"
+      "sha256": "74c63a225f1226eedf262ed89c360f85ddb66c9ded35a849b6f5ab7581e6f1e1"
     },
     "kernel_ref_cases": [
       {
@@ -178,7 +178,7 @@
   "source_digests": {
     "src/qaiji/__init__.py": "93fc5646dd76bb1e18e35e861df09811aca3d798bf793deea330393710693667",
     "src/qaiji/codec/__init__.py": "cbe4e75bc1024e24075ba1f7909871438e78d2b93205cc8f08b9430654fbb670",
-    "src/qaiji/codec/qasm3.py": "07ae892e3d284d0a1c68b1c884d3ac50aaa74a1fbd2a1e07f665c5fe898f373b",
+    "src/qaiji/codec/qasm3.py": "22feba55e1eb92b137f1f9f9dd812d1f04fb2166183374f1a506ef5c249d3175",
     "src/qaiji/constants.py": "c38d491059de235ae71c4351e9dc355a87b6eb450fe46c8a46055f0c365aadd0",
     "src/qaiji/core/__init__.py": "af33db4a43be455b0394cde31526b9506e3574a2043bf3b26cf921c00bd3ea19",
     "src/qaiji/core/circuit.py": "c1fe253318311e4044a797a25d2882d114cd82e50341b308aaf530a473cdef44",
