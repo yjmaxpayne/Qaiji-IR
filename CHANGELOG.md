@@ -6,9 +6,21 @@ git tags via `poetry-dynamic-versioning`.
 
 ## [Unreleased]
 
+## v0.8.2 (2026-12-05)
+
 ### Feat
 
 - **codec**: keep source origins through loop expansion
+
+### Release notes
+
+- `ParsedLoopedQasm3.expand()` returns the expanded program as a `ParsedQasm3` and the
+  provenance of each operation. The origins align with the expanded operations. Each loop
+  body operation keeps the source position of its body statement in every iteration.
+- `ParsedLoopedQasm3` has a new `origins` field. It does not take part in equality.
+- A program without loops gives the same circuit and origins as `parse_qasm3`.
+- This release adds or removes no public name. Existing results of `parse_qasm3`,
+  `parse_looped_qasm3(...).circuit` and `LoopedCircuit.expand()` do not change.
 
 ## v0.8.1 (2026-12-03)
 
