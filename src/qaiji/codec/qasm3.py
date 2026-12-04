@@ -48,6 +48,7 @@ from qaiji.core.loop import (
     LoopIndex,
     MeasureTemplate,
     Operation,
+    OperationProvenance,
     SourceSpan,
 )
 from qaiji.exceptions import (
@@ -184,9 +185,10 @@ class ParsedQasm3:
 
 @dataclass(frozen=True)
 class ParsedLoopedQasm3:
-    """``parse_looped_qasm3`` 的产物：保留有界循环的电路，加上声明的版本。
+    """``parse_looped_qasm3`` 的产物：保留有界循环的电路、声明的版本与展开后的源码旁表。
 
-    ``declared_version`` 是版本头原文，缺头为 ``None``。
+    ``declared_version`` 是版本头原文，缺头为 ``None``。``origins`` 不进入 ``==`` 与 ``repr``。
+    :meth:`expand` 返回带旁表的展开结果。
 
     Example:
         >>> parsed = parse_looped_qasm3("qubit[2] q; for int i in [0:1] { x q[i]; }")
@@ -196,6 +198,30 @@ class ParsedLoopedQasm3:
 
     circuit: LoopedCircuit
     declared_version: str | None
+    origins: tuple[OperationOrigin, ...] = field(default=(), compare=False, repr=False)
+    """与展开后的操作逐位对齐的源码旁表。循环体的操作每一轮都带体语句的 origin。"""
+
+    def expand(self) -> tuple[ParsedQasm3, tuple[OperationProvenance, ...]]:
+        """展开全部循环，返回带源码旁表的解析结果与逐项来源。
+
+        循环外的操作带 ``parse_qasm3`` 给出的 origin。循环体的操作每一轮都带体语句的 origin，
+        语句序号是循环语句的序号。
+
+        Returns:
+            展开后的 ``ParsedQasm3``，以及与其 ``circuit.gates`` 对齐的来源。
+
+        Raises:
+            ValueError: ``origins`` 的长度与展开后的操作数不等，例如自建本记录时没有给出旁表。
+                ``LoopedCircuit.expand`` 抛出的异常原样传出。
+        """
+        expanded = self.circuit.expand()
+        count = len(expanded.circuit.gates)
+        if len(self.origins) != count:
+            raise ValueError(
+                f"origins has {len(self.origins)} entries for {count} expanded operations"
+            )
+        parsed = ParsedQasm3(expanded.circuit, self.origins, self.declared_version)
+        return parsed, expanded.provenance
 
 
 @dataclass
@@ -1772,7 +1798,7 @@ def parse_looped_qasm3(src: str) -> ParsedLoopedQasm3:
         src: OpenQASM 3 源码，版本头可缺省。
 
     Returns:
-        保留循环节点的电路，以及声明的版本。
+        保留循环节点的电路、声明的版本，以及与展开后的操作对齐的源码旁表。
 
     Raises:
         Qasm3ParseError: 语法错误、版本不受支持、表达式嵌套过深，或整数无法写成十进制。
@@ -1837,7 +1863,9 @@ def _parse_source(src: str, *, allow_loops: bool = False) -> ParsedQasm3 | Parse
     if state.circuit is None:
         _raise_unsupported(program, "qubit declaration", "program has no qubit declaration")
     if allow_loops:
-        return ParsedLoopedQasm3(_looped_circuit(state, state.circuit), program.version)
+        # 校验用的平坦电路逐轮实例化循环体，所以旁表已与展开后的操作逐位对齐。
+        looped = _looped_circuit(state, state.circuit)
+        return ParsedLoopedQasm3(looped, program.version, tuple(state.origins))
     return ParsedQasm3(state.circuit, tuple(state.origins), program.version)
 
 
