@@ -129,12 +129,14 @@ TRACE_PUBLIC_NAMES = {
     "TraceSource",
     "check_certificate",
     "dump_certificate",
+    "dump_integer_sequence",
     "dump_tolerances",
     "dump_trace_log",
     "load_certificate",
     "load_tolerances",
     "load_trace_log",
     "numerical_verdict_of",
+    "sequence_delta",
     "verify_declared_limits",
 }
 
