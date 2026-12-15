@@ -13,7 +13,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any
 
-from qaiji.core.trace.codec import _LADDER, dump_trace_log, load_tolerances
+from qaiji.core.trace.codec import (
+    _LADDER,
+    _SEQUENCE_KIND,
+    _integers,
+    _sequence_of,
+    dump_trace_log,
+    load_tolerances,
+)
 from qaiji.core.trace.model import (
     _DECIDABLE_LEVELS,
     _LEGACY_CERTIFICATE_SCHEMA,
@@ -67,6 +74,7 @@ def _comparison_codes(
     logs: Mapping[str, TraceLog],
     program_ref: str,
     verdicts: dict[str, str],
+    documents: Mapping[str, bytes] | None,
 ) -> set[str]:
     """返回一项比较的引用、配对、证据与判决失败码。
 
@@ -98,7 +106,7 @@ def _comparison_codes(
         codes.add("EVIDENCE_INCOMPLETE")
     if "INPUT_MISMATCH" in codes:
         return codes
-    delta = _recomputed_delta(comparison, sides)
+    delta = _recomputed_delta(comparison, sides, documents)
     if delta is None:
         return codes | {"VERDICT_MISMATCH"}
     verdicts[comparison.name] = _verdict_of(comparison, delta)
@@ -155,12 +163,19 @@ def _exclusion_codes(
     return set()
 
 
-def _recomputed_delta(comparison: Comparison, sides: list[TraceLog]) -> float | None:
-    """由比较的两侧计算差值；无法计算时返回 None。"""
+def _recomputed_delta(
+    comparison: Comparison, sides: list[TraceLog], documents: Mapping[str, bytes] | None
+) -> float | None:
+    """由比较的两侧计算差值；无法计算时返回 None。
+
+    ``emission_cycles`` 与 ``branch_sequence`` 由两侧的整数序列文档重算。
+    """
     if comparison.kind == "same_layer":
         return 0.0 if len(sides) == 1 else 1.0
     if len(sides) != 2:
         return None
+    if comparison.name in _LEGACY_FORBIDDEN_COMPARISONS:
+        return _sequence_sides_delta(comparison.name, sides, documents)
     if comparison.name == "branch_weights":
         weights = [
             {e.id: e.path_weight or 0.0 for e in s.events if e.kind == "branch"} for s in sides
@@ -175,6 +190,60 @@ def _recomputed_delta(comparison: Comparison, sides: list[TraceLog]) -> float | 
     if values[0] is None or values[1] is None:
         return None
     return abs(values[0] - values[1])
+
+
+def sequence_delta(name: str, first: Iterable[int], second: Iterable[int]) -> float | None:
+    """按比较名计算两个整数序列的差值。
+
+    ``emission_cycles`` 取逐元素差的最大绝对值，两序列都为空时为 0.0；
+    长度不等时无定义，返回 None。``branch_sequence`` 取逐位置不一致个数加长度差。
+
+    Args:
+        name: ``emission_cycles`` 或 ``branch_sequence``。
+        first: 一侧的整数序列。
+        second: 另一侧的整数序列。
+
+    Returns:
+        差值；``emission_cycles`` 两序列长度不等时为 None。
+
+    Raises:
+        TraceInputError: 比较名不是上述两者之一，或有元素不是 ``int``（``bool`` 不算）。
+    """
+    if name not in _LEGACY_FORBIDDEN_COMPARISONS:
+        raise TraceInputError(f"sequence delta is defined only for {_LEGACY_FORBIDDEN_COMPARISONS}")
+    a, b = _integers(first), _integers(second)
+    if name == "emission_cycles":
+        if len(a) != len(b):
+            return None
+        return float(max((abs(x - y) for x, y in zip(a, b, strict=True)), default=0))
+    return float(sum(x != y for x, y in zip(a, b, strict=False)) + abs(len(a) - len(b)))
+
+
+def _sequence_sides_delta(
+    name: str, sides: list[TraceLog], documents: Mapping[str, bytes] | None
+) -> float | None:
+    """由两侧 ``o:<name>`` 事件引用的整数序列文档重算差值。
+
+    任一文档不可用，或差值超出 float 范围时，返回 None。
+    """
+    if documents is None:
+        return None
+    sequences = []
+    for side in sides:
+        event = next((e for e in side.events if e.id == f"o:{name}"), None)
+        if event is None:
+            return None
+        data = _fetch(event.result_digest or "", documents)
+        if isinstance(data, str):
+            return None
+        try:
+            sequences.append(_sequence_of(data))
+        except TraceInputError:
+            return None
+    try:
+        return sequence_delta(name, *sequences)
+    except OverflowError:
+        return None
 
 
 def _verdict_of(comparison: Comparison, delta: float) -> str:
@@ -239,12 +308,25 @@ def _population(definition: Mapping[str, Any], document: bytes) -> float:
     return total
 
 
+def _sequence_codes(event: TraceEvent, document: bytes) -> set[str]:
+    """核对整数序列文档可解码，且事件值等于序列长度；不符时返回 ``OBSERVATION_MISMATCH``。"""
+    try:
+        values = _sequence_of(document)
+    except TraceInputError:
+        return {"OBSERVATION_MISMATCH"}
+    if event.value != len(values):
+        return {"OBSERVATION_MISMATCH"}
+    return set()
+
+
 def _observation_codes(
     event: TraceEvent, log: TraceLog, documents: Mapping[str, bytes] | None
 ) -> set[str]:
     """返回一个可观测事件的文档失败码与观测失败码。
 
-    先处理定义，再处理叶文档；每份文档先算哈希，再解析。
+    先处理定义，再处理叶文档；每份文档先算哈希，再解析。事件 id 为
+    ``o:emission_cycles`` 或 ``o:branch_sequence`` 时，引用的文档须是整数序列文档；
+    其他事件不得引用整数序列文档。
     """
     if documents is None:
         return {"DOCUMENT_MISSING"}
@@ -253,6 +335,14 @@ def _observation_codes(
         return {definition}
     try:
         tree = json.loads(definition)
+    except _DOCUMENT_ERRORS:
+        return {"OBSERVATION_MISMATCH"}
+    sequence = event.id[2:] in _LEGACY_FORBIDDEN_COMPARISONS
+    if sequence != (isinstance(tree, dict) and tree.get("kind") == _SEQUENCE_KIND):
+        return {"OBSERVATION_MISMATCH"}
+    if sequence:
+        return _sequence_codes(event, definition)
+    try:
         leaves = {key: _fetch(digest, documents) for key, digest in tree["leaves"]}
     except _DOCUMENT_ERRORS:
         return {"OBSERVATION_MISMATCH"}
@@ -353,7 +443,9 @@ def check_certificate(
         if e.kind == "observable"
     }
     for comparison in certificate.comparisons:
-        codes |= _comparison_codes(comparison, logs, certificate.program_ref, verdicts)
+        codes |= _comparison_codes(
+            comparison, logs, certificate.program_ref, verdicts, result_documents
+        )
         for ref in comparison.evidence_refs:
             if ref in observed:
                 codes |= _observation_codes(observed[ref][1], observed[ref][0], result_documents)

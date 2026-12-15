@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """T 层：轨迹日志、保持证书、容差表的值类型、规范编解码与证书检查器。"""
 
-from qaiji.core.trace.check import check_certificate, verify_declared_limits
+from qaiji.core.trace.check import check_certificate, sequence_delta, verify_declared_limits
 from qaiji.core.trace.codec import (
     dump_certificate,
+    dump_integer_sequence,
     dump_tolerances,
     dump_trace_log,
     load_certificate,
@@ -50,11 +51,13 @@ __all__ = [
     "TraceSource",
     "check_certificate",
     "dump_certificate",
+    "dump_integer_sequence",
     "dump_tolerances",
     "dump_trace_log",
     "load_certificate",
     "load_tolerances",
     "load_trace_log",
     "numerical_verdict_of",
+    "sequence_delta",
     "verify_declared_limits",
 ]

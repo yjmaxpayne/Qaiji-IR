@@ -55,6 +55,32 @@ T 层轨迹与保持证书接口
 检查器只判决 ``EXACT`` 与 ``UP_TO_PHASE`` 两个符号级别。
 其他级别不抛出异常，检查器返回失败码 ``SYMBOLIC_LEVEL_UNDECIDABLE``。
 
+整数序列观测
+------------
+
+``emission_cycles`` 与 ``branch_sequence`` 比较的证据是整数序列，不是布居。
+两侧的 ``o:emission_cycles`` 或 ``o:branch_sequence`` 事件经 ``result_digest``
+引用一份 ``integer_sequence`` 文档。
+``dump_integer_sequence`` 输出该文档的规范 JSON 字节，
+形如 ``{"kind":"integer_sequence","values":[...]}``。
+元素须为 ``int``，``bool`` 与浮点数被拒收。事件值须等于序列长度。
+
+检查器按事件 id 区分文档种类，规则如下：
+
+1. 这两个事件须引用整数序列文档，其他可观测事件不得引用它。违反时返回 ``OBSERVATION_MISMATCH``。
+2. 整数序列文档不做布居重算。
+   文档无法解码、元素不是 ``int`` 或事件值不等于长度时，返回 ``OBSERVATION_MISMATCH``。
+3. 两个比较的差值由两侧文档重算，算法由 ``sequence_delta`` 给出：
+
+   - ``emission_cycles`` 取逐元素差的最大绝对值，两序列都为空时为 0。
+     长度不等时差值无定义。
+   - ``branch_sequence`` 取逐位置不一致的个数，加两序列的长度差。
+
+4. 差值无法重算时返回 ``VERDICT_MISMATCH``。
+   原因可以是文档缺失、文档无法解码、长度不等或差值超出 float 范围。
+
+这两个比较的容差为 0。发证方须调用同一个 ``sequence_delta`` 计算证书中的差值。
+
 边界声明检查
 ------------
 

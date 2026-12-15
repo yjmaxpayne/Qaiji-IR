@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from qaiji.core._codec import canonical_json, f64_to_hex
@@ -307,3 +307,50 @@ def load_tolerances(data: bytes) -> ToleranceTable:
         )
 
     return _decode(build)
+
+
+# --- 整数序列观测文档 -------------------------------------------------------------
+
+_SEQUENCE_KIND = "integer_sequence"
+
+
+def _integers(values: Any) -> tuple[int, ...]:
+    """返回元素都是 ``int`` 的元组；``bool`` 不算 ``int``。
+
+    Raises:
+        TraceInputError: ``values`` 不可迭代，或有元素不是 ``int``。
+    """
+    try:
+        items = tuple(values)
+    except TypeError:
+        raise TraceInputError(f"integer sequence must be iterable, got {values!r}") from None
+    if not all(type(item) is int for item in items):
+        raise TraceInputError(f"integer sequence must hold only int values, got {items!r}")
+    return items
+
+
+def dump_integer_sequence(values: Iterable[int]) -> bytes:
+    """把整数序列编码为 ``integer_sequence`` 观测文档的规范 JSON 字节。
+
+    Raises:
+        TraceInputError: ``values`` 不可迭代，或有元素不是 ``int``（``bool`` 不算）。
+    """
+    return canonical_json({"kind": _SEQUENCE_KIND, "values": list(_integers(values))})
+
+
+def _sequence_of(data: bytes) -> tuple[int, ...]:
+    """解码 ``integer_sequence`` 观测文档，返回其中的整数序列。
+
+    Raises:
+        TraceInputError: 字节不是 JSON 对象、种类不是 ``integer_sequence``，
+            或有元素不是 ``int``。
+    """
+    try:
+        tree = json.loads(data)
+    except ValueError:
+        raise TraceInputError("integer sequence document is not JSON") from None
+    if not isinstance(tree, dict) or tree.get("kind") != _SEQUENCE_KIND:
+        raise TraceInputError(f"document kind must be {_SEQUENCE_KIND!r}")
+    if not isinstance(tree.get("values"), list):
+        raise TraceInputError("integer sequence document must hold a values list")
+    return _integers(tree["values"])
