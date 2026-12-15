@@ -6,6 +6,25 @@ git tags via `poetry-dynamic-versioning`.
 
 ## [Unreleased]
 
+## v0.8.3 (2026-12-15)
+
+### Fix
+
+- **trace**: check emission and branch sequence comparisons from integer sequence documents
+
+### Release notes
+
+- The cross-layer comparisons `emission_cycles` and `branch_sequence` now take their
+  evidence from `integer_sequence` documents. Before this release the checker recomputed
+  their events as basis populations, so no certificate with non-zero cycles could pass.
+- The checker recomputes the delta from the two side documents. `emission_cycles` is the
+  largest absolute per-pulse difference. `branch_sequence` is the number of positions that
+  differ plus the length difference.
+- Two public names are new in `qaiji.core.trace`: `dump_integer_sequence` writes the
+  document, and `sequence_delta` gives the delta. Issuers call the same `sequence_delta`.
+- The certificate schema, the tolerance rules, `verify_declared_limits`, `branch_weights`
+  and the population observations do not change. No public name is removed.
+
 ## v0.8.2 (2026-12-05)
 
 ### Feat
