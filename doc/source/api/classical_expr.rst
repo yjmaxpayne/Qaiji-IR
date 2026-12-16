@@ -1,7 +1,8 @@
 经典表达式接口
 ==============
 
-从 ``qaiji.core.classical_expr`` 显式导入。包根与 ``qaiji.core`` 不导出这些名称。
+从 ``qaiji.core.classical_expr`` 显式导入。包根不导出这些名称。
+``qaiji.core`` 只导出其中的 ``FprocRegister``。
 本模块只依赖标准库与 ``qaiji.exceptions``。
 
 本模块定义 L3 经典表达式的类型、节点、类型推导、参照求值、区间分析与能力查询。

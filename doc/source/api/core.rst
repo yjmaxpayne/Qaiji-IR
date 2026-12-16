@@ -5,6 +5,7 @@
 （``SINGLE_QUBIT_GATES`` 等）只从 ``qaiji.core`` 导出。``ClassicalVar``、``ClassicalAssign``、
 ``FprocRegister`` 也只从 ``qaiji.core`` 导出。``MAX_LOOP_ITERATIONS`` 是
 ``qaiji.core.loop`` 的模块常量，不在该模块的 ``__all__`` 中。
+``ClassicalAssignTemplate`` 只从 ``qaiji.core.loop`` 导出。
 
 ``qaiji.core`` 定义电路级 IR 的量子与经典值对象。它是 L5、L4、L2 共用的前端对象模型；
 L3 的条件节点 ``Conditional`` 也在本页。节点保持输入顺序；``Gate`` 与经典节点不可变，

@@ -46,8 +46,10 @@ from them.
   `check_pulse_program` checks that an L1 program agrees with the L2 schedule it comes from. L0
   records real-valued DAC channels, segment samples, and transforms. `sample_play` gives reference
   samples for one static `Play`. It rejects a `Play` on a tracked frame and a `Play` with a
-  dynamic parameter. Both layers have strict codecs and content identities and use only the
-  standard library.
+  dynamic parameter. An optional L1 classical section (`ClassicalSection`) declares classical
+  variables and records `ReadFproc` and `Assign` in time order. `check_field_widths` checks that
+  a variable width fits the target pulse field. Both layers have strict codecs and content
+  identities and use only the standard library.
 - **L2 native schedules** (`qaiji.core.native`, `qaiji.core.program_native`): CZ-basis expansion
   and deterministic scheduling under explicit timing and resource configuration, strict JSON
   round trips, and independent source, rule, matrix, and timing validation. `qubic_mapping`
@@ -71,7 +73,8 @@ from them.
 - **T traces and preservation certificates** (`qaiji.core.trace`): value types and strict codecs
   for trace logs, preservation certificates, and tolerance tables. `check_certificate`
   recomputes each claim of a certificate independently. `verify_declared_limits` checks that the
-  declared limits of a certificate agree with the cited logs. The package does not produce traces.
+  declared limits of a certificate agree with the cited logs. `dump_integer_sequence` encodes
+  integer-sequence observations. The package does not produce traces.
 
 Executable tutorials: [L2 native scheduling](doc/source/getting-started/native-schedule.rst),
 [L4 semantic summaries](doc/source/getting-started/semantics.rst),

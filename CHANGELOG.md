@@ -6,6 +6,23 @@ git tags via `poetry-dynamic-versioning`.
 
 ## [Unreleased]
 
+## v0.8.4 (2026-12-17)
+
+### Docs
+
+- correct statements that the classical fusion features changed
+
+### Release notes
+
+- This release changes documentation only. The code, the schemas and the public names do
+  not change.
+- The API pages now state that `qaiji.core` exports `FprocRegister`, and that
+  `ClassicalAssignTemplate` comes only from `qaiji.core.loop`.
+- The pulse page lists the classical section checks and their diagnostic codes:
+  `FPROC_SOURCE`, `UNUSED_VAR` and `CONDITION_PHASE`.
+- The READMEs name the L1 classical section, `check_field_widths` and
+  `dump_integer_sequence`.
+
 ## v0.8.3 (2026-12-15)
 
 ### Fix

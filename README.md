@@ -39,6 +39,8 @@
   （`Play`、`ShiftPhase`、`Acquire`），`check_pulse_program` 检查 L1 程序与生成它的 L2 调度一致。
   L0 记录实值 DAC 通道、分段样本与变换。`sample_play` 只给出静态 `Play` 的参考采样，
   拒收追踪帧上的 `Play` 与含动态参数的 `Play`。
+  L1 的可选经典段（`ClassicalSection`）声明经典变量，按时间记录 `ReadFproc` 与 `Assign`；
+  `check_field_widths` 检查变量宽度能否写入目标脉冲字段。
   两层都有严格的编解码与内容身份，只使用标准库。
 - **L2 原生调度**（`qaiji.core.native`、`qaiji.core.program_native`）：显式时长与资源配置下的
   CZ 基底展开和确定性调度、严格 JSON 往返，以及独立的来源、规则、矩阵与时序认证；
@@ -58,7 +60,7 @@
   P 层只使用标准库，不执行时间演化。
 - **T 层轨迹与保持证书**（`qaiji.core.trace`）：轨迹日志、保持证书与容差表的值类型和
   严格编解码。`check_certificate` 独立重算证书的每条结论，`verify_declared_limits`
-  检查证书的边界声明与被引用日志一致。本包不产生轨迹。
+  检查证书的边界声明与被引用日志一致。`dump_integer_sequence` 编码整数序列观测。本包不产生轨迹。
 
 可运行教程：[L2 原生调度](doc/source/getting-started/native-schedule.rst)、
 [L4 语义摘要](doc/source/getting-started/semantics.rst)、
