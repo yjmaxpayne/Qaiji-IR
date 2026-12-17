@@ -4,7 +4,7 @@
 
 import json
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -737,9 +737,167 @@ _DOCUMENT_CASES = [
 ]
 
 
-@pytest.mark.parametrize("case", _DOCUMENT_CASES)
+_STRUCTURE_CASES = [
+    "C01a",
+    "C01b",
+    "C01b-parent",
+    "C01d",
+    "C03-regions",
+    "C03-blocks",
+    "C03-edges",
+    "C03-types",
+    "C03-variables",
+    "C04a",
+    "C04b",
+    "C04b-outside",
+    "C05",
+    "C05-cycle",
+    "C06",
+    "C08a",
+    "C08b",
+    "C08c",
+    "C09a",
+    "C09a-mismatch",
+    "C09b",
+    "C10a",
+    "C10b",
+    "C10b-root",
+    "C10b-source",
+    "C10b-target",
+]
+
+
+def _structure_input(case: str):
+    if case in {"C04a", "C05", "C05-cycle"}:
+        graph = _nested_branch()
+        names = ("F", "E", "I", "J", "L", "H")
+        assert tuple(b.id for b in graph.blocks) == names
+        if case == "C04a":
+            return graph, {"entry": "Z"}, ("dangling_entry", "entry", names, "Z")
+        changes = {"blocks": (*graph.blocks, Block("U", "root", (), (), ("return", ())))}
+        if case == "C05-cycle":
+            changes = {
+                "blocks": (*graph.blocks, Block("U", "root", (), (), ("jump",))),
+                "edges": (*graph.edges, Edge("UU", "U", "U", None)),
+            }
+        return graph, changes, ("unreachable_block", "blocks.U", names, "U")
+
+    graph = _two_entries()
+    root, outer, inner = graph.regions
+    assert outer.entries == ("B", "A") and inner.entries == ("A", "B")
+    assert outer.exits == ("BJ", "AJ") and inner.exits == ("AJ", "BJ")
+    assert graph.edges[2] == Edge("E1", "E", "B", 1)
+    assert graph.edges[4] == Edge("A1", "A", "B", 1)
+    names = ("B", "E", "A", "J")
+    if case == "C01a":
+        edges = _change_field(graph.edges, ["2", "target"], "Z")
+        return graph, {"edges": edges}, ("dangling_target", "edges.E1.target", names, "Z")
+    if case == "C06":
+        edges = (*graph.edges, Edge("ZJ", "Z", "J", None))
+        return graph, {"edges": edges}, ("dangling_source", "edges.ZJ.source", names, "Z")
+    if case.startswith("C03-"):
+        table = case.removeprefix("C03-")
+        index, duplicate = {
+            "regions": (1, "outer"),
+            "blocks": (1, "E"),
+            "edges": (1, "E0"),
+            "types": (0, "bit"),
+            "variables": (1, "a"),
+        }[table]
+        rows = getattr(graph, table)
+        changes = {table: (*rows, rows[index])}
+        return graph, changes, ("duplicate_id", f"{table}[{len(rows)}]", "unique id", duplicate)
+    if case.startswith("C08"):
+        # 附区没有入边。只沿跨区边检查父链会漏掉这个区域。
+        extra = Region("extra", "outer", (), ())
+        graph = replace(graph, regions=(*graph.regions, extra))
+        parent, diagnostic = {
+            "C08a": ("extra", ("invalid_region", "regions.extra.parent", "acyclic", "extra")),
+            "C08b": (
+                "Z",
+                (
+                    "invalid_region",
+                    "regions.extra.parent",
+                    ("root", "outer", "inner", "extra"),
+                    "Z",
+                ),
+            ),
+            "C08c": (None, ("invalid_region", "regions", 1, 2)),
+        }[case]
+        return graph, {"regions": (root, outer, inner, replace(extra, parent=parent))}, diagnostic
+    if case == "C09b":
+        blocks = _change_field(graph.blocks, ["2", "region"], "Z")
+        return (
+            graph,
+            {"blocks": blocks},
+            ("invalid_region", "blocks.A.region", ("root", "outer", "inner"), "Z"),
+        )
+
+    if case == "C10b-source":
+        # E1 的两端都在附区外。只有源块归属检查能发现这条声明。
+        extra = Region("extra", "root", (), ())
+        graph = replace(graph, regions=(*graph.regions, extra))
+        diagnostic = ("invalid_exit", "regions.extra.exits[0]", "extra.exits", "E1")
+        return graph, {"regions": (root, outer, inner, replace(extra, exits=("E1",)))}, diagnostic
+
+    path, value, diagnostic = {
+        "C01b": ("2.entries", ("A",), ("region_crossing", "edges.E1.target", "inner.entries", "B")),
+        "C01b-parent": (
+            "1.entries",
+            ("A",),
+            ("region_crossing", "edges.E1.target", "outer.entries", "B"),
+        ),
+        "C01d": ("1.exits", ("AJ",), ("region_crossing", "edges.BJ.source", "outer.exits", "BJ")),
+        "C04b": (
+            "2.entries",
+            ("A", "B", "Z"),
+            ("dangling_entry", "regions.inner.entries[2]", names, "Z"),
+        ),
+        "C04b-outside": (
+            "2.entries",
+            ("A", "B", "J"),
+            ("invalid_entry", "regions.inner.entries[2]", "inner", "J"),
+        ),
+        "C09a": ("0.entries", ("E", "J"), ("invalid_entry", "regions.root.entries", 1, 2)),
+        "C09a-mismatch": ("0.entries", ("J",), ("invalid_entry", "regions.root.entries", "E", "J")),
+        "C10a": ("2.exits", ("BJ",), ("region_crossing", "edges.AJ.source", "inner.exits", "AJ")),
+        "C10b": (
+            "2.exits",
+            ("AJ", "BJ", "ZJ"),
+            ("dangling_exit", "regions.inner.exits[2]", ("B1", "E0", "E1", "AJ", "A1", "BJ"), "ZJ"),
+        ),
+        "C10b-root": (
+            "0.exits",
+            ("J", "Z"),
+            ("dangling_exit", "regions.root.exits[1]", names, "Z"),
+        ),
+        "C10b-target": (
+            "2.exits",
+            ("AJ", "BJ", "B1"),
+            ("invalid_exit", "regions.inner.exits[2]", "inner.exits", "B1"),
+        ),
+    }[case]
+    return graph, {"regions": _change_field(graph.regions, path.split("."), value)}, diagnostic
+
+
+def _check_structure(case: str) -> None:
+    graph, changes, diagnostic = _structure_input(case)
+    assert graph_codec.load_graph(_document(graph)) == graph
+    if case == "C03-types":
+        shared = replace(graph, variables=(*graph.variables, ("bit", "bit")))
+        assert graph_codec.load_graph(_document(shared)) == shared
+    with pytest.raises(GraphError) as caught:
+        replace(graph, **changes)
+    _check_error(caught.value, *diagnostic)
+    doc = {**json.loads(_document(graph)), **changes}
+    _reject_document(json.dumps(doc, default=asdict).encode(), *diagnostic)
+
+
+@pytest.mark.parametrize("case", _DOCUMENT_CASES + _STRUCTURE_CASES)
 def test_graph_03(case: str) -> None:
     """先比较合法图，再逐项检查文档和构造入口的首个错误。"""
+    if case in _STRUCTURE_CASES:
+        return _check_structure(case)
     graph = _nested_branch()
     data = _document(graph)
     assert graph_codec.load_graph(data) == graph

@@ -71,11 +71,28 @@ class ControlFlowGraph:
 
     def __post_init__(self) -> None:
         _check_shape(self)
-        blocks = {block.id: block for block in self.blocks}
+        _check_ids("regions", [r.id for r in self.regions])
+        _check_ids("blocks", [b.id for b in self.blocks])
+        _check_ids("edges", [e.id for e in self.edges])
+        _check_ids("types", [name for name, _ in self.types])
+        _check_ids("variables", [name for name, _ in self.variables])
+
         regions = {region.id: region for region in self.regions}
+        blocks = {block.id: block for block in self.blocks}
+        if self.entry not in blocks:
+            raise GraphError("dangling_entry", "entry", tuple(blocks), self.entry)
+        _check_tree(self.entry, regions)
+        paths: dict[str, list[Region]] = {}
         for block in self.blocks:
             if block.terminator is None:
                 raise GraphError("missing_terminator", f"blocks.{block.id}.terminator", 1, 0)
+            if block.region not in regions:
+                raise GraphError(
+                    "invalid_region", f"blocks.{block.id}.region", tuple(regions), block.region
+                )
+            paths[block.id] = _ancestors(block.region, regions)
+
+        successors: dict[str, list[str]] = {name: [] for name in blocks}
         for edge in self.edges:
             if edge.target not in blocks:
                 raise GraphError(
@@ -85,30 +102,13 @@ class ControlFlowGraph:
                 raise GraphError(
                     "dangling_source", f"edges.{edge.id}.source", tuple(blocks), edge.source
                 )
+            successors[edge.source].append(edge.target)
+            _check_crossing(edge, paths)
 
-            source = blocks[edge.source].region
-            target = blocks[edge.target].region
-            if source == target:
-                continue
-            # 只检查边穿过的边界。共同祖先内的跳转无需额外授权。
-            leaving = _ancestors(source, regions)
-            entering = _ancestors(target, regions)
-            while leaving and entering and leaving[-1] == entering[-1]:
-                leaving.pop()
-                entering.pop()
-            for region in leaving:
-                if edge.id not in region.exits:
-                    raise GraphError(
-                        "region_crossing", f"edges.{edge.id}.source", f"{region.id}.exits", edge.id
-                    )
-            for region in reversed(entering):
-                if edge.target not in region.entries:
-                    raise GraphError(
-                        "region_crossing",
-                        f"edges.{edge.id}.target",
-                        f"{region.id}.entries",
-                        edge.target,
-                    )
+        edges = {edge.id: edge for edge in self.edges}
+        for region in self.regions:
+            _check_boundaries(region, paths, edges)
+        _check_reachable(self.entry, successors)
 
     def cyclic_components(self) -> frozenset[frozenset[str]]:
         """返回包含环的各强连通分量的块标识集合。"""
@@ -212,13 +212,100 @@ def _check_shape(graph: ControlFlowGraph) -> None:
         _names(edge.args, f"{path}.args")
 
 
+def _check_ids(table: str, names: list[str]) -> None:
+    seen: set[str] = set()
+    for index, name in enumerate(names):
+        if name in seen:
+            raise GraphError("duplicate_id", f"{table}[{index}]", "unique id", name)
+        seen.add(name)
+
+
+def _check_tree(entry: str, regions: dict[str, Region]) -> None:
+    roots = [r for r in regions.values() if r.parent is None]
+    if len(roots) != 1:
+        raise GraphError("invalid_region", "regions", 1, len(roots))
+    root = roots[0]
+    path = f"regions.{root.id}.entries"
+    if len(root.entries) != 1:
+        raise GraphError("invalid_entry", path, 1, len(root.entries))
+    if root.entries[0] != entry:
+        raise GraphError("invalid_entry", path, entry, root.entries[0])
+
+    # 从每个区域向上检查，直到父链汇入已检查的路径。
+    checked = {r.id for r in roots}
+    for region in regions.values():
+        chain: set[str] = set()
+        while region.id not in checked:
+            chain.add(region.id)
+            parent = region.parent
+            path = f"regions.{region.id}.parent"
+            if parent not in regions:
+                raise GraphError("invalid_region", path, tuple(regions), parent)
+            if parent in chain:
+                raise GraphError("invalid_region", path, "acyclic", parent)
+            region = regions[parent]
+        checked.update(chain)
+
+
+def _check_boundaries(
+    region: Region, paths: dict[str, list[Region]], edges: dict[str, Edge]
+) -> None:
+    for i, entry in enumerate(region.entries):
+        path = f"regions.{region.id}.entries[{i}]"
+        if entry not in paths:
+            raise GraphError("dangling_entry", path, tuple(paths), entry)
+        if region not in paths[entry]:
+            raise GraphError("invalid_entry", path, region.id, entry)
+    for i, name in enumerate(region.exits):
+        path = f"regions.{region.id}.exits[{i}]"
+        if region.parent is None:
+            if name not in paths:
+                raise GraphError("dangling_exit", path, tuple(paths), name)
+            continue
+        if name not in edges:
+            raise GraphError("dangling_exit", path, tuple(edges), name)
+        edge = edges[name]
+        if region not in paths[edge.source] or region in paths[edge.target]:
+            raise GraphError("invalid_exit", path, f"{region.id}.exits", name)
+
+
+def _check_crossing(edge: Edge, paths: dict[str, list[Region]]) -> None:
+    if paths[edge.source][0] == paths[edge.target][0]:
+        return
+    leaving, entering = paths[edge.source].copy(), paths[edge.target].copy()
+    # 只检查边穿过的边界。共同祖先内的跳转无需额外授权。
+    while leaving and entering and leaving[-1] == entering[-1]:
+        leaving.pop()
+        entering.pop()
+    for region in leaving:
+        if edge.id not in region.exits:
+            raise GraphError(
+                "region_crossing", f"edges.{edge.id}.source", f"{region.id}.exits", edge.id
+            )
+    for region in reversed(entering):
+        if edge.target not in region.entries:
+            raise GraphError(
+                "region_crossing", f"edges.{edge.id}.target", f"{region.id}.entries", edge.target
+            )
+
+
+def _check_reachable(entry: str, successors: dict[str, list[str]]) -> None:
+    seen = {entry}
+    pending = [entry]
+    while pending:
+        for target in successors[pending.pop()]:
+            if target not in seen:
+                seen.add(target)
+                pending.append(target)
+    for block in successors:
+        if block not in seen:
+            reachable = tuple(name for name in successors if name in seen)
+            raise GraphError("unreachable_block", f"blocks.{block}", reachable, block)
+
+
 def _ancestors(name: str, regions: dict[str, Region]) -> list[Region]:
     path: list[Region] = []
-    seen: set[str] = set()
     while True:
-        if name not in regions or name in seen:
-            raise GraphError("invalid_region", f"regions.{name}", "acyclic region path", name)
-        seen.add(name)
         region = regions[name]
         path.append(region)
         if region.parent is None:
