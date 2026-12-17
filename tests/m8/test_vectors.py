@@ -372,3 +372,203 @@ def test_vectors_02(case: str) -> None:
     else:
         actual = bytes.fromhex(wire["slices"][case])
         _compare_bytes(_slice_bytes(case, legacy), actual)
+
+
+def _route_expectations() -> dict:
+    # 按需求表的原始顺序展开编号。证据目录以场景编号命名。
+    rows = [
+        ("native", [34], [39]),
+        ("execute", [29, 30], [34, 35]),
+        ("execute", [28, 29], [33, 34]),
+        ("execute", [31, 32], [36, 37]),
+        ("execute", [20, 21, 22, 23, 37], [22, 23, 24, 25, 42, 43]),
+        ("compile", [25], [27]),
+        ("reject", [31], [36]),
+        ("execute", [39, 40], [46, 48]),
+        ("execute", [39, 40], [47, 48]),
+        ("reject", [28, 30], [33, 35]),
+        ("replay", [41, 42], [49, 50, 51]),
+    ]
+    native = ["Statistics", "MergeRotationsDAG", "DecomposeToNative"]
+    old = ["Parse", "旧语义策略", *native, "适配原生门"]
+    device = [
+        "Parse",
+        "L3",
+        *native,
+        "ScheduleLowering",
+        "PulseLowering",
+        "FrameTracking",
+        "Waveform",
+        "TimedLowering",
+        "TimedChecks",
+        "发布",
+    ]
+    return {
+        "schema": "routes/1",
+        "scenarios": {
+            f"S{i}": {
+                "fr": [f"FR-{n}" for n in fr],
+                "ac": [f"AC-{n}" for n in ac],
+                "evidence": f"S{i}/",
+                "outcome": outcome,
+            }
+            for i, (outcome, fr, ac) in enumerate(rows)
+        },
+        "paths": {
+            "S0.default": old,
+            "S0.planned": old,
+            "S0.device": ["Parse", "旧诊断"],
+            **dict.fromkeys((*_SCENARIOS, "TS-1", "TS-2", "TS-3"), device),
+            "S6": ["资源检查"],
+            "S9": ["结构检查"],
+            "S10": [],
+        },
+        "checks": [
+            "trigger_slack",
+            "branch_alignment",
+            "measurement_freshness",
+            "sync_after_shift",
+            "rotation_phase_only",
+            "fproc_slot_overwrite",
+            "element_overlap",
+        ],
+        "readers": {
+            "old_q": ["0.8.3", "0.8.4"],
+            "new_q": ["0.9.0"],
+            "old_e": ["0.10.0"],
+            "new_e": ["0.11.0"],
+            "unknown_required": True,
+        },
+    }
+
+
+def _acceptance_inputs() -> dict:
+    # 限制只适用于对应入口。持续执行的窗口只限制观测次数。
+    return {
+        "bounds": {
+            "S0": {"gates": ["X"], "measurements": 0, "isa": ["absent", "planned", "ValueError"]},
+            "S1": {"independent_bits": [1, 6], "7": "measurement_limit"},
+            "S2": {"depth": 2, "3": "nesting_limit", "join": "CZ"},
+            "S3": {
+                "rounds": [1, 2, 3],
+                "0": "round_limit",
+                "4": "round_limit",
+                "nested": "unsupported_loop",
+            },
+            "S4": {
+                "rounds": [1, 2, 3],
+                "calls_per_round": 1,
+                "2": "call_limit",
+                "paths": ["X", "frame"],
+            },
+            "S5": {"body": "TS-2", "rounds": [2, 4, 8, 16], "17": "round_limit", "unroll": False},
+            "S6": {
+                "valid_graph": True,
+                "C": "accept",
+                "C+1": "resource_and_location",
+                "missing": "undetermined",
+            },
+            "S7": {"exit": [0, 1, 7, 17], "prefix": [7, 17], "missing": "undetermined"},
+            "S8": {"exit": ["A", "B", "ABA", "BAB"], "prefix": [7, 17], "missing": "undetermined"},
+            "S9": {
+                "control": "S8",
+                "reject": ["dangling_target", "region_crossing", "missing_terminator"],
+            },
+            "S10": {
+                "inputs": ["single", "shared", "distinct"],
+                "adapter": "B0",
+                "reject": "channel_swap",
+            },
+        },
+        "entrances": {
+            "legacy": ["S0"],
+            "qasm_and_api": [f"S{i}" for i in range(1, 8)],
+            "graph_and_document": ["S8", "S9"],
+            "layout_and_bytes": ["S10"],
+            "longest_path_measurements": dict.fromkeys(["S1", "S2", "S3", "S4"], 6),
+            "unbounded": ["S7", "S8"],
+            "direct": {
+                "PassManager": "ordered",
+                "StagedPassManager": "ordered",
+                "LoweringPipeline": "legal_subchain",
+                "end": "declared",
+            },
+            "conversions_as_needed": ["Circuit->DAG", "DAG->Circuit"],
+            "barriers": ["measurement", "call", "frame", "control_edge"],
+        },
+        "dependencies": {
+            "Parse": ["source_or_graph"],
+            "L3": ["L4", "origin"],
+            "ScheduleLowering": ["L3", "native_L4", "platform", "latency"],
+            "PulseLowering": ["L2", "L4", "source_refs", "isa_config"],
+            "FrameTracking": ["L1", "incoming_frames"],
+            "Waveform": ["final_L1", "layout", "sample_rate", "drive_builder", "L2"],
+            "TimedLowering": ["final_L1", "L2", "origin", "templates", "build_config"],
+            "TimedChecks": ["candidate_isa", "final_L1", "timing_profile", "T2"],
+            "发布": ["report", "origin", "layer_digests"],
+        },
+    }
+
+
+def _compatibility_inputs() -> dict:
+    legacy = json.loads((_ROOT / "fixtures/legacy.json").read_bytes(), object_pairs_hook=_unique)
+    certificate = json.loads(legacy["certificate"], object_pairs_hook=_unique)
+    assert legacy["tags"] == ["0.8.3", "0.8.4"]
+    assert certificate["declared_limits"] == ["readout_chain_bypassed", "readout_resonator_static"]
+    return {
+        "cross_read": [
+            {"producer": f"Q/{version}", "reader": reader, "input": name, "expected": "preserve"}
+            for version in legacy["tags"]
+            for reader in ("Q/0.9.0", "E/0.11.0")
+            for name in ("program", "waveform", "certificate")
+        ],
+        "certificate": {
+            "schema": certificate["schema"],
+            "limits": certificate["declared_limits"],
+            "trace": False,
+            "new_version": "2.0",
+        },
+        "unknown_required": {
+            "readers": ["Q/0.8.3", "Q/0.8.4", "E/0.10.0"],
+            "input": {"required": ["unknown"]},
+            "expected": "reject_before_decode",
+            "reason": "unknown_required",
+            "silent_drop": "block_delivery",
+        },
+        "plugin": {
+            "producer": "E/0.10.0",
+            "reader": "E/0.11.x",
+            "owner": "E",
+            "input": ["ordinary", "feedback", "legal_plugin"],
+            "expected": "preserve_diagnostics",
+            "calls": 1,
+            "incompatible": "report_before_execution",
+        },
+    }
+
+
+def _compare_field(expected: object, actual: object, path: str) -> None:
+    assert type(actual) is type(expected), path
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        assert set(actual) == set(expected), path
+        for key, value in expected.items():
+            _compare_field(value, actual[key], f"{path}.{key}")
+    elif isinstance(expected, list) and isinstance(actual, list):
+        assert len(actual) == len(expected), path
+        for index, value in enumerate(expected):
+            _compare_field(value, actual[index], f"{path}[{index}]")
+    else:
+        assert actual == expected, path
+
+
+@pytest.mark.parametrize("case", ["routes", "acceptance", "compatibility"])
+def test_vectors_03(case: str) -> None:
+    """逐键检查能力、步骤和旧读者组合。"""
+    contracts = json.loads((_ROOT / "contracts.json").read_bytes(), object_pairs_hook=_unique)
+    expected = {
+        "routes": _route_expectations,
+        "acceptance": _acceptance_inputs,
+        "compatibility": _compatibility_inputs,
+    }[case]()
+    assert case in contracts
+    _compare_field(expected, contracts[case], case)
