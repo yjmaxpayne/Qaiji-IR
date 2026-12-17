@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """控制流图的构造与区域边界。"""
 
+import json
 from dataclasses import replace
 
 import pytest
 
+from qaiji.core.program import graph_codec
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Region
 
 
@@ -113,37 +115,7 @@ def test_graph_01(case: str) -> None:
         ]
         assert graph.cyclic_components() == frozenset({frozenset({"A", "B"})})
     elif case == "A05":
-        graph = ControlFlowGraph(
-            "E",
-            (Region("root", None, ("E",), ("J",)),),
-            (
-                Block(
-                    "E", "root", ("round", "bit_snapshot"), (("measure", 0, "m"),), ("branch", "m")
-                ),
-                Block(
-                    "C",
-                    "root",
-                    (),
-                    (("increment", "round", "next_round"), ("below", "next_round", 3, "more")),
-                    ("branch", "more"),
-                ),
-                Block("J", "root", (), (("X", 0),), ("return", ())),
-            ),
-            (
-                Edge("E0", "E", "C", 0),
-                Edge("E1", "E", "J", 1),
-                Edge("C0", "C", "J", 0),
-                Edge("C1", "C", "E", 1, ("next_round", "m")),
-            ),
-            (("word", "fixed(16,0,signed)"), ("bit", "bit")),
-            (
-                ("round", "word"),
-                ("bit_snapshot", "bit"),
-                ("m", "bit"),
-                ("next_round", "word"),
-                ("more", "bit"),
-            ),
-        )
+        graph = _bounded_loop()
         assert graph.blocks[0].parameters == ("round", "bit_snapshot")
         assert graph.edges[-1].id == "C1"
         assert graph.edges[-1].args == ("next_round", "m")
@@ -184,3 +156,174 @@ def test_graph_01(case: str) -> None:
         assert graph.cyclic_components() == frozenset({frozenset({"X"})})
     else:
         _check_boundary(_two_entries(), case)
+
+
+def _bounded_loop() -> ControlFlowGraph:
+    return ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        (
+            Block("E", "root", ("round", "bit_snapshot"), (("measure", 0, "m"),), ("branch", "m")),
+            Block(
+                "C",
+                "root",
+                (),
+                (("increment", "round", "next_round"), ("below", "next_round", 3, "more")),
+                ("branch", "more"),
+            ),
+            Block("J", "root", (), (("X", 0),), ("return", ())),
+        ),
+        (
+            Edge("E0", "E", "C", 0),
+            Edge("E1", "E", "J", 1),
+            Edge("C0", "C", "J", 0),
+            Edge("C1", "C", "E", 1, ("next_round", "m")),
+        ),
+        (("word", "fixed(16,0,signed)"), ("bit", "bit")),
+        (
+            ("round", "word"),
+            ("bit_snapshot", "bit"),
+            ("m", "bit"),
+            ("next_round", "word"),
+            ("more", "bit"),
+        ),
+    )
+
+
+def _nested_branch() -> ControlFlowGraph:
+    return ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        (
+            Block("F", "root", (), (("assign", "d", 0),), ("jump",)),
+            Block("E", "root", (), (("measure", 1, "a"),), ("branch", "a")),
+            Block("I", "root", (), (("measure", 0, "b"),), ("branch", "b")),
+            Block("J", "root", ("d",), (("CZ", 0, 1),), ("return", ())),
+            Block("L", "root", (), (("assign", "d", 0),), ("jump",)),
+            Block("H", "root", (), (("assign", "d", 1), ("X", 0)), ("jump",)),
+        ),
+        (
+            Edge("E1", "E", "I", 1),
+            Edge("E0", "E", "F", 0),
+            Edge("FJ", "F", "J", None, ("d",)),
+            Edge("I0", "I", "L", 0),
+            Edge("I1", "I", "H", 1),
+            Edge("LJ", "L", "J", None, ("d",)),
+            Edge("HJ", "H", "J", None, ("d",)),
+        ),
+        (("bit", "bit"),),
+        (("a", "bit"), ("b", "bit"), ("d", "bit")),
+    )
+
+
+def _self_loop() -> ControlFlowGraph:
+    return ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        (
+            Block("E", "root", (), (("measure", 0, "位"),), ("branch", "位")),
+            Block("X", "root", (), (("X", 0), ("measure", 0, "位")), ("branch", "位")),
+            Block("J", "root", (), (), ("return", ("位",))),
+        ),
+        (
+            Edge("E0", "E", "J", 0),
+            Edge("E1", "E", "X", 1),
+            Edge("X0", "X", "J", 0),
+            Edge("X1", "X", "X", 1),
+        ),
+        (("bit", "bit"),),
+        (("位", "bit"),),
+        ("bit",),
+    )
+
+
+def _raw_graph(case: str) -> ControlFlowGraph:
+    if case in {"B01", "B05"}:
+        return _nested_branch()
+    if case == "B02":
+        return _bounded_loop()
+    if case == "B06":
+        return _self_loop()
+    graph = _two_entries()
+    return replace(graph, edges=(replace(graph.edges[0], id="91"), *graph.edges[1:]))
+
+
+def _document(graph: ControlFlowGraph) -> bytes:
+    """按原始字段手列文档。键顺序与构造器的参数顺序不同。"""
+    return json.dumps(
+        {
+            "version": "qaiji.cfg/1",
+            "entry": graph.entry,
+            "regions": [
+                {"id": r.id, "entries": r.entries, "exits": r.exits, "parent": r.parent}
+                for r in graph.regions
+            ],
+            "blocks": [
+                {
+                    "id": b.id,
+                    "region": b.region,
+                    "operations": b.operations,
+                    "parameters": b.parameters,
+                    "terminator": b.terminator,
+                }
+                for b in graph.blocks
+            ],
+            "edges": [
+                {
+                    "id": e.id,
+                    "source": e.source,
+                    "label": e.label,
+                    "target": e.target,
+                    "args": e.args,
+                }
+                for e in graph.edges
+            ],
+            "types": graph.types,
+            "variables": graph.variables,
+            "result_signature": graph.result_signature,
+        },
+        sort_keys=True,
+    ).encode()
+
+
+def _check_original_edges(graph: ControlFlowGraph, case: str) -> None:
+    edges = {e.id: e for e in graph.edges}
+    if case == "B02":
+        assert (len(graph.edges), edges.get("C1")) == (
+            4,
+            Edge("C1", "C", "E", 1, ("next_round", "m")),
+        )
+    elif case == "B06":
+        assert edges.get("X1") == Edge("X1", "X", "X", 1)
+    elif case == "B05":
+        assert edges["E0"].target == "F"
+    elif case == "B16b":
+        assert [e.id for e in graph.edges if e.source == "B" and e.label == 1] == ["91"]
+    elif case in {"B03", "B04"}:
+        bits, path = ("10", "EBJ") if case == "B03" else ("1110", "EBABJ")
+        for source, bit, target in zip(path[:-1], bits, path[1:], strict=True):
+            successors = [
+                e.target for e in graph.edges if e.source == source and e.label == int(bit)
+            ]
+            assert successors == [target], (source, bit, target, successors)
+
+
+@pytest.mark.parametrize("case", ["B01", "B02", "B03", "B04", "B05", "B06", "B16a", "B16b"])
+def test_graph_02(case: str) -> None:
+    """比较独立文档与构造入口。逐边检查读回的原图。"""
+    expected = _raw_graph(case)
+    document = _document(expected)
+    written = graph_codec.dump_graph(expected)
+    assert json.dumps(json.loads(written), sort_keys=True).encode() == document
+    for data in (document, written):
+        # 先检查解码的块，避免后续结构检查掩盖首差。
+        if case in {"B01", "B16a"}:
+            blocks = {b.id: b for b in graph_codec._decode_document(data)["blocks"]}
+            if case == "B01":
+                assert blocks["J"].terminator == ("return", ())
+            else:
+                assert blocks["A"].region == "inner"
+        graph = graph_codec.load_graph(data)
+        _check_original_edges(graph, case)
+        assert graph == expected
+        assert _document(graph) == document
