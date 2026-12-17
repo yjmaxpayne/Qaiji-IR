@@ -1,0 +1,36 @@
+{
+  "layouts": {
+    "dual": "[\"QL1\",[[0,1,1000000000,0,0,[0]],[1,1,1000000000,0,0,[1]]]]",
+    "single": "[\"QL1\",[[0,1,1000000000,0,0,[0]]]]",
+    "shared": "[\"QL1\",[[0,1,1000000000,0,1,[1,0]]]]"
+  },
+  "slices": {
+    "long": "51573031000000002e17c9611381b51ddbb4f0ed6e431730afbba61ec21eb3434caf649cc5dbede40300000000000000000000000000000002000000000000000001000000000000000000f03f000000000000e0bf0100000000000000010000000100000000000000000400000000000000000000000000000000000080000000000000e03f000000000000f0bf02000000000000000000000000020000000000000001000000427460c1bab208b348eb62802c9ff077b8d8621c98e1e00fdd8a8aacc09aa967",
+    "short": "51573031000000002e17c9611381b51ddbb4f0ed6e431730afbba61ec21eb3434caf649cc5dbede40100000000000000000000000000000002000000000000000001000000000000000000f03f000000000000e0bfbf34c1129c1cd366722def2544708ebee596d0c881f1bffeb3b81d287d2ae71d",
+    "migrated": "51573031000000005ece814c72a60fb1d65466d140a19491e545cf329242bca53ebd8729bddc7b930100000000000000000000000000000001000000000000000004000000000000000000e83f000000000000e0bf000000000000d03f0000000000000080fa46869138da731ed3684877f1215e78408b7328b139b0be7cb71beba112fa65"
+  },
+  "mix": {
+    "inputs": {"1": [1, -1, 0], "0": [-0.25, 0.5, 0.25]},
+    "output": [0.75, -0.5, 0.25]
+  },
+  "checks": {
+    "duplicate": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 1, [1, 0, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": "layout_invalid"}],
+    "dangling": [{"row": [0, 1, 1000000000, 0, 0, [0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 0, [1]], "grid": [1000000000, 0], "mixed_output": true, "error": "layout_invalid"}],
+    "undeclared": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 0, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": "layout_invalid"}],
+    "grid": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [500000000, 0], "mixed_output": true, "error": "layout_invalid"}],
+    "unbound": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": null, "mixed_output": true, "error": "legacy_binding_missing"}],
+    "basis": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": false, "error": "legacy_binding_missing"}]
+  },
+  "wire_invalid": {
+    "version": [null, 3, 4, "32", true],
+    "wrong_layout": [null, 8, 9, "2f", true],
+    "kind": [0, 56, 57, "03", true],
+    "length": [0, 65, 69, "00000000", true],
+    "overflow": [0, 65, 69, "ffffffff", true],
+    "finite": [0, 69, 77, "000000000000f07f", true],
+    "overlap": [2, 155, 163, "0000000000000000", true],
+    "digest": [null, 167, 168, "00", false],
+    "truncated": [null, 198, 199, "", false],
+    "trailing": [null, 199, 199, "ff", false]
+  }
+}

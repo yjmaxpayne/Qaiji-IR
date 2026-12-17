@@ -1,8 +1,10 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""独立检查接口表、手列的原图路径与源码位置。"""
+"""独立检查接口表、图路径、来源、布局和波形字节。"""
 
 import json
+import struct
+from base64 import b64decode
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
@@ -51,7 +53,7 @@ def _unique(pairs: list[tuple]) -> dict:
 
 
 def _digest(value: object) -> str:
-    # 夹具仅用整数和无控制字符的字符串。
+    # 夹具字符串不含控制字符。
     data = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return sha256(data.encode()).hexdigest()
 
@@ -207,3 +209,166 @@ def test_vectors_01(case: str) -> None:
         assert case in data["checks"]
         _diagnostic(case, data["checks"][case])
         assert _digest(data["checks"][case]) == _EXPECTED[case]
+
+
+_LAYOUTS = {
+    "single": b'["QL1",[[0,1,1000000000,0,0,[0]]]]',
+    "shared": b'["QL1",[[0,1,1000000000,0,1,[1,0]]]]',
+    "dual": b'["QL1",[[0,1,1000000000,0,0,[0]],[1,1,1000000000,0,0,[1]]]]',
+}
+_LEGACY = {
+    "program": "877816846eb8a25a38f44d3134f6fff717766e5dcefefd14b53b9cc7c22db08e",
+    "certificate": "a600ae58a57b715efe91a054c9f4eb1dcbdd93e9b8924e23af0ca1505e52f27c",
+    "waveform": "91c69430ce271bc8e20cd9ab6b72dc711f037e4fa5b64f8a8aba5f3ed0b64f99",
+}
+
+
+def _compare_bytes(expected: bytes, actual: bytes) -> None:
+    for offset in range(max(len(expected), len(actual))):
+        left = expected[offset : offset + 1].hex()
+        right = actual[offset : offset + 1].hex()
+        assert left == right, f"offset {offset}: {left or 'EOF'} -> {right or 'EOF'}"
+
+
+def _slice_bytes(case: str, legacy: dict) -> bytes:
+    # 手列的向量使用字节偏移。这里从字段值独立计算各段的长度与位型。
+    record = struct.Struct("<QIBQI")
+    layout = "shared" if case == "migrated" else "dual"
+    first = record.pack(0, 0, 2, 0, 1) + struct.pack("<dd", 1.0, -0.5)
+    if case == "migrated":
+        wave = json.loads(legacy["waveform"])
+        sample = wave["segments"][0]["samples"][0]["array"]
+        assert sample["dtype"] == "f64le"
+        assert sample["shape"] == [4]
+        raw = b64decode(sample["data"], validate=True)
+        assert raw == struct.pack("<4d", 0.75, -0.5, 0.25, -0.0)
+        records = [record.pack(0, 0, 1, 0, 4) + raw]
+    elif case == "short":
+        records = [first]
+    else:
+        real = record.pack(1, 1, 1, 0, 4) + struct.pack("<4d", 0.0, -0.0, 0.5, -1.0)
+        records = [first, real, record.pack(2, 0, 0, 2, 1)]
+    header = struct.pack("<4sI32sI", b"QW01", 0, sha256(_LAYOUTS[layout]).digest(), len(records))
+    body = header + b"".join(records)
+    return body + sha256(body).digest()
+
+
+def _legacy_document(case: str, data: dict) -> None:
+    from qaiji.core.program import ProgramIR
+    from qaiji.core.trace import dump_certificate, load_certificate
+    from qaiji.core.waveform import dump_waveform, load_waveform
+
+    assert data["tags"] == ["0.8.3", "0.8.4"]
+    assert data["migration"] == {
+        "layout": "shared",
+        "ports": ["d0", "z0"],
+        "channel": "ch0",
+        "kind": "mixed_output",
+        "slice": "migrated",
+    }
+    raw = data[case].encode()
+    assert sha256(raw).hexdigest() == _LEGACY[case]
+    if case == "program":
+        assert ProgramIR.from_json(data[case]).to_json() == data[case]
+    elif case == "waveform":
+        wave = load_waveform(raw)
+        assert wave.channels[0].ports == ("z0", "d0")
+        assert dump_waveform(wave) == raw
+    else:
+        cert = load_certificate(raw)
+        assert cert.schema == "qaiji.t.preservation_certificate/1.1"
+        assert cert.assumptions.measurement_source == "injected"
+        assert cert.assumptions.readout_model == "static_photon_number"
+        assert cert.declared_limits == ("readout_chain_bypassed", "readout_resonator_static")
+        assert dump_certificate(cert) == raw
+
+
+_BINDINGS = ("duplicate", "dangling", "undeclared", "grid", "unbound", "basis")
+
+
+def _binding(case: str, data: dict) -> None:
+    # 每一对输入只改变一个字段。端口号按旧端口表 d0、z0 排列。
+    good, bad = data["checks"][case]
+    row = json.loads(_LAYOUTS["single" if case == "dangling" else "shared"])[1][0]
+    assert _digest(good) == _digest(
+        {"row": row, "grid": [row[2], row[3]], "mixed_output": True, "error": None}
+    )
+    error = "legacy_binding_missing" if case in ("unbound", "basis") else "layout_invalid"
+    variants = {
+        "duplicate": {"row": [*row[:-1], [1, 0, 0]]},
+        "dangling": {"row": [*row[:-1], [1]]},
+        "undeclared": {"row": [*row[:4], 0, row[5]]},
+        "grid": {"grid": [500000000, 0]},
+        "unbound": {"grid": None},
+        "basis": {"mixed_output": False},
+    }
+    expected = {**good, **variants[case], "error": error}
+    assert _digest(bad) == _digest(expected)
+    for sample in (good, bad):
+        _, _, hz, origin, mix, ports = sample["row"]
+        if case == "duplicate":
+            reject = len(set(ports)) != len(ports)
+        elif case == "dangling":
+            reject = sorted(ports) != list(range(len(ports)))
+        elif case == "undeclared":
+            reject = len(ports) > 1 and mix == 0
+        elif case == "grid":
+            reject = [hz, origin] != sample["grid"]
+        elif case == "unbound":
+            reject = sample["grid"] is None
+        else:
+            reject = not sample["mixed_output"]
+        assert reject == (sample["error"] is not None), case
+
+
+# 每条替换规则给出段号、起点、右开终点、替换值和是否重算尾摘要。
+_WIRE_ERRORS = {
+    "length": [0, 65, 69, "00000000", True],
+    "overflow": [0, 65, 69, "ffffffff", True],
+    "truncated": [None, 198, 199, "", False],
+    "wrong_layout": [None, 8, 9, "2f", True],
+    "version": [None, 3, 4, "32", True],
+    "trailing": [None, 199, 199, "ff", False],
+    "kind": [0, 56, 57, "03", True],
+    "finite": [0, 69, 77, "000000000000f07f", True],
+    "overlap": [2, 155, 163, "0000000000000000", True],
+    "digest": [None, 167, 168, "00", False],
+}
+
+
+@pytest.mark.parametrize(
+    "case", [*_WIRE_ERRORS, *_LAYOUTS, "mix", "long", "short", "migrated", *_LEGACY, *_BINDINGS]
+)
+def test_vectors_02(case: str) -> None:
+    """逐字节检查布局、切片与旧文档。旧混合输出不拆分。"""
+    root = _ROOT / "fixtures"
+    wire = json.loads((root / "wire.json").read_bytes(), object_pairs_hook=_unique)
+    legacy = json.loads((root / "legacy.json").read_bytes(), object_pairs_hook=_unique)
+    if case in _LAYOUTS:
+        _compare_bytes(_LAYOUTS[case], wire["layouts"][case].encode())
+    elif case in _LEGACY:
+        _legacy_document(case, legacy)
+    elif case == "mix":
+        inputs = wire["mix"]["inputs"]
+        assert _digest(inputs) == _digest({"1": [1, -1, 0], "0": [-0.25, 0.5, 0.25]})
+        assert len(wire["mix"]["output"]) == 3
+        for i, expected in enumerate((0.75, -0.5, 0.25)):
+            total = 0.0
+            for port in (1, 0):
+                total += inputs[str(port)][i]
+            assert struct.pack("<d", total) == struct.pack("<d", expected)
+            assert struct.pack("<d", expected) == struct.pack("<d", wire["mix"]["output"][i])
+    elif case in _WIRE_ERRORS:
+        example = wire["wire_invalid"][case]
+        assert _digest(example) == _digest(_WIRE_ERRORS[case])
+        _, start, end, patch, resign = example
+        original = _slice_bytes("long", legacy)
+        altered = original[:start] + bytes.fromhex(patch) + original[end:]
+        if resign:
+            altered = altered[:-32] + sha256(altered[:-32]).digest()
+        assert altered != original
+    elif case in _BINDINGS:
+        _binding(case, wire)
+    else:
+        actual = bytes.fromhex(wire["slices"][case])
+        _compare_bytes(_slice_bytes(case, legacy), actual)
