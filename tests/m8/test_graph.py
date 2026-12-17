@@ -493,16 +493,106 @@ def _check_operands(case: str) -> None:
     )
 
 
+_SOURCE_CASES = ["B13", "B14a", "B14b", "B14c", "B14d", "B14e", "B15a", "B15b", "B17"]
+
+
+def _check_pointers() -> None:
+    graph = _two_entries()
+    data = _document(graph)
+    table = json.loads(data)["blocks"]
+    assert [b["id"] for b in table] == ["B", "E", "A", "J"]
+    assert table[2]["operations"][0] == ["X", 0]
+    links = {
+        "X": graph_codec.SourceLink("A", "/blocks/2/operations/0", 1, ("E0", "B1")),
+        "frame": graph_codec.SourceLink("B", "/blocks/0/operations/0", 3, ("E1", "A1")),
+    }
+    for item in (graph, graph_codec.load_graph(data)):
+        index = graph_codec.index_graph(item, data, links)
+        assert index.origins["X"][0] == "/blocks/2/operations/0"
+        assert index.origins == {
+            "X": ("/blocks/2/operations/0", None, 1, 1, (0, 5)),
+            "frame": ("/blocks/0/operations/0", None, 2, 3, (1, 3)),
+        }
+        assert index.file_digest == sha256(data).hexdigest()
+        assert index.nodes == ("E", "A", "B", "J")
+        assert index.edges == ("E0", "E1", "AJ", "A1", "BJ", "B1")
+
+
+def _check_sources(case: str) -> None:
+    if case == "B14e":
+        return _check_pointers()
+    graph = _nested_branch()
+    assert graph.blocks[0].id == "F" and graph.entry == "E"
+    assert graph.edges[0].id == "E1"
+    fixture = json.loads(Path(__file__).with_name("fixtures").joinpath("graphs.json").read_bytes())
+    wire = json.dumps(fixture["canonical"], sort_keys=True, separators=(",", ":")).encode()
+    # 按词法顺序指定原始块、L4 操作和分支边。两处相同的赋值分别定位。
+    routes = {
+        "E": ("E", 0, ()),
+        "outer": ("E", None, ("E0", "E1")),
+        "I": ("I", 1, ()),
+        "inner": ("I", None, ("I0", "I1")),
+        "H": ("H", None, ()),
+        "X": ("H", 2, ("I1",)),
+        "L": ("L", None, ()),
+        "F": ("F", None, ()),
+        "J": ("J", 3, ()),
+    }
+    for source in fixture["sources"]:
+        data = source["text"].encode()
+        links = {}
+        end = 0
+        for key, (block, op, edges) in routes.items():
+            token = fixture["tokens"][key].encode()
+            start = data.index(token, end)
+            end = start + len(token)
+            links[key] = graph_codec.SourceLink(block, (start, end), op, edges)
+        start, end = source["origins"]["X"][:2]
+        assert data[start:end] == b"x q[0];"
+        assert len(data[:start].decode()) == start - 1
+        for item in (
+            graph,
+            graph_codec.load_graph(_document(graph)),
+            graph_codec.load_graph(graph_codec.dump_graph(graph)),
+        ):
+            index = graph_codec.index_graph(item, data, links)
+            if case == "B17":
+                assert index.nodes[0] == "E"
+            if case == "B13":
+                assert index.canonical == wire
+                assert index.semantic_id == source["semantic"]
+            if case == "B14a":
+                assert set(index.origins) == set(routes)
+            if case == "B14b":
+                assert index.origins["X"][2] == 5
+            if case == "B14c":
+                assert index.origins["X"][3] == 2
+            if case == "B14d":
+                assert index.origins["X"][4] == (4,)
+            if case == "B15a":
+                assert index.origins["X"][:2] == (start, end)
+            if case == "B15b":
+                assert index.origin_id == source["origin"]
+            assert index.nodes == tuple("EFIJLH")
+            assert index.edges == ("E0", "E1", "FJ", "I0", "I1", "LJ", "HJ")
+            assert index.file_digest == source["file"]
+            assert json.dumps(dict(index.origins), sort_keys=True) == json.dumps(
+                source["origins"], sort_keys=True
+            )
+
+
 _RAW_CASES = ["B01", "B02", "B03", "B04", "B05", "B06", "B16a", "B16b"]
 _NESTED_CASES = ["B07a", "B07b", "B08b", "B08c", "B09a", "B10c"]
 _OPERAND_CASES = ["B10b", *_FLOATS, "B11e", *_STRINGS]
 
 
 @pytest.mark.parametrize(
-    "case", [*_RAW_CASES, *_NESTED_CASES, "B08a", "B09b", "B10a", *_OPERAND_CASES]
+    "case", [*_RAW_CASES, *_NESTED_CASES, "B08a", "B09b", "B10a", *_OPERAND_CASES, *_SOURCE_CASES]
 )
 def test_graph_02(case: str) -> None:
     """比较独立文档与构造入口。逐边检查读回的原图。"""
+    if case in _SOURCE_CASES:
+        return _check_sources(case)
     if case in _NESTED_CASES:
         return _check_nested(case)
     if case == "B08a":

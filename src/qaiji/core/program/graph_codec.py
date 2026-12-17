@@ -7,8 +7,10 @@ import math
 import re
 import struct
 from collections import Counter, defaultdict
-from dataclasses import asdict, replace
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
+from types import MappingProxyType
 from typing import Any
 
 from qaiji.core.program.cfg import (
@@ -165,7 +167,12 @@ def canonical_graph(graph: ControlFlowGraph) -> dict[str, Any]:
     Raises:
         ValueError: 参数含非有限浮点数。
     """
-    blocks, edges, regions = _ordered_graph(graph)
+    return _projection(graph, *_ordered_graph(graph))
+
+
+def _projection(
+    graph: ControlFlowGraph, blocks: list[Block], edges: list[Edge], regions: list[Region]
+) -> dict[str, Any]:
     block_ids = {b.id: i for i, b in enumerate(blocks)}
     region_ids = {r.id: i for i, r in enumerate(regions)}
     edge_ids = {e.id: i for i, e in enumerate(edges)}
@@ -211,9 +218,11 @@ def canonical_graph(graph: ControlFlowGraph) -> dict[str, Any]:
 
 def canonical_bytes(graph: ControlFlowGraph) -> bytes:
     """将原图编码为紧凑的 UTF-8 规范字节。非有限参数引发 ValueError。"""
-    text = json.dumps(
-        canonical_graph(graph), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
+    return _canonical_bytes(canonical_graph(graph))
+
+
+def _canonical_bytes(value: object) -> bytes:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     # 每次消费一个完整转义，避免把字面反斜线后的字母当作控制字符。
     escapes = {
         r"\b": r"\u0008",
@@ -228,3 +237,73 @@ def canonical_bytes(graph: ControlFlowGraph) -> bytes:
 def semantic_id(graph: ControlFlowGraph) -> str:
     """返回原图规范字节的 SHA-256 十六进制串。非有限参数引发 ValueError。"""
     return sha256(canonical_bytes(graph)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class SourceLink:
+    """将半开字节区间或文档指针关联到原块、L4 操作和原边。"""
+
+    block: str
+    position: tuple[int, int] | str
+    operation: int | None
+    edges: tuple[str, ...] = ()
+
+
+_Origin = tuple[int | str, int | None, int, int | None, tuple[int, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class GraphIndex:
+    """按规范编号查原始块与边。按原始来源键查位置与关联。"""
+
+    nodes: tuple[str, ...]
+    edges: tuple[str, ...]
+    canonical: bytes
+    file_digest: str
+    origins: Mapping[str, _Origin]
+
+    @property
+    def semantic_id(self) -> str:
+        """返回规范图的 SHA-256。"""
+        return sha256(self.canonical).hexdigest()
+
+    @property
+    def origin_id(self) -> str:
+        """返回文件摘要与来源表的联合 SHA-256。"""
+        return sha256(_canonical_bytes([self.file_digest, dict(self.origins)])).hexdigest()
+
+
+def index_graph(
+    graph: ControlFlowGraph, source: bytes, links: Mapping[str, SourceLink]
+) -> GraphIndex:
+    """将上游提供的原始标识映射到规范编号。
+
+    Args:
+        graph: 已通过结构检查的原图。
+        source: 源文件或图文档的原始字节。
+        links: 用来源键索引的记录。仅引用规范化保留的块和边。
+
+    Returns:
+        规范图、原始标识与独立的来源表。文档指针占用起点字段，终点为空。
+
+    Raises:
+        GraphError: 来源记录引用未知块或边。
+        ValueError: 参数含非有限浮点数。
+    """
+    blocks, edges, regions = _ordered_graph(graph)
+    nodes = tuple(b.id for b in blocks)
+    branches = tuple(e.id for e in edges)
+    node_ids = {name: i for i, name in enumerate(nodes)}
+    edge_ids = {name: i for i, name in enumerate(branches)}
+    origins: dict[str, _Origin] = {}
+    for key, link in links.items():
+        position = link.position
+        try:
+            node = node_ids[link.block]
+            branch_ids = tuple(edge_ids[name] for name in link.edges)
+        except KeyError as exc:
+            raise GraphError("unknown_origin", key, "canonical block or edge", exc.args[0]) from exc
+        start, end = (position, None) if isinstance(position, str) else position
+        origins[key] = (start, end, node, link.operation, branch_ids)
+    wire = _canonical_bytes(_projection(graph, blocks, edges, regions))
+    return GraphIndex(nodes, branches, wire, sha256(source).hexdigest(), MappingProxyType(origins))
