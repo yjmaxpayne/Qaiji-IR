@@ -17,7 +17,10 @@
     "duplicate": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 1, [1, 0, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": "layout_invalid"}],
     "dangling": [{"row": [0, 1, 1000000000, 0, 0, [0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 0, [1]], "grid": [1000000000, 0], "mixed_output": true, "error": "layout_invalid"}],
     "undeclared": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 0, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": "layout_invalid"}],
-    "grid": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [500000000, 0], "mixed_output": true, "error": "layout_invalid"}],
+    "grid": [
+      {"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grids": {"0": [1000000000, 0], "1": [1000000000, 0]}, "mixed_output": true, "error": null, "location": null},
+      {"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grids": {"0": [1000000000, 0], "1": [500000000, 0]}, "mixed_output": true, "error": "layout_invalid", "location": {"row": 0, "port": 1}}
+    ],
     "unbound": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": null, "mixed_output": true, "error": "legacy_binding_missing"}],
     "basis": [{"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": true, "error": null}, {"row": [0, 1, 1000000000, 0, 1, [1, 0]], "grid": [1000000000, 0], "mixed_output": false, "error": "legacy_binding_missing"}]
   },

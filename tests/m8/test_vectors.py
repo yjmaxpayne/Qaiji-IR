@@ -286,8 +286,39 @@ def _legacy_document(case: str, data: dict) -> None:
 _BINDINGS = ("duplicate", "dangling", "undeclared", "grid", "unbound", "basis")
 
 
+def _grid_binding(samples: list) -> None:
+    # 布局先列端口 1，端口号与列表下标不同。
+    row = json.loads(_LAYOUTS["shared"])[1][0]
+    good, bad = samples
+    for sample, rate, error, location in (
+        (good, 1_000_000_000, None, None),
+        (bad, 500_000_000, "layout_invalid", {"row": 0, "port": 1}),
+    ):
+        expected = {
+            "row": row,
+            "grids": {"0": [1_000_000_000, 0], "1": [rate, 0]},
+            "mixed_output": True,
+            "error": error,
+            "location": location,
+        }
+        _compare_field(expected, sample, "grid.fixture")
+
+        # 按布局顺序找首个冲突。诊断不得取自夹具声明。
+        channel, _, hz, origin, _, ports = sample["row"]
+        actual = None
+        for port in ports:
+            if sample["grids"].get(str(port)) != [hz, origin]:
+                actual = {"row": channel, "port": port}
+                break
+        code = "layout_invalid" if actual is not None else None
+        _compare_field([error, location], [code, actual], "grid.diagnostic")
+
+
 def _binding(case: str, data: dict) -> None:
     # 每一对输入只改变一个字段。端口号按旧端口表 d0、z0 排列。
+    if case == "grid":
+        _grid_binding(data["checks"][case])
+        return
     good, bad = data["checks"][case]
     row = json.loads(_LAYOUTS["single" if case == "dangling" else "shared"])[1][0]
     assert _digest(good) == _digest(
@@ -298,22 +329,19 @@ def _binding(case: str, data: dict) -> None:
         "duplicate": {"row": [*row[:-1], [1, 0, 0]]},
         "dangling": {"row": [*row[:-1], [1]]},
         "undeclared": {"row": [*row[:4], 0, row[5]]},
-        "grid": {"grid": [500000000, 0]},
         "unbound": {"grid": None},
         "basis": {"mixed_output": False},
     }
     expected = {**good, **variants[case], "error": error}
     assert _digest(bad) == _digest(expected)
     for sample in (good, bad):
-        _, _, hz, origin, mix, ports = sample["row"]
+        _, _, _, _, mix, ports = sample["row"]
         if case == "duplicate":
             reject = len(set(ports)) != len(ports)
         elif case == "dangling":
             reject = sorted(ports) != list(range(len(ports)))
         elif case == "undeclared":
             reject = len(ports) > 1 and mix == 0
-        elif case == "grid":
-            reject = [hz, origin] != sample["grid"]
         elif case == "unbound":
             reject = sample["grid"] is None
         else:
