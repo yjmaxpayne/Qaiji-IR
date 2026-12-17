@@ -8,7 +8,7 @@ import re
 import struct
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from hashlib import sha256
 from types import MappingProxyType
 from typing import Any
@@ -21,6 +21,7 @@ from qaiji.core.program.cfg import (
     GraphError,
     Region,
     _ancestors,
+    _require,
 )
 
 
@@ -50,31 +51,65 @@ def load_graph(data: bytes) -> ControlFlowGraph:
         保留原始标识和边顺序的控制流图。
 
     Raises:
-        GraphError: 文档版本不匹配或图结构检查失败。
-        ValueError: JSON 语法错误。
+        GraphError: 文档编码、字段、版本或图结构无效。
     """
     return ControlFlowGraph(**_decode_document(data))
 
 
+class _ObjectPairs(list[tuple[str, Any]]):
+    """保留原始对象成员。解析完父节点后，才能给重复键标出完整路径。"""
+
+
+def _freeze_arrays(value: Any, path: str = "") -> Any:
+    if isinstance(value, _ObjectPairs):
+        result = {}
+        for key, child in value:
+            location = f"{path}.{key}" if path else key
+            if key in result:
+                raise GraphError("duplicate_key", location, 1, 2)
+            result[key] = _freeze_arrays(child, location)
+        return result
+    if isinstance(value, list):
+        return tuple(_freeze_arrays(item, f"{path}[{i}]") for i, item in enumerate(value))
+    return value
+
+
+def _fields(row: dict[str, Any], names: tuple[str, ...], path: str = "") -> None:
+    _require(row, dict, path or "$")
+    prefix = f"{path}." if path else ""
+    for name in names:
+        if name not in row:
+            raise GraphError("missing_field", prefix + name, 1, 0)
+    for key in row:
+        if key not in names:
+            raise GraphError("unknown_field", prefix + key, 0, 1)
+
+
 def _decode_document(data: bytes) -> dict[str, Any]:
-    document = json.loads(data)
-    version = document.pop("version")
+    _require(data, bytes, "$")
+    try:
+        raw = json.loads(data.decode("utf-8"), object_pairs_hook=_ObjectPairs)
+        tables: dict[str, Any] = _freeze_arrays(raw)
+    except UnicodeDecodeError as error:
+        raise GraphError("invalid_document", "$", "UTF-8", error.start) from error
+    except GraphError:
+        raise
+    except ValueError as error:
+        raise GraphError("invalid_document", "$", "JSON", "syntax error") from error
+    except RecursionError as error:
+        raise GraphError("invalid_document", "$", "JSON", "excessive nesting") from error
+
+    _fields(tables, ("version", *(field.name for field in fields(ControlFlowGraph))))
+    version = tables.pop("version")
     if version != CFG_VERSION:
         raise GraphError("unsupported_version", "version", CFG_VERSION, version)
-    tables: dict[str, Any] = _freeze_arrays(document)
-    tables["regions"] = tuple(Region(**row) for row in tables["regions"])
-    tables["blocks"] = tuple(Block(**row) for row in tables["blocks"])
-    tables["edges"] = tuple(Edge(**row) for row in tables["edges"])
+    for table, model in (("regions", Region), ("blocks", Block), ("edges", Edge)):
+        _require(tables[table], tuple, table)
+        names = tuple(field.name for field in fields(model))
+        for i, row in enumerate(tables[table]):
+            _fields(row, names, f"{table}[{i}]")
+        tables[table] = tuple(model(**row) for row in tables[table])
     return tables
-
-
-def _freeze_arrays(value: Any) -> Any:
-    """恢复表内的元组。指令也可以包含实参或结果序列。"""
-    if isinstance(value, list):
-        return tuple(_freeze_arrays(item) for item in value)
-    if isinstance(value, dict):
-        return {key: _freeze_arrays(item) for key, item in value.items()}
-    return value
 
 
 def _ordered_graph(graph: ControlFlowGraph) -> tuple[list[Block], list[Edge], list[Region]]:

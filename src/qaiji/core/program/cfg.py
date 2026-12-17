@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """控制流图保留原始标识和操作顺序。来源表由调用方单独保存。"""
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -57,7 +58,7 @@ class ControlFlowGraph:
     """按声明顺序保存图。类型表和变量表分别关联类型描述与类型标识。
 
     Raises:
-        GraphError: 边悬空、边跨越未授权区域或块缺少终结指令。
+        GraphError: 表字段无效、参数非有限、边悬空、边跨越未授权区域或块缺少终结指令。
     """
 
     entry: str
@@ -69,6 +70,7 @@ class ControlFlowGraph:
     result_signature: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        _check_shape(self)
         blocks = {block.id: block for block in self.blocks}
         regions = {region.id: region for region in self.regions}
         for block in self.blocks:
@@ -133,6 +135,81 @@ class ControlFlowGraph:
             if len(component) > 1 or start in successors[start]:
                 cycles.add(frozenset(component))
         return frozenset(cycles)
+
+
+def _require(value: object, kind: type, path: str) -> None:
+    if type(value) is not kind:
+        raise GraphError("invalid_shape", path, kind.__name__, type(value).__name__)
+
+
+def _names(values: tuple[str, ...], path: str) -> None:
+    _require(values, tuple, path)
+    for index, name in enumerate(values):
+        _require(name, str, f"{path}[{index}]")
+
+
+def _check_parameter(value: object, path: str) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise GraphError("non_finite", path, "finite", str(value))
+    if isinstance(value, (tuple, list)):
+        for index, item in enumerate(value):
+            _check_parameter(item, f"{path}[{index}]")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check_parameter(item, f"{path}.{key}")
+
+
+def _check_instruction(value: Instruction, path: str) -> None:
+    _require(value, tuple, path)
+    if not value:
+        raise GraphError("invalid_shape", path, "opcode", 0)
+    _require(value[0], str, f"{path}[0]")
+    _check_parameter(value, path)
+
+
+def _check_shape(graph: ControlFlowGraph) -> None:
+    """先按行号检查字段。标识有效后，才能用标识定位结构错误。"""
+    _require(graph.entry, str, "entry")
+    _names(graph.result_signature, "result_signature")
+    for name, table in (("types", graph.types), ("variables", graph.variables)):
+        _require(table, tuple, name)
+        for index, pair in enumerate(table):
+            path = f"{name}[{index}]"
+            _names(pair, path)
+            if len(pair) != 2:
+                raise GraphError("invalid_shape", path, 2, len(pair))
+
+    _require(graph.regions, tuple, "regions")
+    for index, region in enumerate(graph.regions):
+        path = f"regions[{index}]"
+        _require(region, Region, path)
+        _require(region.id, str, f"{path}.id")
+        if region.parent is not None:
+            _require(region.parent, str, f"{path}.parent")
+        _names(region.entries, f"{path}.entries")
+        _names(region.exits, f"{path}.exits")
+
+    _require(graph.blocks, tuple, "blocks")
+    for index, block in enumerate(graph.blocks):
+        path = f"blocks[{index}]"
+        _require(block, Block, path)
+        _require(block.id, str, f"{path}.id")
+        _require(block.region, str, f"{path}.region")
+        _names(block.parameters, f"{path}.parameters")
+        _require(block.operations, tuple, f"{path}.operations")
+        for position, op in enumerate(block.operations):
+            _check_instruction(op, f"{path}.operations[{position}]")
+        if block.terminator is not None:
+            _check_instruction(block.terminator, f"{path}.terminator")
+
+    _require(graph.edges, tuple, "edges")
+    for index, edge in enumerate(graph.edges):
+        path = f"edges[{index}]"
+        _require(edge, Edge, path)
+        _require(edge.id, str, f"{path}.id")
+        _require(edge.source, str, f"{path}.source")
+        _require(edge.target, str, f"{path}.target")
+        _names(edge.args, f"{path}.args")
 
 
 def _ancestors(name: str, regions: dict[str, Region]) -> list[Region]:

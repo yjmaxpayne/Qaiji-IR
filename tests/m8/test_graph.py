@@ -619,3 +619,166 @@ def test_graph_02(case: str) -> None:
         _check_original_edges(graph, case)
         assert graph == expected
         assert _document(graph) == document
+
+
+def _check_error(error: GraphError, code: str, path: str, expected: object, actual: object) -> None:
+    assert (error.code, error.location) == (code, path)
+    assert type(error.expected) is type(expected) and error.expected == expected
+    assert type(error.actual) is type(actual) and error.actual == actual
+
+
+def _reject_document(data: bytes, code: str, path: str, expected: object, actual: object) -> None:
+    with pytest.raises(GraphError) as caught:
+        graph_codec.load_graph(data)
+    _check_error(caught.value, code, path, expected, actual)
+
+
+def _check_raw_document(case: str, data: bytes) -> None:
+    if case in {"C02a", "C02b"}:
+        if case == "C02a":
+            field, duplicate, path = b'"entry": "E"', b'"entry": "E"', "entry"
+        else:
+            field, duplicate, path = b'"id": "E"', rb'"\u0069d": "E"', "blocks[1].id"
+        assert data.count(field) == 1
+        raw = data.replace(field, field + b", " + duplicate)
+        assert json.loads(raw) == json.loads(data)
+        with pytest.raises(GraphError) as caught:
+            graph_codec._decode_document(raw)
+        _check_error(caught.value, "duplicate_key", path, 1, 2)
+        _reject_document(raw, "duplicate_key", path, 1, 2)
+    elif case == "C02a-json":
+        _reject_document(data[:-1], "invalid_document", "$", "JSON", "syntax error")
+    elif case == "C02a-utf8":
+        _reject_document(data + b"\xff", "invalid_document", "$", "UTF-8", len(data))
+    elif case == "C02a-root":
+        _reject_document(b"[]", "invalid_shape", "$", "dict", "tuple")
+    else:
+        doc = json.loads(data)
+        if case == "C02b-row":
+            doc["blocks"][2] = None
+            _reject_document(
+                json.dumps(doc).encode(), "invalid_shape", "blocks[2]", "dict", "NoneType"
+            )
+        elif case == "C02b-missing":
+            del doc["regions"][0]["exits"]
+            _reject_document(json.dumps(doc).encode(), "missing_field", "regions[0].exits", 1, 0)
+        else:
+            row, prefix = (doc, "") if case == "C02a-extra" else (doc["edges"][2], "edges[2].")
+            row["unknown"] = 1
+            _reject_document(json.dumps(doc).encode(), "unknown_field", prefix + "unknown", 0, 1)
+
+
+# 图表的结构在两个入口相同。路径包含表索引，便于定位没有合法标识的行。
+_SHAPES = {
+    "entry": ("entry", 1, "str", "int"),
+    "regions": ("regions", {}, "tuple", "dict"),
+    "region-id": ("regions[0].id", 1, "str", "int"),
+    "region-parent": ("regions[0].parent", 0, "str", "int"),
+    "region-entries": ("regions[0].entries", "E", "tuple", "str"),
+    "region-exits": ("regions[0].exits[0]", False, "str", "bool"),
+    "blocks": ("blocks", None, "tuple", "NoneType"),
+    "block-id": ("blocks[2].id", 1, "str", "int"),
+    "block-region": ("blocks[2].region", 1, "str", "int"),
+    "block-parameters": ("blocks[3].parameters[0]", 1, "str", "int"),
+    "block-operations": ("blocks[1].operations", {}, "tuple", "dict"),
+    "operation": ("blocks[5].operations[1]", "X", "tuple", "str"),
+    "opcode": ("blocks[5].operations[1][0]", 1, "str", "int"),
+    "empty": ("blocks[5].operations[1]", (), "opcode", 0),
+    "terminator": ("blocks[2].terminator", {}, "tuple", "dict"),
+    "edges": ("edges", {}, "tuple", "dict"),
+    "edge-id": ("edges[2].id", 1, "str", "int"),
+    "edge-source": ("edges[2].source", 1, "str", "int"),
+    "edge-target": ("edges[2].target", 1, "str", "int"),
+    "edge-args": ("edges[2].args[0]", 1, "str", "int"),
+    "types": ("types[0][1]", 1, "str", "int"),
+    "variables": ("variables[1][0]", 1, "str", "int"),
+    "pair": ("variables[2]", ("d",), 2, 1),
+    "result": ("result_signature", {}, "tuple", "dict"),
+}
+
+
+def _change_field(obj, path: list[str], value):
+    if not path:
+        return value
+    key, *rest = path
+    if isinstance(obj, (tuple, list)):
+        items = list(obj)
+        items[int(key)] = _change_field(items[int(key)], rest, value)
+        return tuple(items)
+    if isinstance(obj, dict):
+        return {**obj, key: _change_field(obj[key], rest, value)}
+    return replace(obj, **{key: _change_field(getattr(obj, key), rest, value)})
+
+
+def _check_both_inputs(graph, data, path, value, expected, actual, code="invalid_shape") -> None:
+    fields = path.replace("[", ".").replace("]", "").split(".")
+    doc = _change_field(json.loads(data), fields, value)
+    _reject_document(json.dumps(doc).encode(), code, path, expected, actual)
+    with pytest.raises(GraphError) as caught:
+        _change_field(graph, fields, value)
+    _check_error(caught.value, code, path, expected, actual)
+
+
+_DOCUMENT_CASES = [
+    "C02a",
+    "C02b",
+    "C02a-json",
+    "C02a-utf8",
+    "C02a-root",
+    "C02a-extra",
+    "C02b-row",
+    "C02b-missing",
+    "C02b-extra",
+    "C14",
+    "C15a",
+    "C15b",
+    "C15c",
+    *(f"C15c-{name}" for name in _SHAPES),
+]
+
+
+@pytest.mark.parametrize("case", _DOCUMENT_CASES)
+def test_graph_03(case: str) -> None:
+    """先比较合法图，再逐项检查文档和构造入口的首个错误。"""
+    graph = _nested_branch()
+    data = _document(graph)
+    assert graph_codec.load_graph(data) == graph
+    assert json.loads(graph_codec.dump_graph(graph)) == json.loads(data)
+    if case.startswith("C02"):
+        return _check_raw_document(case, data)
+    if case == "C14":
+        graph = replace(
+            graph,
+            blocks=(
+                *graph.blocks[:-1],
+                replace(
+                    graph.blocks[-1],
+                    operations=(
+                        ("assign", "d", 1),
+                        ("ShiftPhase", 1, 0.25),
+                    ),
+                ),
+            ),
+        )
+        data = _document(graph)
+        assert graph_codec.load_graph(data) == graph
+        assert json.loads(graph_codec.dump_graph(graph)) == json.loads(data)
+        path = "blocks[5].operations[1][2]"
+        for number in ("inf", "-inf", "nan"):
+            _check_both_inputs(graph, data, path, float(number), "finite", number, "non_finite")
+        assert data.count(b"0.25") == 1
+        _reject_document(data.replace(b"0.25", b"1e999"), "non_finite", path, "finite", "inf")
+    elif case.startswith("C15c-"):
+        _check_both_inputs(graph, data, *_SHAPES[case.removeprefix("C15c-")])
+    elif case == "C15b":
+        doc = json.loads(data)
+        doc["version"] = "qaiji.cfg/2"
+        _reject_document(
+            json.dumps(doc).encode(), "unsupported_version", "version", "qaiji.cfg/1", "qaiji.cfg/2"
+        )
+    else:
+        fields = ("entry", "regions", "blocks", "edges", "types", "variables", "result_signature")
+        for key in ("version",) if case == "C15a" else fields:
+            doc = json.loads(data)
+            del doc[key]
+            _reject_document(json.dumps(doc).encode(), "missing_field", key, 1, 0)
