@@ -3,7 +3,10 @@
 """控制流图的构造与区域边界。"""
 
 import json
+import sys
 from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
@@ -308,9 +311,208 @@ def _check_original_edges(graph: ControlFlowGraph, case: str) -> None:
             assert successors == [target], (source, bit, target, successors)
 
 
-@pytest.mark.parametrize("case", ["B01", "B02", "B03", "B04", "B05", "B06", "B16a", "B16b"])
+def _check_identity(graph: ControlFlowGraph, expected: dict, digest: str | None = None) -> None:
+    """从手列表得到字节。先检查原图，再逐项检查规范身份。"""
+    data = _document(graph)
+    wire = json.dumps(expected, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    wire = wire.replace(rb"\n\b\f\r\t\\n", rb"\u000a\u0008\u000c\u000d\u0009\\n")
+    expected = json.loads(wire)
+    calculated = sha256(wire).hexdigest()
+    if digest is not None:
+        assert calculated == digest
+    for original in (graph, graph_codec.load_graph(data)):
+        restored = graph_codec.load_graph(graph_codec.dump_graph(original))
+        for item in (original, restored):
+            assert _document(item) == data
+            assert graph_codec.canonical_graph(item) == expected
+            assert graph_codec.canonical_bytes(item) == wire
+            assert graph_codec.semantic_id(item) == calculated
+
+
+def _check_nested(case: str) -> None:
+    graph = _nested_branch()
+    assert [edge.label for edge in graph.edges[:2]] == [1, 0]
+    assert graph.blocks[0].id == "F" and graph.edges[2].target == "J"
+    assert graph.blocks[-1].operations == (("assign", "d", 1), ("X", 0))
+    fixture = json.loads(Path(__file__).with_name("fixtures").joinpath("graphs.json").read_bytes())
+    expected = fixture["canonical"]
+    digest = fixture["sources"][0]["semantic"]
+    _check_identity(graph, expected, digest)
+    if case == "B09a":
+        for bit in (1, 0):
+            branch = replace(graph.blocks[1], terminator=("branch", ("eq", "a", bit)))
+            edges = (replace(graph.edges[0], label=bit), replace(graph.edges[1], label=1 - bit))
+            _check_identity(
+                replace(
+                    graph,
+                    blocks=(graph.blocks[0], branch, *graph.blocks[2:]),
+                    edges=(*edges, *graph.edges[2:]),
+                ),
+                expected,
+                digest,
+            )
+    if case == "B10c":
+        join = replace(graph.blocks[3], operations=(("CZ", 0, 1), ("CZ", 1, 0)))
+        expected["blocks"][3][2].append(["CZ", 1, 0])
+        _check_identity(
+            replace(graph, blocks=(*graph.blocks[:3], join, *graph.blocks[4:])), expected
+        )
+
+
+def _check_two_entries() -> None:
+    graph = _two_entries()
+    root, outer, inner = graph.regions
+    assert inner.entries != outer.entries
+    _check_identity(
+        replace(graph, regions=(outer, root, inner)),
+        {
+            "version": "qaiji.cfg/1",
+            "entry": 0,
+            "result_signature": [],
+            "regions": [[None, [0], [3]], [0, [1, 2], [2, 4]], [1, [1, 2], [2, 4]]],
+            "types": ["bit"],
+            "variables": [["e", 0], ["a", 0], ["b", 0]],
+            "blocks": [
+                [0, [], [["measure", 1, 0]], ["branch", 0]],
+                [2, [], [["X", 0], ["measure", 0, 1]], ["branch", 1]],
+                [2, [], [["ShiftPhase", 1, "3fd0000000000000"], ["measure", 0, 2]], ["branch", 2]],
+                [0, [], [["CZ", 0, 1]], ["return", []]],
+            ],
+            "edges": [
+                [0, 1, 0, []],
+                [0, 2, 1, []],
+                [1, 3, 0, []],
+                [1, 2, 1, []],
+                [2, 3, 0, []],
+                [2, 1, 1, []],
+            ],
+        },
+    )
+
+
+def _check_empty_arm() -> None:
+    graph = _self_loop()
+    expected = {
+        "version": "qaiji.cfg/1",
+        "entry": 0,
+        "result_signature": [0],
+        "regions": [[None, [0], [1]]],
+        "types": ["bit"],
+        "variables": [["位", 0]],
+        "blocks": [
+            [0, [], [["measure", 0, 0]], ["branch", 0]],
+            [0, [], [], ["return", [0]]],
+            [0, [], [["X", 0], ["measure", 0, 0]], ["branch", 0]],
+        ],
+        "edges": [[0, 1, 0, []], [0, 2, 1, []], [2, 1, 0, []], [2, 2, 1, []]],
+    }
+    _check_identity(graph, expected)
+    empty = Block("F", "root", (), (), ("jump",))
+    edges = (replace(graph.edges[0], target="F"), *graph.edges[1:], Edge("FJ", "F", "J", None))
+    _check_identity(replace(graph, blocks=(*graph.blocks, empty), edges=edges), expected)
+
+
+def _check_declarations() -> None:
+    graph = _bounded_loop()
+    start, counter, end = graph.blocks
+    start = replace(start, parameters=("z", "a"))
+    counter = replace(counter, operations=(("increment", "z", "next_round"), counter.operations[1]))
+    variables = (("z", "word"), ("a", "bit"), *graph.variables[2:])
+    _check_identity(
+        replace(graph, blocks=(start, counter, end), variables=variables),
+        {
+            "version": "qaiji.cfg/1",
+            "entry": 0,
+            "result_signature": [],
+            "regions": [[None, [0], [2]]],
+            "types": ["fixed(16,0,signed)", "bit"],
+            "variables": [["z", 0], ["a", 1], ["m", 1], ["next_round", 0], ["more", 1]],
+            "blocks": [
+                [0, [0, 1], [["measure", 0, 2]], ["branch", 2]],
+                [0, [], [["increment", 0, 3], ["below", 3, 3, 4]], ["branch", 4]],
+                [0, [], [["X", 0]], ["return", []]],
+            ],
+            "edges": [[0, 1, 0, []], [0, 2, 1, []], [1, 2, 0, []], [1, 0, 1, [3, 2]]],
+        },
+    )
+
+
+_FLOATS = {
+    "B11a": (1.5, "3ff8000000000000"),
+    "B11b": (-0.0, "8000000000000000"),
+    "B11c": (5e-324, "0000000000000001"),
+    "B11d": (sys.float_info.max, "7fefffffffffffff"),
+}
+
+_STRINGS = {
+    "B12a": {"λ": 1, "a": 2},
+    "B12b": "λ",
+    "B12c": "\n\b\f\r\t\\n",
+    "B12d": "\x1f",
+    "B12e": '"\\',
+    "B12f": {"a": 0, "b": 1},
+}
+
+
+def _check_operands(case: str) -> None:
+    if case == "B10b":
+        operations = (("ExternCall", "f", ("g",), 10, "f"), ("ExternCall", "g", ("f",), 20, "g"))
+        expected = [["ExternCall", "f", [1], 10, 0], ["ExternCall", "g", [0], 20, 1]]
+    elif case in _FLOATS:
+        value, bits = _FLOATS[case]
+        operations = (("ShiftPhase", 1, value),)
+        expected = [["ShiftPhase", 1, bits]]
+    else:
+        operand = 10 if case == "B11e" else _STRINGS[case]
+        operations = (("gate", "custom", operand),)
+        expected = [["gate", "custom", operand]]
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("E",)),),
+        (Block("E", "root", (), operations, ("return", ("g",))),),
+        (),
+        (("t", "bit"),),
+        (("f", "t"), ("g", "t")),
+        ("t",),
+    )
+    if case in _FLOATS:
+        restored = graph_codec.load_graph(graph_codec.dump_graph(graph))
+        assert restored.blocks[0].operations[0][-1].hex() == value.hex()
+    _check_identity(
+        graph,
+        {
+            "version": "qaiji.cfg/1",
+            "entry": 0,
+            "result_signature": [0],
+            "regions": [[None, [0], [0]]],
+            "types": ["bit"],
+            "variables": [["f", 0], ["g", 0]],
+            "blocks": [[0, [], expected, ["return", [1]]]],
+            "edges": [],
+        },
+    )
+
+
+_RAW_CASES = ["B01", "B02", "B03", "B04", "B05", "B06", "B16a", "B16b"]
+_NESTED_CASES = ["B07a", "B07b", "B08b", "B08c", "B09a", "B10c"]
+_OPERAND_CASES = ["B10b", *_FLOATS, "B11e", *_STRINGS]
+
+
+@pytest.mark.parametrize(
+    "case", [*_RAW_CASES, *_NESTED_CASES, "B08a", "B09b", "B10a", *_OPERAND_CASES]
+)
 def test_graph_02(case: str) -> None:
     """比较独立文档与构造入口。逐边检查读回的原图。"""
+    if case in _NESTED_CASES:
+        return _check_nested(case)
+    if case == "B08a":
+        return _check_two_entries()
+    if case == "B09b":
+        return _check_empty_arm()
+    if case == "B10a":
+        return _check_declarations()
+    if case in _OPERAND_CASES:
+        return _check_operands(case)
     expected = _raw_graph(case)
     document = _document(expected)
     written = graph_codec.dump_graph(expected)
