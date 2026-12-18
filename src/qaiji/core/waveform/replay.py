@@ -281,3 +281,160 @@ def load_stream(
     if len(packets) != len(expected):
         _fail("stream_order", f"/{len(result)}/slice", "The slice count differs.")
     return tuple(result)
+
+
+_CONFIGURATION = (
+    "adapter_version",
+    "quantization",
+    "carrier",
+    "resets",
+    "ordered_transforms",
+    "sampling_transforms",
+)
+_STEPS = "step_input_output_sha256"
+
+
+def _check_root(expected: tuple[tuple[bytes, str | None], ...], root: bytes) -> None:
+    leaves = []
+    for entry in expected:
+        match entry:
+            case [data, (None | str()) as iq]:
+                pass
+            case _:
+                _fail("wire_invalid", "/external_root_sha256", "Invalid reference entry.")
+        doc = load_replay(data)
+        doc["previous_sha256"] = doc["external_root_sha256"] = None
+        leaves.append([sha256(dump_replay(doc)).hexdigest(), iq])
+    if type(root) is not bytes or sha256(canonical_json(leaves)).digest() != root:
+        _fail("wire_invalid", "/external_root_sha256", "The reference root differs.")
+
+
+def _check_envelope(
+    raw: bytes | None, digest: str | None, doc: dict[str, Any], layout: ChannelLayout
+) -> None:
+    path = f"/{doc['slice']}/envelope"
+    if digest is None:
+        if raw is not None:
+            _fail("wire_invalid", path, "Unexpected envelope.")
+        return
+    if type(raw) is not bytes:
+        _fail("wire_invalid", path, "Expected envelope bytes.")
+    if sha256(raw).hexdigest() != digest:
+        _fail("wire_invalid", path, "The envelope digest differs.")
+    rows = load_wire(
+        raw,
+        layout,
+        period_ps=Fraction(*doc["period_ps"]),
+        base_cycle=_base_cycle(doc["absolute_base_cycle"]),
+    )
+    for row in rows:
+        if row.kind == 1:
+            _fail("wire_invalid", f"{path}/{row.sequence}", "Expected an IQ or idle record.")
+    if not any(row.kind == 2 for row in rows):
+        _fail("wire_invalid", path, "The envelope has no IQ record.")
+
+
+def _check_steps(doc: dict[str, Any], reference: dict[str, Any], source: str) -> None:
+    path = f"/{doc['slice']}"
+    for field in ("ordered_transforms", "sampling_transforms"):
+        if type(doc[field]) is not list:
+            _fail("wire_invalid", f"{path}/{field}", "Expected a list of transforms.")
+    config = canonical_json([doc[field] for field in _CONFIGURATION]).decode()
+    config_bytes = re.sub(r"\\.", lambda m: _ESCAPES.get(m[0], m[0]), config).encode()
+    if sha256(config_bytes).hexdigest() != doc["binding"][2]:
+        _fail("wire_invalid", f"{path}/binding/2", "The transform digest differs.")
+    chain = doc[_STEPS]
+    path = f"{path}/{_STEPS}"
+    if type(chain) is not list or len(chain) != len(doc["ordered_transforms"]):
+        _fail("wire_invalid", path, "Expected one digest pair per transform.")
+    if type(reference[_STEPS]) is not list or len(reference[_STEPS]) != len(chain):
+        _fail("wire_invalid", path, "Expected one reference pair per transform.")
+    for i, pair in enumerate(chain):
+        match pair:
+            case [before, str(after)]:
+                if before != source:
+                    _fail("wire_invalid", f"{path}/{i}/0", "The transform input differs.")
+                if not re.fullmatch("[0-9a-f]{64}", after):
+                    _fail("wire_invalid", f"{path}/{i}/1", "Invalid output digest.")
+                match reference[_STEPS][i]:
+                    case [start, end]:
+                        if start != before:
+                            _fail(
+                                "wire_invalid",
+                                f"{path}/{i}/0",
+                                "The input differs from the reference.",
+                            )
+                        if end != after:
+                            _fail(
+                                "wire_invalid",
+                                f"{path}/{i}/1",
+                                "The output differs from the reference.",
+                            )
+                    case _:
+                        _fail("wire_invalid", f"{path}/{i}", "Expected two reference digests.")
+                source = after
+            case _:
+                _fail("wire_invalid", f"{path}/{i}", "Expected input and output digests.")
+    if source != doc["target_word_sha256"]:
+        endpoint = f"{path}/{len(chain) - 1}/1" if chain else path
+        _fail("wire_invalid", endpoint, "The final output differs.")
+
+
+def _check_delivery(
+    doc: dict[str, Any], reference: dict[str, Any], root: bytes, raw: bytes, words: bytes
+) -> None:
+    path = f"/{doc['slice']}"
+    if doc["external_root_sha256"] != root.hex() or reference["external_root_sha256"] != root.hex():
+        _fail("wire_invalid", f"{path}/external_root_sha256", "The root reference differs.")
+    for field in (
+        "ports",
+        *_CONFIGURATION[:4],
+        "sampling_transforms",
+        "sample_sha256",
+        "target_word_sha256",
+    ):
+        if canonical_json(doc[field]) != canonical_json(reference[field]):
+            _fail("wire_invalid", f"{path}/{field}", "The field differs from the reference.")
+    if sha256(memoryview(raw)[44:-32]).hexdigest() != doc["sample_sha256"]:
+        _fail("wire_invalid", f"{path}/sample_sha256", "The sample digest differs.")
+    if type(words) is not bytes or sha256(words).hexdigest() != doc["target_word_sha256"]:
+        _fail("wire_invalid", f"{path}/target_word_sha256", "The target words differ.")
+
+
+def verify_replay(
+    packets: tuple[tuple[bytes, bytes, bytes | None, bytes], ...],
+    layout: ChannelLayout,
+    *,
+    expected: tuple[tuple[bytes, str | None], ...],
+    root_sha256: bytes,
+) -> tuple[tuple[WireRecord, ...], ...]:
+    """按独立封存的预期检查回放。返回按片分组的绝对拍记录。
+
+    packets 每片含规范清单、QW01、独立 IQ 片或 None、目标字原始字节。
+    expected 每片含独立清单与 IQ 片的 SHA-256 小写十六进制串或 None。
+    root_sha256 是包外取得的原始摘要。按片序对规范数组取 SHA-256。
+    每项为独立清单摘要的小写十六进制串和 IQ 摘要或 null。
+    计算清单摘要时将前片摘要和根引用置为 null。另查两条片链。
+
+    样本摘要覆盖 QW01 字节 [44:-32]。它包含段头和样本。
+    变换摘要覆盖适配器版本、量化、载波、复位点、变换顺序与采样变换的规范数组。
+    首步从 IQ 片摘要或样本摘要开始。末步输出指向目标字摘要。
+    调用者另行复算变换和量化。检查失败时抛出 WaveformContractError。
+    """
+    _check_root(expected, root_sha256)
+    for i, packet in enumerate(packets):
+        match packet:
+            case [_, bytes(), _, _]:
+                pass
+            case _:
+                _fail("wire_invalid", f"/{i}/wire", "Expected a packet with QW01 bytes.")
+    rows = load_stream(
+        tuple((m, r) for m, r, _, _ in packets), layout, expected=tuple(m for m, _ in expected)
+    )
+    for (manifest, raw, envelope, words), (data, iq) in zip(packets, expected, strict=True):
+        doc = load_replay(manifest)
+        ref = load_replay(data)
+        _check_delivery(doc, ref, root_sha256, raw, words)
+        _check_envelope(envelope, iq, doc, layout)
+        _check_steps(doc, ref, iq if iq is not None else str(doc["sample_sha256"]))
+    return rows

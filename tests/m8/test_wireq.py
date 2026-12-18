@@ -27,7 +27,13 @@ from qaiji.core.waveform.layout import (
     layout_digest,
     load_layout,
 )
-from qaiji.core.waveform.replay import ReplayError, dump_replay, load_replay, load_stream
+from qaiji.core.waveform.replay import (
+    ReplayError,
+    dump_replay,
+    load_replay,
+    load_stream,
+    verify_replay,
+)
 from qaiji.core.waveform.wire import WireError, WireRecord, dump_wire, load_wire
 
 _GHZ = 1_000_000_000
@@ -995,10 +1001,268 @@ def _check_stream_case(case: str) -> None:
             assert diag.message == _DIAGNOSES[case]
 
 
+_FORGERIES = ("P11-root", "P11-reorder", "P11-self", "P11-omit", "P11-replace", "P11-type")
+_DELIVERY_ERRORS = {
+    "P09-sampling": "/1/sampling_transforms",
+    "P09-first": "/1/step_input_output_sha256/0/0",
+    "P09-last": "/1/step_input_output_sha256/1/1",
+    "P09-middle": "/1/step_input_output_sha256/1/0",
+    "P09-intermediate": "/1/step_input_output_sha256/0/1",
+    "P09-few": "/1/step_input_output_sha256",
+    "P09-many": "/1/step_input_output_sha256",
+    "P09-pair": "/1/step_input_output_sha256/0",
+    "P09-pairs": "/1/step_input_output_sha256",
+    "P09-digest": "/1/step_input_output_sha256/0/1",
+    "P09-order": "/1/ordered_transforms",
+    "P09-order-type": "/1/ordered_transforms",
+    "P09-sample-type": "/1/sampling_transforms",
+    "P09-binding": "/1/binding/2",
+    "P10-missing": "/1/envelope",
+    "P10-object": "/1/envelope",
+    "P10-real": "/1/envelope/0",
+    "P10-channel": "/1/envelope/1",
+    "P10-empty": "/1/envelope",
+    "P10-swap": "/1/envelope",
+    "P10-wire": "/1/wire",
+    "P10-pointer": "/1/wire",
+    "P10-extra": "/0/envelope",
+    "P11-version": "/1/adapter_version",
+    "P11-quantization": "/1/quantization",
+    "P11-carrier": "/1/carrier",
+    "P11-reset": "/1/resets",
+    "P11-samples": "/1/sample_sha256",
+    "P11-expected-samples": "/1/sample_sha256",
+    "P11-expected-target": "/1/target_word_sha256",
+    "P11-digest": "/1/target_word_sha256",
+    "P11-reference": "/1/ports",
+    "P11-payload": "/1/sample_sha256",
+    "P11-target": "/1/target_word_sha256",
+    "P11-object": "/1/target_word_sha256",
+    "P11-claim": "/1/external_root_sha256",
+    "P11-ref": "/1/external_root_sha256",
+    "P11-forged": "/1/slice_sha256",
+}
+_DELIVERY_ERRORS.update(dict.fromkeys(_FORGERIES, "/external_root_sha256"))
+
+_DELIVERY_ERRORS.update(
+    {
+        "P09-unlinked": "/1/step_input_output_sha256",
+        "P09-ref-count": "/1/step_input_output_sha256",
+        "P09-ref-type": "/1/step_input_output_sha256",
+        "P09-ref-input": "/1/step_input_output_sha256/0/0",
+        "P09-ref-shape": "/1/step_input_output_sha256/0",
+        "P10-json": "/1/wire",
+        "P11-form": "/external_root_sha256",
+        "P11-iq-type": "/external_root_sha256",
+    }
+)
+
+
+def _delivery_wire(*channels: tuple[float, ...]) -> bytes:
+    """按独立段头生成等长通道。每段包含一个样本。"""
+    layout_id = sha256(_LAYOUTS["dual"]).digest()
+    header = b"QW01" + bytes(4) + layout_id + len(channels).to_bytes(4, "little")
+    for i, values in enumerate(channels):
+        header += struct.pack("<QIBQI", i, i, len(values), 0, 1)
+        header += struct.pack(f"<{len(values)}d", *values)
+    return _seal(header)
+
+
+def _evidence(case: str) -> tuple:
+    """独立构造清单、外部根和实收包。"""
+    physical = _delivery_wire((-0.0,), (0.5,))
+    swapped = _delivery_wire((0.5,), (-0.0,))
+    iq = _delivery_wire((1.0, -0.5), (-1.0, 0.0))
+    other = _delivery_wire((1.0, -0.5), (-1.0, -0.0))
+    assert physical[69:77] == bytes(7) + b"\x80"
+    assert physical[69:77] == swapped[102:110] != physical[102:110] == swapped[69:77]
+    assert other != iq and len(other) == len(iq)
+    words = (b"\x00\x00\x00\x40", b"\x80\x01\x00\x40")
+    raw = swapped if case == "P11-self" else physical
+    iq = {
+        "P10-empty": _delivery_wire(),
+        "P10-real": physical,
+        "P10-channel": _delivery_wire((1.0, -0.5), (0.0,)),
+        "P11-replace": other,
+    }.get(case, iq)
+    ids = [None, None if case == "P11-omit" else sha256(iq).hexdigest()]
+    passthrough = case in ("P09-empty", "P09-unlinked")
+    if passthrough:
+        ids[1] = None
+        raw = _delivery_wire()
+        words = (words[0], b"" if case == "P09-empty" else b"error")
+    docs = _stream_docs([physical, raw], ["0", "9"])
+    for i, d in enumerate(docs):
+        d["previous_sha256"] = d["external_root_sha256"] = None
+        source = sha256((physical, raw)[i][44:-32]).hexdigest()
+        dest = sha256(words[i]).hexdigest()
+        middle = sha256(bytes([i, 7])).hexdigest()
+        d.update(
+            ordered_transforms=["resample", "encode"],
+            sample_sha256=source,
+            target_word_sha256=dest,
+            step_input_output_sha256=[[ids[i] or source, middle], [middle, dest]],
+        )
+        d["binding"][2] = sha256(
+            _json_bytes(
+                [
+                    "v2",
+                    {"bits": 16},
+                    {"phase": "8000000000000000"},
+                    [0, 2],
+                    ["resample", "encode"],
+                    ["resample"],
+                ]
+            )
+        ).hexdigest()
+
+    # 共同错误也要在独立检查下拒收。生成摘要后再注入仅实收侧的错误。
+    item = docs[1]
+    if passthrough:
+        item.update(ordered_transforms=[], sampling_transforms=[], step_input_output_sha256=[])
+        item["binding"][2] = sha256(
+            _json_bytes(["v2", {"bits": 16}, {"phase": "8000000000000000"}, [0, 2], [], []])
+        ).hexdigest()
+    steps = item["step_input_output_sha256"]
+    bad = "b" * 64
+    if case == "P09-first":
+        steps[0][0] = bad
+    if case == "P09-last":
+        steps[1][1] = bad
+    if case == "P09-middle":
+        steps[1][0] = bad
+    if case == "P09-few":
+        steps.pop()
+    if case == "P09-many":
+        steps.append(steps[0])
+    if case == "P09-pair":
+        steps[0].pop()
+    if case == "P09-pairs":
+        item["step_input_output_sha256"] = 8
+    if case == "P09-digest":
+        steps[0][1] = steps[1][0] = "x" * 64
+    if case == "P09-order-type":
+        item["ordered_transforms"] = "ab"
+    if case == "P09-sample-type":
+        item["sampling_transforms"] = ""
+    if case == "P09-binding":
+        item["binding"][2] = bad
+    if case == "P11-payload":
+        item["sample_sha256"] = bad
+    received = json.loads(_json_bytes(item))
+    if case == "P09-ref-count":
+        steps.pop()
+    if case == "P09-ref-type":
+        item["step_input_output_sha256"] = 8
+    if case == "P09-ref-input":
+        steps[0][0] = bad
+    if case == "P09-ref-shape":
+        steps[0] = False
+    if case == "P11-expected-samples":
+        item["sample_sha256"] = bad
+    if case == "P11-expected-target":
+        item["target_word_sha256"] = bad
+    if case == "P11-reference":
+        item["ports"] = [[0, _GHZ, 9], [1, _GHZ, 0]]
+    leaves = [
+        [sha256(_json_bytes(doc)).hexdigest(), key] for doc, key in zip(docs, ids, strict=True)
+    ]
+    root = sha256(_json_bytes(leaves)).digest()
+    for d in [*docs, received]:
+        d["external_root_sha256"] = root.hex()
+    head = _json_bytes(docs[0])
+    item["previous_sha256"] = received["previous_sha256"] = sha256(head).hexdigest()
+
+    if case == "P09-sampling":
+        received["sampling_transforms"] = []
+    if case == "P09-order":
+        received["ordered_transforms"].reverse()
+    if case == "P09-intermediate":
+        chain = received["step_input_output_sha256"]
+        chain[0][1] = chain[1][0] = bad
+    if case == "P11-version":
+        received["adapter_version"] = "v3"
+    if case == "P11-quantization":
+        received["quantization"]["bits"] = 15
+    if case == "P11-carrier":
+        received["carrier"]["phase"] = "0" * 16
+    if case == "P11-reset":
+        received["resets"][1] = 5
+    if case == "P11-samples":
+        received["sample_sha256"] = bad
+    if case == "P11-digest":
+        received["target_word_sha256"] = bad
+    if case == "P11-claim":
+        received["external_root_sha256"] = bad
+    if case == "P11-ref":
+        item["external_root_sha256"] = bad
+    if case == "P11-forged":
+        raw = swapped
+        received["slice_sha256"] = sha256(raw).hexdigest()
+        received["sample_sha256"] = sha256(raw[44:-32]).hexdigest()
+    envelope = {
+        "P10-missing": None,
+        "P10-object": object(),
+        "P10-swap": other,
+        "P11-omit": None,
+    }.get(case, iq)
+    if passthrough:
+        envelope = None
+    sample = {"P10-wire": None, "P10-pointer": object()}.get(case, raw)
+    target = {"P11-object": bytearray(words[1]), "P11-target": words[1][:-1] + b"A"}.get(
+        case, words[1]
+    )
+    packets = (
+        (head, physical, iq if case == "P10-extra" else None, words[0]),
+        (_json_bytes(received), sample, envelope, target),
+    )
+    expected = ((head, ids[0]), (_json_bytes(item), ids[1]))
+    if case == "P10-json":
+        packets = (packets[0], packets[1][0])
+    if case == "P11-form":
+        expected = (expected[0], expected[1][0])
+    if case == "P11-iq-type":
+        expected = (expected[0], (expected[1][0], object()))
+    return packets, expected[::-1] if case == "P11-reorder" else expected, root
+
+
+def _check_delivery(case: str) -> None:
+    packets, expected, root = _evidence("P11-read")
+    assert expected[0][1] is None and expected[1][1] == sha256(packets[1][2]).hexdigest()
+    assert packets[0][3] != packets[1][3]
+    result = verify_replay(packets, _DUAL, expected=expected, root_sha256=root)
+    if case == "P11-read":
+        assert tuple(map(len, result)) == (2, 2)
+        assert result[0][1] == WireRecord(1, 1, 1, 0, 1, (0.5,))
+        assert result[1][0].cycle == 9
+        assert struct.pack("<d", *result[1][0].samples) == bytes(7) + b"\x80"
+        return
+    packets, expected, updated = _evidence(case)
+    if case not in _FORGERIES:
+        root = updated
+    elif case in ("P11-self", "P11-omit", "P11-replace"):
+        assert root != updated
+    elif case == "P11-root":
+        root = bytes(32)
+    elif case == "P11-type":
+        root = bytearray(root)
+    if case == "P09-empty":
+        assert verify_replay(packets, _DUAL, expected=expected, root_sha256=root) == (result[0], ())
+        return
+    with pytest.raises(WaveformContractError) as raised:
+        verify_replay(packets, _DUAL, expected=expected, root_sha256=root)
+    diag = raised.value.diagnostics[0]
+    assert diag.code == "wire_invalid"
+    assert diag.path == _DELIVERY_ERRORS[case]
+
+
 @pytest.mark.parametrize(
     "case",
     [
         *_STREAM_CASES,
+        "P11-read",
+        "P09-empty",
+        *_DELIVERY_ERRORS,
         "P01-write",
         "P01-read",
         "P01-type",
@@ -1014,7 +1278,9 @@ def _check_stream_case(case: str) -> None:
 def test_wireq_03(case: str) -> None:
     """按固定字节和字段类型检查回放清单。"""
     doc = json.loads(_REPLAY)
-    if case in _STREAM_CASES:
+    if case in _DELIVERY_ERRORS or case in ("P11-read", "P09-empty"):
+        _check_delivery(case)
+    elif case in _STREAM_CASES:
         _check_stream_case(case)
     elif case == "P01-write":
         assert set(doc) == set(_REPLAY_FIELDS)
