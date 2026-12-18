@@ -408,5 +408,12 @@ def test_params_at_the_depth_limit_round_trip() -> None:
 def test_waveform_sources_do_not_import_pulse_errors() -> None:
     """L0 自带诊断，源码不导入 L1 的 errors 模块。"""
     sources = sorted((Path(SRC) / "qaiji" / "core" / "waveform").glob("*.py"))
-    assert len(sources) == 5
+    assert {path.name for path in sources} == {
+        "__init__.py",
+        "codec.py",
+        "errors.py",
+        "layout.py",
+        "model.py",
+        "sampling.py",
+    }
     assert not [path.name for path in sources if "pulse.errors" in path.read_text()]
