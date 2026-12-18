@@ -1662,12 +1662,64 @@ def _check_parameter_case(case):
     _check_error(caught.value, *issue)
 
 
+_LABEL_CASES = ["label-jump", "label-branch"]
+
+
+def _check_integer_label(case: str) -> None:
+    if case == "label-jump":
+        term = ("jump",)
+        edges = (Edge("L", "E", "E", None),)
+        expected = None
+    else:
+        term = ("branch", "bit")
+        edges = (Edge("L", "E", "E", 0), Edge("R", "E", "E", 1))
+        expected = (0, 1)
+    graph = ControlFlowGraph(
+        "E",
+        (Region("R", None, ("E",), ()),),
+        (Block("E", "R", (), (), term),),
+        edges,
+        (("bit", "bit"),),
+        (("bit", "bit"),),
+    )
+    wire = _document(graph)
+    assert graph_codec.load_graph(wire) == graph
+    assert graph_codec.load_graph(graph_codec.dump_graph(graph)) == graph
+    field = b'"label": null' if expected is None else b'"label": 0'
+    assert wire.count(field) == 1
+    limit = sys.get_int_max_str_digits()
+    for label in (73, 10 ** (limit or sys.int_info.default_max_str_digits)):
+        with pytest.raises(GraphError) as caught:
+            replace(graph, edges=(replace(edges[0], label=label), *edges[1:]))
+        issue = ("invalid_label", "edges.L.label", expected, label)
+        _check_error(caught.value, *issue)
+        if label == 73 or not limit:
+            text = repr(label)
+            _reject_document(wire.replace(field, b'"label": ' + text.encode()), *issue)
+        else:
+            text = "<int>"
+            raw = wire.replace(field, b'"label": 1' + b"0" * limit)
+            _reject_document(raw, "invalid_document", "$", "JSON", "syntax error")
+        assert (
+            str(caught.value)
+            == f"invalid_label at edges.L.label. Expected {expected!r}. Got {text}."
+        )
+        assert sys.get_int_max_str_digits() == limit
+
+
 @pytest.mark.parametrize(
     "case",
-    _DOCUMENT_CASES + _STRUCTURE_CASES + _TERMINATOR_CASES + _BOUNDARY_CASES + _PARAMETER_CASES,
+    _DOCUMENT_CASES
+    + _STRUCTURE_CASES
+    + _TERMINATOR_CASES
+    + _BOUNDARY_CASES
+    + _PARAMETER_CASES
+    + _LABEL_CASES,
 )
 def test_graph_03(case: str) -> None:
     """先比较合法图，再逐项检查文档和构造入口的首个错误。"""
+    if case in _LABEL_CASES:
+        return _check_integer_label(case)
     if case in _PARAMETER_CASES:
         return _check_parameter_case(case)
     if case in _BOUNDARY_CASES:

@@ -20,7 +20,12 @@ class GraphError(ValueError):
         self.location = location
         self.expected = expected
         self.actual = actual
-        super().__init__(f"{code} at {location}. Expected {expected!r}. Got {actual!r}.")
+        try:
+            displayed = repr(actual)
+        except ValueError:
+            # 十进制位数超限时，调用者仍可从 actual 读取原整数。
+            displayed = f"<{type(actual).__name__}>"
+        super().__init__(f"{code} at {location}. Expected {expected!r}. Got {displayed}.")
 
 
 @dataclass(frozen=True, slots=True)
