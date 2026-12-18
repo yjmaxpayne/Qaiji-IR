@@ -8,6 +8,7 @@ import json
 import math
 import struct
 import sys
+from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ from qaiji.core.waveform.layout import (
     layout_digest,
     load_layout,
 )
+from qaiji.core.waveform.wire import WireError, WireRecord, dump_wire
 
 _GHZ = 1_000_000_000
 _SINGLE = LayoutRow(0, 1, _GHZ, 0, 0, (0,))
@@ -273,3 +275,178 @@ def test_wireq_01(case: str) -> None:
     assert error.diagnostics[0].code == "layout_invalid"
     assert (error.row, error.port) == (row, port)
     assert type(error.row) is type(row) and type(error.port) is type(port)
+
+
+_DUAL = ChannelLayout(_ROWS["dual"])
+_IQ = WireRecord(0, 0, 2, 0, 1, ((1.0, -0.5),))
+_REAL = WireRecord(0, 0, 1, 0, 1, (0.5,))
+_IDLE = WireRecord(0, 0, 0, 0, 1)
+_LONG = (
+    _IQ,
+    WireRecord(1, 1, 1, 0, 4, (0.0, -0.0, 0.5, -1.0)),
+    WireRecord(2, 0, 0, 2, 1),
+)
+_PERIOD = Fraction(1000)
+# 每项先以记录原件编码，再只改一个字段。
+_BAD_FIELDS = {
+    "channel_low": (_IDLE, {"channel": -1}, 52),
+    "count_low": (_IDLE, {"sample_count": -1}, 65),
+    "kind_low": (_IDLE, {"kind": -1}, 56),
+    "seq": (_IDLE, {"sequence": 1}, 44),
+    "seq_big": (_IDLE, {"sequence": 2**64}, 44),
+    "seq_type": (_IDLE, {"sequence": False}, 44),
+    "channel": (_IDLE, {"channel": 2}, 52),
+    "channel_big": (_IDLE, {"channel": 2**32}, 52),
+    "channel_type": (_IDLE, {"channel": False}, 52),
+    "kind": (_REAL, {"kind": 3}, 56),
+    "kind_type": (_REAL, {"kind": True}, 56),
+    "cycle": (_IDLE, {"cycle": -1}, 57),
+    "cycle_big": (_IDLE, {"cycle": 2**64}, 57),
+    "cycle_type": (_IDLE, {"cycle": True}, 57),
+    "count": (_IDLE, {"sample_count": 0}, 65),
+    "count_big": (_IDLE, {"sample_count": 2**32}, 65),
+    "count_type": (_IDLE, {"sample_count": True}, 65),
+    "idle_body": (_IDLE, {"samples": (0.0,)}, 69),
+    "body": (_REAL, {"samples": [0.5]}, 69),
+    "short_body": (_REAL, {"samples": ()}, 65),
+    "long_body": (_REAL, {"samples": (0.5, 0.0)}, 65),
+    "real_dim": (_REAL, {"samples": ((0.5,),)}, 69),
+    "real_bool": (_REAL, {"samples": (False,)}, 69),
+    "iq_flat": (_IQ, {"samples": (1.0,)}, 69),
+    "iq_short": (_IQ, {"samples": ((1.0,),)}, 69),
+    "iq_long": (_IQ, {"samples": ((1.0, -0.5, 0.0),)}, 69),
+    "iq_list": (_IQ, {"samples": ([1.0, -0.5],)}, 69),
+    "i_inf": (_IQ, {"samples": ((math.inf, -0.5),)}, 69),
+    "q_nan": (_IQ, {"samples": ((1.0, math.nan),)}, 77),
+    "real_nan": (
+        _REAL._replace(sample_count=2, samples=(0.5, -1.0)),
+        {"samples": (0.5, math.nan)},
+        77,
+    ),
+}
+_BAD_STREAMS = {
+    "last_idle": ({"records": (*_LONG[:2], _LONG[2]._replace(cycle=0))}, 2, 155),
+    "long_order": ({"records": (_IQ._replace(cycle=1), *_LONG[1:])}, 1, 98),
+    "fractional": (
+        {
+            "records": (_IDLE, _IDLE._replace(sequence=1, cycle=1, channel=1)),
+            "period_ps": Fraction(999),
+        },
+        1,
+        82,
+    ),
+    "layout": ({"layout": None}, None, 8),
+    "records": ({"records": [_IDLE]}, None, 40),
+    "record": ({"records": (tuple(_IDLE),)}, 0, 44),
+    "period": ({"period_ps": Fraction(0)}, None, 0),
+    "period_type": ({"period_ps": 1000.0}, None, 0),
+    "base_type": ({"base_cycle": True}, None, 0),
+    "base_negative": ({"base_cycle": -1}, None, 0),
+    "time_order": (
+        {"records": (_IDLE._replace(cycle=1), _IDLE._replace(sequence=1, channel=1))},
+        1,
+        82,
+    ),
+    "channel_order": ({"records": (_IDLE._replace(channel=1), _IDLE._replace(sequence=1))}, 1, 82),
+    "overlap": (
+        {
+            "records": (
+                _REAL._replace(sample_count=2, samples=(0.5, 0.0)),
+                _REAL._replace(sequence=1, cycle=1),
+            )
+        },
+        1,
+        98,
+    ),
+    "idle_overlap": (
+        {"records": (_IDLE._replace(sample_count=2), _IQ._replace(sequence=1, cycle=1))},
+        1,
+        82,
+    ),
+    "grid": ({"records": (_IDLE._replace(cycle=1),), "period_ps": Fraction(1000, 3)}, 0, 57),
+    "base": ({"period_ps": Fraction(1000, 3), "base_cycle": 2**64}, 0, 57),
+    "origin": ({"layout": ChannelLayout((_SINGLE._replace(origin_ps=1),))}, 0, 57),
+}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "long",
+        "short",
+        "limits",
+        "empty",
+        "edges",
+        "exchange",
+        "aligned",
+        "width",
+        *_BAD_FIELDS,
+        *_BAD_STREAMS,
+    ],
+)
+def test_wireq_02(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """比较冻结字节。逐字段检查首个错误段和偏移。"""
+    if case == "width":
+        # 用读取长度的替身覆盖首个超宽值。避免分配数十亿个指针。
+        from qaiji.core.waveform import wire
+
+        empty = ()
+        assert dump_wire(_DUAL, empty, period_ps=_PERIOD)[40:44] == bytes(4)
+        monkeypatch.setattr(wire, "len", lambda x: 2**32 if x is empty else len(x), raising=False)
+        with pytest.raises(WireError) as exc:
+            dump_wire(_DUAL, empty, period_ps=_PERIOD)
+        assert exc.value.diagnostics[0].code == "wire_invalid"
+        assert exc.value.record is None and exc.value.offset == 40
+        return
+    if case in _BAD_FIELDS or case in _BAD_STREAMS:
+        args = dict(layout=_DUAL, records=(_IDLE,), period_ps=_PERIOD)
+        if case in _BAD_FIELDS:
+            good, changes, offset = _BAD_FIELDS[case]
+            args["records"] = (good,)
+            delta, index = {"records": (good._replace(**changes),)}, 0
+        else:
+            delta, index, offset = _BAD_STREAMS[case]
+        assert dump_wire(**args)[:4] == b"QW01"
+        with pytest.raises(WireError) as exc:
+            dump_wire(**(args | delta))
+        assert exc.value.diagnostics[0].code == "wire_invalid"
+        assert exc.value.record == index
+        assert exc.value.offset == offset
+        return
+
+    if case in ("long", "short"):
+        records = _LONG if case == "long" else (_IQ,)
+        expected = bytes.fromhex(_WIRE["slices"][case])
+        assert expected[69:85] == bytes.fromhex("000000000000f03f000000000000e0bf")
+        assert dump_wire(_DUAL, records, period_ps=_PERIOD) == expected
+    elif case == "empty":
+        raw = dump_wire(_DUAL, (), period_ps=_PERIOD)
+        assert len(raw) == 76 and raw[40:44] == bytes(4)
+        assert raw[44:] == sha256(raw[:44]).digest()
+    elif case == "limits":
+        raw = dump_wire(
+            _DUAL, (_IDLE._replace(cycle=2**64 - 1, sample_count=2**32 - 1),), period_ps=_PERIOD
+        )
+        assert len(raw) == 101 and raw[57:69] == b"\xff" * 12
+    elif case == "exchange":
+        raw = dump_wire(
+            _DUAL,
+            (_REAL, _REAL._replace(sequence=1, channel=1, samples=(-1.0,))),
+            period_ps=_PERIOD,
+        )
+        assert raw[69:77] == bytes.fromhex("000000000000e03f")
+        assert raw[102:110] == bytes.fromhex("000000000000f0bf")
+    elif case == "edges":
+        pair = (sys.float_info.max, -math.ulp(0.0))
+        records = (
+            _IQ._replace(samples=(pair,)),
+            _REAL._replace(sequence=1, cycle=1, sample_count=2, samples=pair),
+        )
+        raw = dump_wire(_DUAL, records, period_ps=_PERIOD)
+        expected = bytes.fromhex("ffffffffffffef7f0100000000000080")
+        assert raw[69:85] == raw[110:126] == expected
+    else:
+        assert case == "aligned"
+        records = (_IDLE, _IDLE._replace(sequence=1, cycle=3))
+        raw = dump_wire(_DUAL, records, period_ps=Fraction(1000, 3), base_cycle=2**64 + 2)
+        assert raw[82:90] == b"\x03" + bytes(7)

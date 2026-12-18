@@ -415,5 +415,6 @@ def test_waveform_sources_do_not_import_pulse_errors() -> None:
         "layout.py",
         "model.py",
         "sampling.py",
+        "wire.py",
     }
     assert not [path.name for path in sources if "pulse.errors" in path.read_text()]
