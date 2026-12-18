@@ -163,7 +163,7 @@ def test_graph_01(case: str) -> None:
         _check_boundary(_two_entries(), case)
 
 
-def _bounded_loop() -> ControlFlowGraph:
+def _bounded_loop(limit: int = 3) -> ControlFlowGraph:
     return ControlFlowGraph(
         "E",
         (Region("root", None, ("E",), ("J",)),),
@@ -173,7 +173,7 @@ def _bounded_loop() -> ControlFlowGraph:
                 "C",
                 "root",
                 (),
-                (("increment", "round", "next_round"), ("below", "next_round", 3, "more")),
+                (("increment", "round", "next_round"), ("below", "next_round", limit, "more")),
                 ("branch", "more"),
             ),
             Block("J", "root", (), (("X", 0),), ("return", ())),
@@ -292,25 +292,23 @@ def _document(graph: ControlFlowGraph) -> bytes:
     ).encode()
 
 
-def _check_original_edges(graph: ControlFlowGraph, case: str) -> None:
-    edges = {e.id: e for e in graph.edges}
+def _check_original_edges(original: tuple[Edge, ...], case: str) -> None:
+    edges = {e.id: e for e in original}
     if case == "B02":
-        assert (len(graph.edges), edges.get("C1")) == (
+        assert (len(original), edges.get("C1")) == (
             4,
             Edge("C1", "C", "E", 1, ("next_round", "m")),
         )
     elif case == "B06":
-        assert edges.get("X1") == Edge("X1", "X", "X", 1)
+        assert (len(original), edges.get("X1")) == (4, Edge("X1", "X", "X", 1))
     elif case == "B05":
         assert edges["E0"].target == "F"
     elif case == "B16b":
-        assert [e.id for e in graph.edges if e.source == "B" and e.label == 1] == ["91"]
+        assert [e.id for e in original if e.source == "B" and e.label == 1] == ["91"]
     elif case in {"B03", "B04"}:
         bits, path = ("10", "EBJ") if case == "B03" else ("1110", "EBABJ")
         for source, bit, target in zip(path[:-1], bits, path[1:], strict=True):
-            successors = [
-                e.target for e in graph.edges if e.source == source and e.label == int(bit)
-            ]
+            successors = [e.target for e in original if e.source == source and e.label == int(bit)]
             assert successors == [target], (source, bit, target, successors)
 
 
@@ -786,6 +784,61 @@ _PROJECTIONS = [
 ]
 
 
+_PATHS = {
+    "nested-0": ("0-", "EFJ"),
+    "nested-10": ("10-", "EILJ"),
+    "nested-11": ("11-", "EIHJ"),
+    "bounded-1:1": ("1", "EJ"),
+    "bounded-1:0": ("00", "ECJ"),
+    "bounded-2:1": ("1", "EJ"),
+    "bounded-2:01": ("011", "ECEJ"),
+    "bounded-2:00": ("0100", "ECECJ"),
+    "bounded-3:1": ("1", "EJ"),
+    "bounded-3:01": ("011", "ECEJ"),
+    "bounded-3:001": ("01011", "ECECEJ"),
+    "bounded-3:000": ("010100", "ECECECJ"),
+    "self-0": ("0", "EJ"),
+    "self-10": ("10", "EXJ"),
+    "self-11111110": ("11111110", "EXXXXXXXJ"),
+    "self-111111111111111110": ("111111111111111110", "EXXXXXXXXXXXXXXXXXJ"),
+    "self-prefix7": ("11111111", "EXXXXXXXX"),
+    "self-prefix17": ("111111111111111111", "EXXXXXXXXXXXXXXXXXX"),
+    "dual-00": ("00", "EAJ"),
+    "dual-10": ("10", "EBJ"),
+    "dual-0110": ("0110", "EABAJ"),
+    "dual-1110": ("1110", "EBABJ"),
+    "dual-11111110": ("11111110", "EBABABABJ"),
+    "dual-prefix7": ("11111111", "EBABABABA"),
+    "dual-prefix17": ("111111111111111111", "EBABABABABABABABABA"),
+}
+_PATH_CASES = [f"{route}-{name}" for route in ("direct", "document") for name in _PATHS]
+
+
+def _check_path(case: str) -> None:
+    """按手列标签逐边检查路径。连字符表示无条件跳转。"""
+    route, name = case.split("-", 1)
+    kind, key = name.split("-")
+    labels, path = _PATHS[name]
+    if kind == "bounded":
+        limit = int(key.split(":")[0])
+        graph = _bounded_loop(limit)
+    else:
+        graph = {"nested": _nested_branch, "dual": _two_entries, "self": _self_loop}[kind]()
+    if route == "document":
+        graph = graph_codec.load_graph(_document(graph))
+    if kind == "bounded":
+        counter = next(block for block in graph.blocks if block.id == "C")
+        assert counter.operations[1] == ("below", "next_round", limit, "more")
+        assert type(counter.operations[1][2]) is int
+
+    assert graph.entry == path[0]
+    for step, (source, bit, target) in enumerate(zip(path[:-1], labels, path[1:], strict=True)):
+        label = None if bit == "-" else int(bit)
+        (edge,) = (e for e in graph.edges if e.source == source and e.label == label)
+        assert type(edge.label) is type(label)
+        assert edge.target == target, (step, edge.id, source, label, target, edge.target)
+
+
 _RAW_CASES = ["B01", "B02", "B03", "B04", "B05", "B06", "B16a", "B16b"]
 _NESTED_CASES = ["B07a", "B07b", "B08b", "B08c", "B09a", "B10c"]
 _OPERAND_CASES = ["B10b", *_FLOATS, "B11e", *_STRINGS]
@@ -796,6 +849,7 @@ _OPERAND_CASES = ["B10b", *_FLOATS, "B11e", *_STRINGS]
     [
         *_PROJECTIONS,
         *_RAW_CASES,
+        *_PATH_CASES,
         *_NESTED_CASES,
         "B08a",
         "B09b",
@@ -806,6 +860,8 @@ _OPERAND_CASES = ["B10b", *_FLOATS, "B11e", *_STRINGS]
 )
 def test_graph_02(case: str) -> None:
     """比较独立文档与构造入口。逐边检查读回的原图。"""
+    if case in _PATH_CASES:
+        return _check_path(case)
     if case in _PROJECTIONS:
         route, key = case.split("-")
         if key == "entry":
@@ -830,7 +886,9 @@ def test_graph_02(case: str) -> None:
     written = graph_codec.dump_graph(expected)
     assert json.dumps(json.loads(written), sort_keys=True).encode() == document
     for data in (document, written):
-        # 先检查解码的块，避免后续结构检查掩盖首差。
+        # 结构检查会先报告出度错误，掩盖丢失的原边。
+        if case in {"B02", "B06"}:
+            _check_original_edges(graph_codec._decode_document(data)["edges"], case)
         if case in {"B01", "B16a"}:
             blocks = {b.id: b for b in graph_codec._decode_document(data)["blocks"]}
             if case == "B01":
@@ -838,7 +896,7 @@ def test_graph_02(case: str) -> None:
             else:
                 assert blocks["A"].region == "inner"
         graph = graph_codec.load_graph(data)
-        _check_original_edges(graph, case)
+        _check_original_edges(graph.edges, case)
         assert graph == expected
         assert _document(graph) == document
 
