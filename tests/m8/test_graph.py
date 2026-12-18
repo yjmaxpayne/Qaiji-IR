@@ -767,7 +767,139 @@ _STRUCTURE_CASES = [
 ]
 
 
+_TERMINATOR_CASES = [
+    "C01c",
+    "C07a",
+    "C07b",
+    "C07b-bool",
+    "C07a-count",
+    "C07a-extra",
+    "C11a",
+    "C11a-short",
+    "C11b",
+    "C11b-tail",
+    "C11b-name",
+    "C11b-type",
+    "C11b-value",
+    "C12a",
+    "C12a-results",
+    "C12a-edge",
+    "C12b",
+    "C12c",
+    "C12c-kind",
+    "C12c-branch",
+    "C13a",
+    "C13a-extra",
+    "C13b",
+    "C13b-target",
+]
+
+
+def _terminator_input(case: str):
+    if case == "C01c" or case.startswith("C07"):
+        graph = _two_entries()
+        assert graph.blocks[-1].terminator == ("return", ())
+        assert graph.edges[1:3] == (Edge("E0", "E", "A", 0), Edge("E1", "E", "B", 1))
+        assert graph.edges[4] == Edge("A1", "A", "B", 1)
+        if case == "C01c":
+            changes = {"blocks": (*graph.blocks[:-1], replace(graph.blocks[-1], terminator=None))}
+            return graph, changes, ("missing_terminator", "blocks.J.terminator", 1, 0)
+        if case == "C07a-count":
+            edges = (*graph.edges[:2], *graph.edges[3:])
+            return graph, {"edges": edges}, ("invalid_outdegree", "blocks.E.outgoing", 2, 1)
+        if case == "C07a-extra":
+            edges = (*graph.edges, Edge("E2", "E", "A", 0))
+            return graph, {"edges": edges}, ("invalid_outdegree", "blocks.E.outgoing", 2, 3)
+        label, diagnostic = {
+            "C07a": (0, ("invalid_labels", "blocks.E.labels", (0, 1), (0, 0))),
+            "C07b": (2, ("invalid_label", "edges.E1.label", (0, 1), 2)),
+            "C07b-bool": (True, ("invalid_label", "edges.E1.label", "int", "bool")),
+        }[case]
+        return graph, {"edges": _change_field(graph.edges, ["2", "label"], label)}, diagnostic
+
+    graph = _nested_branch()
+    jump, entry, inner, end, low, high = graph.blocks
+    assert jump.terminator == ("jump",) and graph.edges[2] == Edge("FJ", "F", "J", None, ("d",))
+    assert [e.source for e in graph.edges if e.target == "J"] == ["F", "L", "H"]
+    assert end.operations == (("CZ", 0, 1),) and end.terminator == ("return", ())
+    assert graph.result_signature == ()
+    if case == "C13a":
+        edges = (*graph.edges[:2], *graph.edges[3:])
+        return graph, {"edges": edges}, ("invalid_outdegree", "blocks.F.outgoing", 1, 0)
+    if case == "C13a-extra":
+        edges = (*graph.edges, Edge("FJ2", "F", "J", None, ("d",)))
+        return graph, {"edges": edges}, ("invalid_outdegree", "blocks.F.outgoing", 1, 2)
+    if case == "C13b":
+        edges = _change_field(graph.edges, ["2", "label"], 0)
+        return graph, {"edges": edges}, ("invalid_label", "edges.FJ.label", None, 0)
+    if case == "C13b-target":
+        blocks = (replace(jump, terminator=("jump", "J")), *graph.blocks[1:])
+        return graph, {"blocks": blocks}, ("invalid_terminator", "blocks.F.terminator", 1, 2)
+    if case == "C12c-branch":
+        blocks = (jump, replace(entry, terminator=("branch",)), inner, end, low, high)
+        return graph, {"blocks": blocks}, ("invalid_terminator", "blocks.E.terminator", 2, 1)
+    if case == "C12a-edge":
+        edges = (*graph.edges, Edge("JE", "J", "E", None))
+        return graph, {"edges": edges}, ("invalid_outdegree", "blocks.J.outgoing", 0, 1)
+
+    if case == "C12b":
+        bad = replace(end, operations=(("return", ()), *end.operations), terminator=None)
+        diagnostic = ("misplaced_terminator", "blocks.J.operations[0]", 1, 0)
+    elif case == "C12c":
+        bad = replace(end, operations=(*end.operations, ("return", ())))
+        diagnostic = ("multiple_terminators", "blocks.J.terminator", 1, 2)
+    elif case.startswith("C11") and case != "C11a":
+        pair = ("d", "w")
+        signature = ("bit", "fixed")
+        if case == "C11b":
+            pair, signature = ("d",), ("bit",)
+        end = replace(
+            end, operations=(*end.operations, ("assign", "w", 12)), terminator=("return", pair)
+        )
+        graph = replace(
+            graph,
+            blocks=(jump, entry, inner, end, low, high),
+            types=(*graph.types, ("fixed", "fixed(16,0,signed)")),
+            variables=(*graph.variables, ("w", "fixed")),
+            result_signature=signature,
+        )
+        if case == "C11b-type":
+            return (
+                graph,
+                {"types": (("bit", "bit"),)},
+                ("unknown_type", "result_signature[1]", ("bit",), "fixed"),
+            )
+        results, diagnostic = {
+            "C11a-short": (("d",), ("return_arity", "blocks.J.results", 2, 1)),
+            "C11b": (("w",), ("return_type", "blocks.J.results[0]", "bit", "fixed")),
+            "C11b-tail": (("d", "d"), ("return_type", "blocks.J.results[1]", "fixed", "bit")),
+            "C11b-name": (
+                ("z", "w"),
+                ("undefined_value", "blocks.J.results[0]", ("a", "b", "d", "w"), "z"),
+            ),
+            "C11b-value": ((1, "w"), ("invalid_shape", "blocks.J.results[0]", "str", "int")),
+        }[case]
+        bad = replace(end, terminator=("return", results))
+    else:
+        term, diagnostic = {
+            "C11a": (("return", ("d",)), ("return_arity", "blocks.J.results", 0, 1)),
+            "C12a": (("return", (), "E"), ("invalid_terminator", "blocks.J.terminator", 2, 3)),
+            "C12a-results": (
+                ("return", ""),
+                ("invalid_shape", "blocks.J.results", "tuple", "str"),
+            ),
+            "C12c-kind": (
+                ("halt", ()),
+                ("invalid_terminator", "blocks.J.terminator", ("branch", "jump", "return"), "halt"),
+            ),
+        }[case]
+        bad = replace(end, terminator=term)
+    return graph, {"blocks": (jump, entry, inner, bad, low, high)}, diagnostic
+
+
 def _structure_input(case: str):
+    if case in _TERMINATOR_CASES:
+        return _terminator_input(case)
     if case in {"C04a", "C05", "C05-cycle"}:
         graph = _nested_branch()
         names = ("F", "E", "I", "J", "L", "H")
@@ -893,10 +1025,10 @@ def _check_structure(case: str) -> None:
     _reject_document(json.dumps(doc, default=asdict).encode(), *diagnostic)
 
 
-@pytest.mark.parametrize("case", _DOCUMENT_CASES + _STRUCTURE_CASES)
+@pytest.mark.parametrize("case", _DOCUMENT_CASES + _STRUCTURE_CASES + _TERMINATOR_CASES)
 def test_graph_03(case: str) -> None:
     """先比较合法图，再逐项检查文档和构造入口的首个错误。"""
-    if case in _STRUCTURE_CASES:
+    if case in _STRUCTURE_CASES + _TERMINATOR_CASES:
         return _check_structure(case)
     graph = _nested_branch()
     data = _document(graph)

@@ -58,7 +58,7 @@ class ControlFlowGraph:
     """按声明顺序保存图。类型表和变量表分别关联类型描述与类型标识。
 
     Raises:
-        GraphError: 表字段无效、参数非有限、边悬空、边跨越未授权区域或块缺少终结指令。
+        GraphError: 表字段无效、参数非有限、边悬空、边跨越未授权区域、终结指令或返回签名无效。
     """
 
     entry: str
@@ -83,9 +83,9 @@ class ControlFlowGraph:
             raise GraphError("dangling_entry", "entry", tuple(blocks), self.entry)
         _check_tree(self.entry, regions)
         paths: dict[str, list[Region]] = {}
+        terms = {}
         for block in self.blocks:
-            if block.terminator is None:
-                raise GraphError("missing_terminator", f"blocks.{block.id}.terminator", 1, 0)
+            terms[block.id] = _terminator(block)
             if block.region not in regions:
                 raise GraphError(
                     "invalid_region", f"blocks.{block.id}.region", tuple(regions), block.region
@@ -93,6 +93,7 @@ class ControlFlowGraph:
             paths[block.id] = _ancestors(block.region, regions)
 
         successors: dict[str, list[str]] = {name: [] for name in blocks}
+        outgoing: dict[str, list[Edge]] = {name: [] for name in blocks}
         for edge in self.edges:
             if edge.target not in blocks:
                 raise GraphError(
@@ -103,12 +104,14 @@ class ControlFlowGraph:
                     "dangling_source", f"edges.{edge.id}.source", tuple(blocks), edge.source
                 )
             successors[edge.source].append(edge.target)
+            outgoing[edge.source].append(edge)
             _check_crossing(edge, paths)
 
         edges = {edge.id: edge for edge in self.edges}
         for region in self.regions:
             _check_boundaries(region, paths, edges)
         _check_reachable(self.entry, successors)
+        _check_outputs(self, terms, outgoing)
 
     def cyclic_components(self) -> frozenset[frozenset[str]]:
         """返回包含环的各强连通分量的块标识集合。"""
@@ -210,6 +213,85 @@ def _check_shape(graph: ControlFlowGraph) -> None:
         _require(edge.source, str, f"{path}.source")
         _require(edge.target, str, f"{path}.target")
         _names(edge.args, f"{path}.args")
+
+
+# 操作数和出边数分别约束终结指令及其边表。
+_TERMINATORS = {"branch": (1, 2), "jump": (0, 1), "return": (1, 0)}
+
+
+def _terminator(block: Block) -> Instruction:
+    path = f"blocks.{block.id}.terminator"
+    terms = [(i, op) for i, op in enumerate(block.operations) if op[0] in _TERMINATORS]
+    if block.terminator is not None:
+        terms.append((len(block.operations), block.terminator))
+    if not terms:
+        raise GraphError("missing_terminator", path, 1, 0)
+    if len(terms) > 1:
+        raise GraphError("multiple_terminators", path, 1, len(terms))
+    index, term = terms[-1]
+    if block.terminator is None:
+        raise GraphError(
+            "misplaced_terminator",
+            f"blocks.{block.id}.operations[{index}]",
+            len(block.operations) - 1,
+            index,
+        )
+    if term[0] not in _TERMINATORS:
+        raise GraphError("invalid_terminator", path, tuple(_TERMINATORS), term[0])
+    size = 1 + _TERMINATORS[term[0]][0]
+    if len(term) != size:
+        raise GraphError("invalid_terminator", path, size, len(term))
+    return term
+
+
+def _check_outputs(
+    graph: ControlFlowGraph, terms: dict[str, Instruction], outgoing: dict[str, list[Edge]]
+) -> None:
+    types = dict(graph.types)
+    variables = dict(graph.variables)
+    for i, name in enumerate(graph.result_signature):
+        if name not in types:
+            raise GraphError("unknown_type", f"result_signature[{i}]", tuple(types), name)
+
+    for block_id, term in terms.items():
+        path = f"blocks.{block_id}"
+        edges = outgoing[block_id]
+        count = _TERMINATORS[term[0]][1]
+        if len(edges) != count:
+            raise GraphError("invalid_outdegree", f"{path}.outgoing", count, len(edges))
+        if term[0] == "branch":
+            for edge in edges:
+                label_path = f"edges.{edge.id}.label"
+                if type(edge.label) is not int:
+                    raise GraphError("invalid_label", label_path, "int", type(edge.label).__name__)
+                if edge.label not in (0, 1):
+                    raise GraphError("invalid_label", label_path, (0, 1), edge.label)
+            labels = tuple(edge.label for edge in edges)
+            if len(set(labels)) != len(labels):
+                raise GraphError("invalid_labels", f"{path}.labels", (0, 1), labels)
+        elif term[0] == "jump":
+            edge = edges[0]
+            if edge.label is not None:
+                raise GraphError("invalid_label", f"edges.{edge.id}.label", None, edge.label)
+        else:
+            _check_results(term[-1], f"{path}.results", graph.result_signature, variables)
+
+
+def _check_results(
+    results: object, path: str, signature: tuple[str, ...], variables: dict[str, str]
+) -> None:
+    if type(results) is not tuple:
+        raise GraphError("invalid_shape", path, "tuple", type(results).__name__)
+    if len(results) != len(signature):
+        raise GraphError("return_arity", path, len(signature), len(results))
+    for i, (name, expected) in enumerate(zip(results, signature, strict=True)):
+        location = f"{path}[{i}]"
+        _require(name, str, location)
+        if name not in variables:
+            raise GraphError("undefined_value", location, tuple(variables), name)
+        actual = variables[name]
+        if actual != expected:
+            raise GraphError("return_type", location, expected, actual)
 
 
 def _check_ids(table: str, names: list[str]) -> None:
