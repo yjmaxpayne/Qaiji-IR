@@ -239,6 +239,24 @@ def _read_manifest(data: bytes, index: int, previous: str | None) -> dict[str, A
     return doc
 
 
+class _Timeline:
+    """按绝对皮秒检查一条流。各通道保留各自的半开区间末点。"""
+
+    def __init__(self, layout: ChannelLayout) -> None:
+        self.layout = layout
+        self.last = Fraction(-1)
+        self.ends: dict[int, Fraction] = {}
+
+    def check(self, row: WireRecord, start: Fraction, path: str) -> None:
+        if start < self.last:
+            _fail("wire_invalid", path, "The emission time moves backward.")
+        if start < self.ends.get(row.channel, Fraction(0)):
+            _fail("wire_invalid", path, "The records overlap across slices.")
+        self.last = start
+        hz = self.layout.rows[row.channel].hz
+        self.ends[row.channel] = start + Fraction(row.sample_count * 10**12, hz)
+
+
 def load_stream(
     packets: tuple[tuple[bytes, bytes], ...], layout: ChannelLayout, *, expected: tuple[bytes, ...]
 ) -> tuple[tuple[WireRecord, ...], ...]:
@@ -252,8 +270,7 @@ def load_stream(
     片序、身份或跨片时间错误抛出 WaveformContractError。
     """
     previous = reference_previous = None
-    last = Fraction(-1)
-    ends: dict[int, Fraction] = {}
+    timeline = _Timeline(layout)
     result = []
     for index, ((manifest, raw), reference) in enumerate(zip(packets, expected, strict=False)):
         doc = _read_manifest(manifest, index, previous)
@@ -267,16 +284,7 @@ def load_stream(
         _check_links(doc, target, len(rows))
         absolute = tuple(row._replace(cycle=base + row.cycle) for row in rows)
         for row in absolute:
-            start = row.cycle * period
-            path = f"/{index}/{row.sequence}"
-            if start < last:
-                _fail("wire_invalid", path, "The emission time moves backward.")
-            if start < ends.get(row.channel, Fraction(0)):
-                _fail("wire_invalid", path, "The records overlap across slices.")
-            last = start
-            ends[row.channel] = start + Fraction(
-                row.sample_count * 10**12, layout.rows[row.channel].hz
-            )
+            timeline.check(row, row.cycle * period, f"/{index}/{row.sequence}")
         result.append(absolute)
     if len(packets) != len(expected):
         _fail("stream_order", f"/{len(result)}/slice", "The slice count differs.")
@@ -310,7 +318,7 @@ def _check_root(expected: tuple[tuple[bytes, str | None], ...], root: bytes) -> 
 
 
 def _check_envelope(
-    raw: bytes | None, digest: str | None, doc: dict[str, Any], layout: ChannelLayout
+    raw: bytes | None, digest: str | None, doc: dict[str, Any], timeline: _Timeline
 ) -> None:
     path = f"/{doc['slice']}/envelope"
     if digest is None:
@@ -321,15 +329,13 @@ def _check_envelope(
         _fail("wire_invalid", path, "Expected envelope bytes.")
     if sha256(raw).hexdigest() != digest:
         _fail("wire_invalid", path, "The envelope digest differs.")
-    rows = load_wire(
-        raw,
-        layout,
-        period_ps=Fraction(*doc["period_ps"]),
-        base_cycle=_base_cycle(doc["absolute_base_cycle"]),
-    )
+    period = Fraction(*doc["period_ps"])
+    base = _base_cycle(doc["absolute_base_cycle"])
+    rows = load_wire(raw, timeline.layout, period_ps=period, base_cycle=base)
     for row in rows:
         if row.kind == 1:
             _fail("wire_invalid", f"{path}/{row.sequence}", "Expected an IQ or idle record.")
+        timeline.check(row, (base + row.cycle) * period, f"{path}/{row.sequence}")
     if not any(row.kind == 2 for row in rows):
         _fail("wire_invalid", path, "The envelope has no IQ record.")
 
@@ -431,10 +437,11 @@ def verify_replay(
     rows = load_stream(
         tuple((m, r) for m, r, _, _ in packets), layout, expected=tuple(m for m, _ in expected)
     )
+    envelope_timeline = _Timeline(layout)
     for (manifest, raw, envelope, words), (data, iq) in zip(packets, expected, strict=True):
         doc = load_replay(manifest)
         ref = load_replay(data)
         _check_delivery(doc, ref, root_sha256, raw, words)
-        _check_envelope(envelope, iq, doc, layout)
+        _check_envelope(envelope, iq, doc, envelope_timeline)
         _check_steps(doc, ref, iq if iq is not None else str(doc["sample_sha256"]))
     return rows

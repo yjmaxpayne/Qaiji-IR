@@ -1236,6 +1236,76 @@ def _evidence(case: str) -> tuple:
     return packets, expected[::-1] if case == "P11-reorder" else expected, root
 
 
+_ENVELOPE_TIMES = {
+    # First channel, first time in ns, sample count, missing middle envelope, idle, error path.
+    "P10-touch": (0, 0, 9, False, False, None),
+    "P10-touch-gap": (0, 0, 9, True, False, None),
+    "P10-overlap": (0, 0, 10, False, False, "/1/envelope/0"),
+    "P10-overlap-gap": (0, 0, 10, True, False, "/2/envelope/0"),
+    "P10-reverse": (1, 10, 1, False, False, "/1/envelope/0"),
+    "P10-parallel": (1, 9, 1, False, False, None),
+    "P10-idle": (0, 0, 10, False, True, "/1/envelope/0"),
+    "P10-second": (1, 0, 10, False, True, "/1/envelope/1"),
+    "P10-offset": (0, 8, 2, False, False, "/1/envelope/0"),
+}
+
+
+def _check_envelope_times(case: str) -> None:
+    """按独立的样本区间检查复包络。主片与复包络可并行。"""
+    channel, start, count, gap, idle, path = _ENVELOPE_TIMES[case]
+    assert tuple(row.hz for row in _DUAL.rows) == (_GHZ, _GHZ)
+    bases = (0, 5, 9) if gap else (0, 9)
+    first = _delivery_wire()[:40] + struct.pack("<IQIBQI", 1, 0, channel, 2, start * 3, count)
+    first = _seal(first + struct.pack("<dd", -1.0, 0.25) * count)
+    last = _delivery_wire((), (1.0, -0.5)) if idle else _delivery_wire((1.0, -0.5))
+    assert struct.unpack_from("<QIBQI", first, 44) == (0, channel, 2, start * 3, count)
+    assert struct.unpack_from("<QIBQI", last, 44) == (0, 0, 0 if idle else 2, 0, 1)
+    if idle:
+        assert struct.unpack_from("<QIBQI", last, 69) == (1, 1, 2, 0, 1)
+    envelopes = (first, None, last) if gap else (first, last)
+    (head, tail), _, _ = _evidence("P11-read")
+    entries = (head, head, tail) if gap else (head, tail)
+    docs = []
+    leaves = []
+    for i, ((data, raw, _, _), envelope) in enumerate(zip(entries, envelopes, strict=True)):
+        doc = json.loads(data)
+        doc.update(
+            slice=i,
+            previous_sha256=None,
+            external_root_sha256=None,
+            absolute_base_cycle=str(bases[i]),
+            period_ps=[1000, 3 if i == 0 else 1],
+        )
+        for _, key in doc["sequence_emission_bijection"]:
+            key[-1] = i
+        digest = sha256(envelope).hexdigest() if envelope else None
+        doc["step_input_output_sha256"][0][0] = digest or sha256(raw[44:-32]).hexdigest()
+        leaves.append([sha256(_json_bytes(doc)).hexdigest(), digest])
+        docs.append(doc)
+    root = sha256(_json_bytes(leaves)).digest()
+    previous = None
+    packets = []
+    expected = []
+    for i, doc in enumerate(docs):
+        doc.update(previous_sha256=previous, external_root_sha256=root.hex())
+        data = _json_bytes(doc)
+        previous = sha256(data).hexdigest()
+        expected.append((data, leaves[i][1]))
+        packets.append((data, entries[i][1], envelopes[i], entries[i][3]))
+    if path is not None:
+        with pytest.raises(WaveformContractError) as raised:
+            verify_replay(tuple(packets), _DUAL, expected=tuple(expected), root_sha256=root)
+        diag = raised.value.diagnostics[0]
+        assert (diag.code, diag.path) == ("wire_invalid", path)
+        return
+    result = verify_replay(tuple(packets), _DUAL, expected=tuple(expected), root_sha256=root)
+    assert result == tuple(
+        (WireRecord(0, 0, 1, base, 1, (-0.0,)), WireRecord(1, 1, 1, base, 1, (0.5,)))
+        for base in bases
+    )
+    assert all(struct.pack("<d", *rows[0].samples) == bytes(7) + b"\x80" for rows in result)
+
+
 def _check_delivery(case: str) -> None:
     packets, expected, root = _evidence("P11-read")
     assert expected[0][1] is None and expected[1][1] == sha256(packets[1][2]).hexdigest()
@@ -1270,6 +1340,7 @@ def _check_delivery(case: str) -> None:
     "case",
     [
         *_STREAM_CASES,
+        *_ENVELOPE_TIMES,
         "P11-read",
         "P09-empty",
         *_DELIVERY_ERRORS,
@@ -1288,7 +1359,9 @@ def _check_delivery(case: str) -> None:
 def test_wireq_03(case: str) -> None:
     """按固定字节和字段类型检查回放清单。"""
     doc = json.loads(_REPLAY)
-    if case in _DELIVERY_ERRORS or case in ("P11-read", "P09-empty"):
+    if case in _ENVELOPE_TIMES:
+        _check_envelope_times(case)
+    elif case in _DELIVERY_ERRORS or case in ("P11-read", "P09-empty"):
         _check_delivery(case)
     elif case in _STREAM_CASES:
         _check_stream_case(case)
