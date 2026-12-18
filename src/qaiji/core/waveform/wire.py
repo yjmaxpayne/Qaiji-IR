@@ -10,8 +10,15 @@ from fractions import Fraction
 from hashlib import sha256
 from typing import NamedTuple
 
-from qaiji.core.waveform.errors import WaveformContractError, WaveformDiagnostic
-from qaiji.core.waveform.layout import ChannelLayout, layout_digest
+from qaiji.core.waveform.errors import WaveformContractError, WaveformDiagnostic, _fail
+from qaiji.core.waveform.layout import (
+    ChannelLayout,
+    LayoutRow,
+    PortGrid,
+    _check_grid,
+    layout_digest,
+)
+from qaiji.core.waveform.model import WaveformIR
 
 
 class WireError(WaveformContractError):
@@ -60,6 +67,16 @@ def dump_wire(
     """
     if type(layout) is not ChannelLayout:
         raise WireError("Expected a channel layout.", 8)
+    return _encode(layout, records, period_ps, base_cycle)
+
+
+def _encode(
+    layout: ChannelLayout,
+    records: tuple[WireRecord, ...],
+    period_ps: Fraction,
+    base_cycle: int,
+    payloads: tuple[bytes, ...] | None = None,
+) -> bytes:
     if type(records) is not tuple or len(records) >= 2**32:
         raise WireError("Expected a tuple with fewer than 2**32 records.", 40)
     clock = _Clock(layout, period_ps, base_cycle)
@@ -67,7 +84,11 @@ def dump_wire(
     for index, row in enumerate(records):
         clock.check(row, index, len(data))
         data.extend(_RECORD.pack(*row[:5]))
-        _append_payload(data, row)
+        if payloads is None:
+            _append_payload(data, row)
+        else:
+            # 旧段已检查每个 f64le 样本。直接复制字节，保留负零。
+            data.extend(payloads[index])
     data.extend(sha256(data).digest())
     return bytes(data)
 
@@ -208,3 +229,90 @@ def _read_samples(data: bytes, row: WireRecord, start: int) -> WireRecord:
         return row._replace(samples=tuple(read(start + 8 * i) for i in range(row.sample_count)))
     pairs = tuple((read(p), read(p + 8)) for p in range(start, start + 16 * row.sample_count, 16))
     return row._replace(samples=pairs)
+
+
+class MigratedSegment(NamedTuple):
+    """记录旧段的布局、切片字节和已有混合输出的通道名。"""
+
+    layout: ChannelLayout
+    data: bytes
+    mixed_output: tuple[str, ...]
+
+
+def migrate_segment(
+    waveform: WaveformIR,
+    segment_id: str,
+    *,
+    ports: tuple[tuple[str, PortGrid | None], ...],
+    mixed_output: frozenset[str],
+) -> MigratedSegment:
+    """把选定的旧段迁移为实数切片。片首为旧段起点。每拍对应一个样本。
+
+    Args:
+        waveform: 旧读取入口返回的波形。
+        segment_id: 实际选中的段名。
+        ports: 按端口号排列的名称和网格。None 表示缺少网格。
+        mixed_output: 旧文档中已有混合依据的通道名集合。
+
+    Returns:
+        布局、QW01 字节和本片实际含有混合样本的通道名。
+
+    Raises:
+        WaveformContractError: 旧段缺少绑定依据，或布局、网格、切片无效。
+    """
+    if type(waveform) is not WaveformIR:
+        _fail("TYPE", "", "Expected WaveformIR.")
+    segment = next((item for item in waveform.segments if item.id == segment_id), None)
+    if segment is None:
+        _fail("legacy_binding_missing", "/segments", "Select an existing segment.")
+    origin = segment.time_origin_ns * 1000
+    layout = _legacy_layout(waveform, ports, origin, mixed_output)
+    channels = {channel.id: i for i, channel in enumerate(waveform.channels)}
+    # 空数组不产生输出。切片中的通道号仍取自完整布局。
+    samples = tuple((name, raw) for name, raw in segment.samples if raw)
+    records = tuple(
+        WireRecord(i, channels[name], 1, 0, len(raw) // 8) for i, (name, raw) in enumerate(samples)
+    )
+    period = Fraction(10**12, waveform.sample_rate_hz)
+    # 旧模型已检查段起点对齐。用有理数保留非整数皮秒周期。
+    base_cycle = (origin / period).numerator
+    data = _encode(layout, records, period, base_cycle, tuple(raw for _, raw in samples))
+    totals = tuple(name for name, _ in samples if name in mixed_output)
+    return MigratedSegment(layout, data, totals)
+
+
+def _legacy_layout(
+    waveform: WaveformIR,
+    ports: tuple[tuple[str, PortGrid | None], ...],
+    origin: int,
+    mixed_output: frozenset[str],
+) -> ChannelLayout:
+    missing = "legacy_binding_missing"
+    lookup = {name: index for index, (name, _) in enumerate(ports)}
+    rows: list[LayoutRow] = []
+    for index, channel in enumerate(waveform.channels):
+        path = f"/channels/{index}"
+        mixed = len(channel.ports) > 1
+        if (channel.id in mixed_output) != mixed:
+            _fail(missing, path, "Declare each mixed output and only mixed outputs.")
+        bound: list[tuple[int, PortGrid]] = []
+        for position, name in enumerate(channel.ports):
+            location = f"{path}/ports/{position}"
+            port = lookup.get(name)
+            if port is None:
+                _fail(missing, location, "Bind this port by name.")
+            grid = ports[port][1]
+            if grid is None:
+                _fail(missing, location, "Supply the grid for this port.")
+            bound.append((port, grid))
+        numbers = tuple(port for port, _ in bound)
+        row = LayoutRow(index, 1, waveform.sample_rate_hz, origin, int(mixed), numbers)
+        for port, grid in bound:
+            _check_grid(row, port, grid)
+        rows.append(row)
+    declared = {channel.id for channel in waveform.channels}
+    if any(name not in declared for name in mixed_output):
+        _fail(missing, "/channels", "Remove undeclared mixed outputs.")
+    if len(ports) != sum(len(row.ports) for row in rows):
+        _fail(missing, "/channels", "Supply exactly the declared ports.")
+    return ChannelLayout(tuple(rows))

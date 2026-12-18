@@ -9,6 +9,7 @@ import math
 import struct
 import subprocess
 import sys
+from dataclasses import replace
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from qaiji.core.waveform import Channel, dump_waveform, load_waveform
 from qaiji.core.waveform.errors import WaveformContractError
 from qaiji.core.waveform.layout import (
     ChannelLayout,
@@ -34,7 +36,14 @@ from qaiji.core.waveform.replay import (
     load_stream,
     verify_replay,
 )
-from qaiji.core.waveform.wire import WireError, WireRecord, dump_wire, load_wire
+from qaiji.core.waveform.wire import (
+    MigratedSegment,
+    WireError,
+    WireRecord,
+    dump_wire,
+    load_wire,
+    migrate_segment,
+)
 
 _GHZ = 1_000_000_000
 _SINGLE = LayoutRow(0, 1, _GHZ, 0, 0, (0,))
@@ -480,6 +489,7 @@ def _check_wire_read(case: str) -> None:
     if case == "process":
         script = """
 import sys
+from dataclasses import replace
 from fractions import Fraction
 
 from qaiji.core.waveform.layout import load_layout
@@ -1324,3 +1334,121 @@ def test_wireq_03(case: str) -> None:
         )
     else:
         _check_replay_fields(case)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "M01",
+        "M02",
+        "M02-type",
+        "M03",
+        "M03-sparse",
+        "M04-grid",
+        "M04-basis",
+        "M04-rate",
+        "M05-port",
+        "M05-time",
+        "M04-mix",
+        "M05-extra",
+        "M05-segment",
+        "M06",
+    ],
+)
+def test_wireq_04(case: str) -> None:
+    """迁移旧段时保留通道总和的原始字节。缺少依据时仍可读取旧文档。"""
+    legacy = json.loads(Path(__file__).with_name("fixtures").joinpath("legacy.json").read_bytes())
+    spec = legacy["migration"]
+    raw = legacy["waveform"].encode()
+    old = load_waveform(raw)
+    assert dump_waveform(old) == raw
+
+    if case == "M06":
+        extra = raw.replace(b'"sample_rate_hz"', b'"required":["QL1"],"sample_rate_hz"')
+        with pytest.raises(WaveformContractError) as caught:
+            load_waveform(extra)
+        assert [(d.code, d.path) for d in caught.value.diagnostics] == [("KEYS", "")]
+        return
+
+    origin = 3000 if case == "M05-time" else 0
+    names = list(spec["ports"])
+    expected_mix = (spec["channel"],)
+    if case == "M05-extra":
+        names.append("x0")
+    if case == "M05-port":
+        names[1] = "z1"
+    if case == "M05-time":
+        old = replace(old, segments=(replace(old.segments[0], time_origin_ns=3),))
+    if case == "M03-sparse":
+        names.append("d1")
+        other = Channel(id="ch1", kind="dac_real", ports=("d1",))
+        sample = ("ch1", bytes.fromhex("0000000000000080"))
+        old = replace(
+            old,
+            channels=(*old.channels, other),
+            segments=(replace(old.segments[0], samples=(sample,)),),
+        )
+    baseline = dump_waveform(old)
+    ports: list[tuple[str, PortGrid | None]] = [
+        (name, PortGrid(i, _GHZ, origin)) for i, name in enumerate(names)
+    ]
+    if case == "M04-grid":
+        ports[1] = (names[1], None)
+    if case == "M04-rate":
+        ports[1] = (names[1], PortGrid(1, _GHZ // 2, 0))
+    basis = frozenset() if case == "M04-basis" else frozenset(expected_mix)
+
+    if case == "M04-mix":
+        basis = basis | {"ch1"}
+    segment_id = "s1" if case == "M05-segment" else "s0"
+
+    def migrate() -> MigratedSegment:
+        source = old
+        if case == "M02-type":
+            source = SimpleNamespace(
+                channels=old.channels, segments=old.segments, sample_rate_hz=old.sample_rate_hz
+            )
+        return migrate_segment(source, segment_id, ports=tuple(ports), mixed_output=basis)
+
+    missing = "legacy_binding_missing"
+    failures = {
+        "M02-type": ("TYPE", ""),
+        "M04-grid": (missing, "/channels/0/ports/0"),
+        "M04-basis": (missing, "/channels/0"),
+        "M04-rate": ("layout_invalid", "/1/0"),
+        "M04-mix": (missing, "/channels"),
+        "M05-extra": (missing, "/channels"),
+        "M05-segment": (missing, "/segments"),
+        "M05-port": (missing, "/channels/0/ports/0"),
+    }
+    if case in failures:
+        with pytest.raises(WaveformContractError) as caught:
+            migrate()
+        assert [(d.code, d.path) for d in caught.value.diagnostics] == [failures[case]]
+        if case == "M04-rate":
+            assert type(caught.value) is LayoutError
+            assert (caught.value.row, caught.value.port) == (0, 1)
+    else:
+        result = migrate()
+        assert type(result) is MigratedSegment
+        if case == "M01":
+            assert dump_layout(result.layout) == _LAYOUTS[spec["layout"]]
+        elif case == "M02":
+            assert type(result.data) is bytes
+            assert result.data[69:101] == old.segments[0].samples[0][1]
+            assert result.data == bytes.fromhex(_WIRE["slices"][spec["slice"]])
+        elif case == "M03":
+            assert spec["kind"] == "mixed_output"
+            assert result.mixed_output == expected_mix
+            assert len(load_wire(result.data, result.layout, period_ps=Fraction(1000))) == 1
+        elif case == "M03-sparse":
+            assert result.mixed_output == ()
+            assert result.layout.rows == (_SHARED, LayoutRow(1, 1, _GHZ, 0, 0, (2,)))
+            assert result.data[44:69] == struct.pack("<QIBQI", 0, 1, 1, 0, 1)
+            assert result.data[69:-32] == sample[1]
+        else:
+            assert case == "M05-time"
+            assert result.layout.rows == (LayoutRow(0, 1, _GHZ, 3000, 1, (1, 0)),)
+            assert result.data[57:65] == bytes(8)
+    assert dump_waveform(old) == baseline
+    assert dump_waveform(load_waveform(baseline)) == baseline
