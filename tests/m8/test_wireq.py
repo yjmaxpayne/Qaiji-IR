@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from qaiji.core.waveform.errors import WaveformContractError
 from qaiji.core.waveform.layout import (
     ChannelLayout,
     LayoutBinding,
@@ -26,7 +27,7 @@ from qaiji.core.waveform.layout import (
     layout_digest,
     load_layout,
 )
-from qaiji.core.waveform.replay import ReplayError, dump_replay, load_replay
+from qaiji.core.waveform.replay import ReplayError, dump_replay, load_replay, load_stream
 from qaiji.core.waveform.wire import WireError, WireRecord, dump_wire, load_wire
 
 _GHZ = 1_000_000_000
@@ -697,9 +698,307 @@ def _check_replay_fields(case: str) -> None:
         assert caught.value.field == field
 
 
+_LINKS = "sequence_emission_bijection"
+_DIAGNOSES = {
+    "P07-repeat": "Duplicate emission key.",
+    "P07-stale": "The key refers to a different slice.",
+    "P07-bool": "The key refers to a different slice.",
+    **{
+        f"P07-{name}": "Expected a sequence number and a key with five fields."
+        for name in ("next", "sequence", "shape", "parts", "rows", "kind")
+    },
+    "P08-layout": "The layout or port digest differs.",
+    "P08-table": "The layout or port digest differs.",
+    "P08-digest": "The slice digest differs.",
+    "P08-short": "Expected three digests.",
+}
+_STREAM_ERRORS = {
+    "P02-reference": "/0/slice",
+    "P02-parent": "/1/previous_sha256",
+    "P08-nonlist": "/1/binding",
+    "P08-short": "/1/binding",
+    "P07-expect": f"/1/{_LINKS}/2",
+    "P07-length": "/1/origins/3",
+    "P07-target": "/1/origins",
+    "P02-repeat": "/1/slice",
+    "P02-gap": "/1/slice",
+    "P02-index": "/2/slice",
+    "P02-first": "/0/previous_sha256",
+    "P02-previous": "/2/previous_sha256",
+    "P02-tail": "/2/slice",
+    "P02-extra": "/2/slice",
+    "P02-empty": "/0/slice",
+    "P03-program": "/0/program",
+    "P03-run": "/1/execution",
+    "P03-stop": "/2/terminal_state",
+    "P03-source": "/1/origins/1",
+    "P04-pad": "/2/slice_sha256",
+    "P05-base-drift": "/1/absolute_base_cycle",
+    "P06-period": "/0/period_ps",
+    "P06-overlap": "/2/0",
+    "P06-order": "/2/0",
+    "P07-origin": "/1/origins/2",
+    "P07-where": "/1/origins/1",
+    "P07-container": f"/1/{_LINKS}",
+    **{
+        f"P07-{name}": f"/1/{_LINKS}/{index}"
+        for name, index in (
+            ("delete", 2),
+            ("add", 3),
+            ("repeat", 2),
+            ("link", 2),
+            ("next", 1),
+            ("shape", 1),
+            ("rows", 1),
+            ("kind", 1),
+            ("sequence", 1),
+            ("parts", 1),
+            ("stale", 1),
+            ("bool", 1),
+        )
+    },
+    "P08-layout": "/1/binding",
+    "P08-table": "/1/binding",
+    "P08-binding": "/1/binding",
+    "P08-ports": "/1/ports",
+    "P08-order": "/1/ordered_transforms",
+    "P08-swap": "/1/ordered_transforms",
+    "P08-digest": "/1/slice_sha256",
+}
+_STREAM_CASES = (
+    "P02-prefix",
+    "P04-edge",
+    "P04-read",
+    "P04-zero",
+    "P05-large",
+    "P06-grid",
+    *_STREAM_ERRORS,
+)
+
+
+def _json_bytes(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+
+
+def _retime(raw: bytes, start: int, cycle: int, channel: int = 0) -> bytes:
+    body = bytearray(raw[:-32])
+    struct.pack_into("<I", body, start + 8, channel)
+    struct.pack_into("<Q", body, start + 13, cycle)
+    return bytes(body) + sha256(body).digest()
+
+
+def _stream_docs(payloads: list[bytes], bases: list[str]) -> list[dict]:
+    # 首片用 null。后片取前一规范清单原始字节的摘要。
+    docs = []
+    ports = [[0, _GHZ, 0], [1, _GHZ, 0]]
+    binding = [
+        sha256(_LAYOUTS["dual"]).hexdigest(),
+        sha256(_json_bytes(ports)).hexdigest(),
+        "3" * 64,
+    ]
+    for index, raw in enumerate(payloads):
+        doc = json.loads(_REPLAY)
+        count = int.from_bytes(raw[40:44], "little")
+        keys = [[8, "门", 1, 4, index], [2, "读", 3, 6, index], [9, "门", 1, 4, index]]
+        doc.update(
+            program="程序甲",
+            slice=index,
+            execution="run5",
+            previous_sha256=sha256(_json_bytes(docs[-1])).hexdigest() if docs else None,
+            absolute_base_cycle=bases[index],
+            period_ps=[1000, 3] if index == 0 else [1000, 1],
+            slice_sha256=sha256(raw).hexdigest(),
+            binding=binding.copy(),
+            ports=ports,
+            origins=[9, 2, 7][:count],
+            terminal_state={"next": "B", "visit": 10 + index},
+            sequence_emission_bijection=list(map(list, enumerate(keys[:count]))),
+        )
+        docs.append(doc)
+    return docs
+
+
+def _change_link(case: str, links: list) -> None:
+    match case:
+        case "P07-delete":
+            links.pop()
+        case "P07-add":
+            links.append([3, [10, "门", 1, 4, 1]])
+        case "P07-repeat":
+            links[2][1] = links[0][1]
+        case "P07-link":
+            links[2][1][0] = 6
+        case "P07-shape":
+            links[1].pop()
+        case "P07-rows":
+            links[1] = "01"
+        case "P07-kind":
+            links[1][1] = "12345"
+        case "P07-sequence":
+            links[1][0] = True
+        case "P07-next":
+            links[1][0] = 2
+        case "P07-parts":
+            links[1][1].pop()
+        case "P07-stale":
+            links[1][1][-1] = 0
+        case "P07-bool":
+            links[1][1][-1] = True
+        case _:
+            raise AssertionError(case)
+
+
+def _stream_input(case: str) -> tuple:
+    # 手写网格与实发拍。基数故意超过解释器的十进制转换上限。
+    if case in {"P02-reference", "P02-parent", "P02-prefix"}:
+        body = _SHORT[:40] + bytes(4)
+        empty = body + sha256(body).digest()
+        doc = _stream_docs([empty], ["0"])[0]
+        first = _json_bytes(doc)
+        doc.update(slice=1, previous_sha256=sha256(first).hexdigest())
+        second = _json_bytes(doc)
+        packets = ((first, empty), (second, empty))
+        if case == "P02-reference":
+            return packets, (second, first)
+        if case == "P02-parent":
+            return packets, (first, _json_bytes({**doc, "previous_sha256": "f" * 64}))
+        return packets, (first, second)
+    payloads = [_retime(_SHORT, 44, 3), _RAW, _retime(_SHORT, 44, 3)]
+    bases = ["0", "4", "1" + "0" * 4999]
+    if case == "P06-grid":
+        payloads[0] = _retime(_SHORT, 44, 2)
+    if case == "P04-edge":
+        payloads[2] = _retime(_SHORT, 44, 0, 1)
+        bases[2] = "8"
+    if case == "P06-overlap":
+        payloads[2] = _retime(_SHORT, 44, 0, 1)
+        bases[2] = "7"
+    if case == "P06-order":
+        payloads[1] = _retime(_RAW, 142, 6)
+        payloads[2] = _retime(_SHORT, 44, 0, 1)
+        bases[2] = "8"
+    docs = _stream_docs(payloads, bases)
+    expected = tuple(map(_json_bytes, docs))
+    mid = docs[1]
+    match case:
+        case "P02-index":
+            docs[2]["slice"] = 5
+        case "P02-first":
+            docs[0]["previous_sha256"] = "0" * 64
+        case "P02-previous":
+            docs[2]["previous_sha256"] = mid["slice_sha256"]
+        case "P03-program":
+            docs[0]["program"] = "程序乙"
+        case "P03-run":
+            mid["execution"] = "run6"
+        case "P03-stop":
+            docs[2]["terminal_state"]["next"] = "return"
+        case "P03-source":
+            mid["origins"][1] = 3
+        case "P04-pad":
+            payloads[2] = _RAW
+            docs[2] = _stream_docs(payloads, bases)[2]
+        case "P05-base-drift":
+            mid["absolute_base_cycle"] = "5"
+        case "P06-period":
+            docs[0]["period_ps"] = [2000, 3]
+        case "P07-origin":
+            mid["origins"].pop()
+        case "P07-where":
+            mid["origins"][1:] = [7, 2]
+        case "P07-container":
+            mid[_LINKS] = ""
+        case "P08-nonlist":
+            mid["binding"] = 7
+        case "P08-short":
+            mid["binding"].pop()
+        case "P07-expect" | "P07-length" | "P07-target":
+            target = json.loads(expected[1])
+            if case == "P07-expect":
+                target[_LINKS].pop()
+            elif case == "P07-length":
+                target["origins"].append(1)
+            else:
+                target["origins"] = 7
+            expected = (expected[0], _json_bytes(target), expected[2])
+        case "P08-layout":
+            mid["binding"][0] = "0" * 64
+        case "P08-table":
+            mid["binding"][1] = "0" * 64
+        case "P08-binding":
+            mid["binding"][2] = "0" * 64
+        case "P08-ports":
+            mid["ports"] = [[0, _GHZ, 0], [1, _GHZ, -3]]
+        case "P08-order" | "P08-swap":
+            mid["ordered_transforms"].reverse()
+            if case == "P08-swap":
+                mid["binding"][2] = sha256(_json_bytes(mid["ordered_transforms"])).hexdigest()
+        case "P08-digest":
+            mid["slice_sha256"] = "0" * 64
+        case _ if case.startswith("P07-"):
+            _change_link(case, mid[_LINKS])
+    for i in (1, 2):
+        if not (case == "P02-previous" and i == 2):
+            docs[i]["previous_sha256"] = sha256(_json_bytes(docs[i - 1])).hexdigest()
+    packets = tuple(zip(map(_json_bytes, docs), payloads, strict=True))
+    if case == "P02-repeat":
+        packets = packets[:1] + packets
+    if case == "P02-gap":
+        packets = packets[::2]
+    if case == "P02-tail":
+        packets = packets[:-1]
+    if case == "P02-extra":
+        expected = expected[:-1]
+    if case == "P02-empty":
+        packets = ()
+    return packets, expected
+
+
+def _check_stream_case(case: str) -> None:
+    good, reference = _stream_input("P04-read")
+    assert json.loads(good[0][0])["previous_sha256"] is None
+    assert json.loads(good[2][0])["previous_sha256"] == sha256(good[1][0]).hexdigest()
+    assert json.loads(good[1][0])[_LINKS][0][1][0] != json.loads(good[1][0])[_LINKS][2][1][0]
+    result = load_stream(good, _DUAL, expected=reference)
+    if case == "P04-read":
+        assert tuple(map(len, result)) == (1, 3, 1)
+        assert result[0] == (_IQ._replace(cycle=3),)
+        assert result[1] == tuple(row._replace(cycle=row.cycle + 4) for row in _LONG)
+        assert result[2][0].samples == ((1.0, -0.5),)
+    elif case == "P04-zero":
+        assert struct.pack("<4d", *result[1][1].samples) == _RAW[110:142]
+        assert _RAW[125] == 128
+    elif case == "P05-large":
+        assert type(result[2][0].cycle) is int
+        assert result[2][0].cycle == 10**4999 + 3
+    else:
+        packets, expected = _stream_input(case)
+        if case == "P02-prefix":
+            assert load_stream(packets, _DUAL, expected=expected) == ((), ())
+            return
+        if case == "P04-edge":
+            records = load_stream(packets, _DUAL, expected=expected)
+            assert records[2] == (_IQ._replace(channel=1, cycle=8),)
+            return
+        if case == "P06-grid":
+            with pytest.raises(WireError) as caught:
+                load_stream(packets, _DUAL, expected=expected)
+            assert (caught.value.offset, caught.value.record) == (57, 0)
+            return
+        with pytest.raises(WaveformContractError) as raised:
+            load_stream(packets, _DUAL, expected=expected)
+        diag = raised.value.diagnostics[0]
+        assert diag.code == ("stream_order" if case.startswith("P02-") else "wire_invalid")
+        assert diag.path == _STREAM_ERRORS[case]
+        # 外部预期也会拒收此类输入。须先定位包内错误。
+        if case in _DIAGNOSES:
+            assert diag.message == _DIAGNOSES[case]
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        *_STREAM_CASES,
         "P01-write",
         "P01-read",
         "P01-type",
@@ -715,7 +1014,9 @@ def _check_replay_fields(case: str) -> None:
 def test_wireq_03(case: str) -> None:
     """按固定字节和字段类型检查回放清单。"""
     doc = json.loads(_REPLAY)
-    if case == "P01-write":
+    if case in _STREAM_CASES:
+        _check_stream_case(case)
+    elif case == "P01-write":
         assert set(doc) == set(_REPLAY_FIELDS)
         assert doc["schema"] == _CONTRACT["manifest"]
         data = dump_replay(dict(reversed(doc.items())))

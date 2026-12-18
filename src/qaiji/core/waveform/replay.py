@@ -6,9 +6,14 @@ from __future__ import annotations
 
 import json
 import re
+from fractions import Fraction
+from hashlib import sha256
+from typing import Any
 
 from qaiji.core._codec import canonical_json, json_pointer
-from qaiji.core.waveform.wire import WireError
+from qaiji.core.waveform.errors import _fail
+from qaiji.core.waveform.layout import ChannelLayout, layout_digest
+from qaiji.core.waveform.wire import WireError, WireRecord, load_wire
 
 _FIELDS = frozenset(
     {
@@ -132,3 +137,147 @@ def load_replay(data: bytes) -> dict[str, object]:
     if canonical != data:
         raise ReplayError("Expected canonical JSON.", offset=_first_difference(canonical, data))
     return manifest
+
+
+_LINKS = "sequence_emission_bijection"
+
+
+def _check_links(doc: dict[str, Any], expected: dict[str, Any], count: int) -> None:
+    """按段序检查每个实发键和来源。"""
+    index = doc["slice"]
+    for field in (_LINKS, "origins"):
+        path = f"/{index}/{field}"
+        values = doc[field]
+        if type(values) is not list:
+            _fail("wire_invalid", path, "Expected a list of entries.")
+        if len(values) != count:
+            _fail(
+                "wire_invalid",
+                f"{path}/{min(count, len(values))}",
+                "Expected one entry per record.",
+            )
+        reference = expected[field]
+        if type(reference) is not list:
+            _fail("wire_invalid", path, "Expected a list of reference entries.")
+        if len(reference) != count:
+            _fail(
+                "wire_invalid",
+                f"{path}/{min(count, len(reference))}",
+                "Expected one reference per record.",
+            )
+        seen: set[bytes] = set()
+        for sequence, value in enumerate(values):
+            item = f"{path}/{sequence}"
+            if field == _LINKS:
+                _check_key(value, item, sequence, index, seen)
+            if canonical_json(value) != canonical_json(reference[sequence]):
+                _fail("wire_invalid", item, "The entry differs from the reference.")
+
+
+def _check_key(value: Any, path: str, sequence: int, index: int, seen: set[bytes]) -> None:
+    """键包含访问、操作、核、元件和片号。"""
+    match value:
+        case [number, [_, _, _, _, part] as key] if type(number) is int and number == sequence:
+            if type(part) is not int or part != index:
+                _fail("wire_invalid", path, "The key refers to a different slice.")
+            token = canonical_json(key)
+            if token in seen:
+                _fail("wire_invalid", path, "Duplicate emission key.")
+            seen.add(token)
+        case _:
+            _fail("wire_invalid", path, "Expected a sequence number and a key with five fields.")
+
+
+def _check_identity(
+    doc: dict[str, Any], expected: dict[str, Any], layout: ChannelLayout, raw: bytes
+) -> None:
+    index = doc["slice"]
+    grids = sorted([port, row.hz, row.origin_ps] for row in layout.rows for port in row.ports)
+    if canonical_json(doc["ports"]) != canonical_json(grids):
+        _fail("wire_invalid", f"/{index}/ports", "The port table differs from the layout.")
+    match doc["binding"]:
+        case [_, _, _]:
+            pass
+        case _:
+            _fail("wire_invalid", f"/{index}/binding", "Expected three digests.")
+    if doc["binding"][:2] != [
+        layout_digest(layout).hex(),
+        sha256(canonical_json(grids)).hexdigest(),
+    ]:
+        _fail("wire_invalid", f"/{index}/binding", "The layout or port digest differs.")
+    if sha256(raw).hexdigest() != doc["slice_sha256"]:
+        _fail("wire_invalid", f"/{index}/slice_sha256", "The slice digest differs.")
+    for field in (
+        "program",
+        "execution",
+        "terminal_state",
+        "absolute_base_cycle",
+        "period_ps",
+        "ordered_transforms",
+        "binding",
+        "slice_sha256",
+    ):
+        if canonical_json(doc[field]) != canonical_json(expected[field]):
+            _fail("wire_invalid", f"/{index}/{field}", "The field differs from the reference.")
+
+
+def _base_cycle(digits: str) -> int:
+    """逐块读取十进制串。保留超过解释器十进制转换上限的拍数。"""
+    total = 0
+    for i in range(0, len(digits), 18):
+        block = digits[i : i + 18]
+        total = total * 10 ** len(block) + int(block)
+    return total
+
+
+def _read_manifest(data: bytes, index: int, previous: str | None) -> dict[str, Any]:
+    doc = load_replay(data)
+    if doc["slice"] != index:
+        _fail("stream_order", f"/{index}/slice", "Unexpected slice number.")
+    if doc["previous_sha256"] != previous:
+        _fail("stream_order", f"/{index}/previous_sha256", "The previous digest differs.")
+    return doc
+
+
+def load_stream(
+    packets: tuple[tuple[bytes, bytes], ...], layout: ChannelLayout, *, expected: tuple[bytes, ...]
+) -> tuple[tuple[WireRecord, ...], ...]:
+    """按独立预期检查片序、实发键和时间。按片返回绝对拍记录。
+
+    packets 中每项依次给出规范清单和 QW01 字节。首片前驱为 null。
+    后片引用上一片规范清单原始字节的 SHA-256 小写十六进制串。
+    端口表按号列出端口号、赫兹数和皮秒时基。
+    expected 给出独立封存的规范清单序列。调用者负责验证其可信根。
+    本函数不检查变换链与目标字。格式错误抛出 WireError。
+    片序、身份或跨片时间错误抛出 WaveformContractError。
+    """
+    previous = reference_previous = None
+    last = Fraction(-1)
+    ends: dict[int, Fraction] = {}
+    result = []
+    for index, ((manifest, raw), reference) in enumerate(zip(packets, expected, strict=False)):
+        doc = _read_manifest(manifest, index, previous)
+        target = _read_manifest(reference, index, reference_previous)
+        previous = sha256(manifest).hexdigest()
+        reference_previous = sha256(reference).hexdigest()
+        base = _base_cycle(doc["absolute_base_cycle"])
+        period = Fraction(*doc["period_ps"])
+        rows = load_wire(raw, layout, period_ps=period, base_cycle=base)
+        _check_identity(doc, target, layout, raw)
+        _check_links(doc, target, len(rows))
+        absolute = tuple(row._replace(cycle=base + row.cycle) for row in rows)
+        for row in absolute:
+            start = row.cycle * period
+            path = f"/{index}/{row.sequence}"
+            if start < last:
+                _fail("wire_invalid", path, "The emission time moves backward.")
+            if start < ends.get(row.channel, Fraction(0)):
+                _fail("wire_invalid", path, "The records overlap across slices.")
+            last = start
+            ends[row.channel] = start + Fraction(
+                row.sample_count * 10**12, layout.rows[row.channel].hz
+            )
+        result.append(absolute)
+    if len(packets) != len(expected):
+        _fail("stream_order", f"/{len(result)}/slice", "The slice count differs.")
+    return tuple(result)
