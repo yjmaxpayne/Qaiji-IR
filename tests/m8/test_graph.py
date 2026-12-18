@@ -4,6 +4,8 @@
 
 import json
 import sys
+from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
@@ -285,6 +287,7 @@ def _document(graph: ControlFlowGraph) -> bytes:
             "variables": graph.variables,
             "result_signature": graph.result_signature,
         },
+        default=dict,
         sort_keys=True,
     ).encode()
 
@@ -1118,11 +1121,165 @@ def _check_program_boundary(case: str) -> None:
         _check_error(caught.value, *diagnostic)
 
 
+_PARAMETER_CASES = [
+    "param-array",
+    "param-object",
+    "param-readonly",
+    "param-types",
+    "param-term",
+    "param-copy",
+    "param-key",
+    "param-collision",
+    "param-inner-key",
+    "param-invalid",
+    "param-huge",
+    "param-cycle",
+    "param-opcode",
+    "param-name",
+    "param-text",
+    "param-surrogate-key",
+    "param-nonfinite",
+    "param-duplicate",
+]
+
+
+def _check_parameter_snapshot(case, graph, data, payload, expected):
+    restored = graph_codec.load_graph(data)
+    digest = graph_codec.semantic_id(graph)
+    if case == "param-object":
+        inner = payload["z"][1]
+        inner["x"] = "changed"
+        payload["z"].append(2)
+        payload["a"] = False
+        assert inner["x"] == "changed" and len(payload["z"]) == 3 and not payload["a"]
+    for current in (graph, restored):
+        if case == "param-copy":
+            block = deepcopy(current.blocks[0])
+            assert block == current.blocks[0]
+            assert block.operations[1][1] == expected
+            current = deepcopy(current)
+            assert current.blocks[0] == block
+        wire = graph_codec.dump_graph(current)
+        assert json.loads(wire) == json.loads(data)
+        assert graph_codec.semantic_id(current) == digest
+        for checked in (current, graph_codec.load_graph(wire)):
+            value = checked.blocks[0].operations[1][1]
+            if case in {"param-readonly", "param-copy"}:
+                for obj, key in ((value, "z"), (value["z"][1], "x")):
+                    with pytest.raises(TypeError):
+                        obj[key] = "changed"
+            assert type(value) is type(graph.blocks[0].operations[1][1])
+            if case == "param-array":
+                assert type(value) is tuple
+            else:
+                assert isinstance(value, Mapping)
+                assert expected == value
+            assert value == expected
+            if case == "param-types":
+                assert type(value["z"]) is tuple
+                assert type(value["z"][1]) is type(value)
+                items = value["z"][1]["x"]
+                assert type(items) is tuple
+                assert tuple(map(type, items)) == (int, bool, float, str, type(None))
+                assert items[2].hex() == "-0x0.0p+0"
+            if case == "param-term":
+                bit = checked.blocks[0].terminator[1]
+                assert type(bit) is tuple and bit == ("eq", "位", 0)
+                assert type(bit[2]) is int
+
+
+def _check_parameter_case(case):
+    base = _self_loop()
+    path = "blocks[0].operations[1][1]"
+    payload = {"z": [0, {"y": "λ", "x": [1, True, -0.0, "字", None]}], "a": True}
+    expected = {"z": (0, {"y": "λ", "x": (1, True, -0.0, "字", None)}), "a": True}
+    if case == "param-array":
+        payload, expected = [0], (0,)
+    elif case not in {"param-object", "param-types"}:
+        payload = {"z": (0, {"y": "λ", "x": 1}), "a": True}
+        expected = {"z": (0, {"y": "λ", "x": 1}), "a": True}
+    first = base.blocks[0]
+    ops = (*first.operations, ("param", payload))
+    term = ("branch", ["eq", "位", 0]) if case == "param-term" else first.terminator
+    doc = json.loads(_document(base))
+    doc["blocks"][0].update(operations=ops, terminator=term)
+    data = json.dumps(doc).encode()
+    block = replace(first, operations=ops, terminator=term)
+    if case == "param-copy":
+        assert deepcopy(block) == block
+    graph = replace(base, blocks=(block, *base.blocks[1:]))
+    if case in {
+        "param-array",
+        "param-object",
+        "param-readonly",
+        "param-types",
+        "param-term",
+        "param-copy",
+    }:
+        return _check_parameter_snapshot(case, graph, data, payload, expected)
+    assert graph_codec.load_graph(data) == graph
+    assert json.loads(graph_codec.dump_graph(graph)) == json.loads(data)
+    if case == "param-duplicate":
+        assert data.count(b'"x":') == 1
+        raw = data.replace(b'"x":', b'"x": 1, "x":')
+        assert json.loads(raw) == json.loads(data)
+        return _reject_document(raw, "duplicate_key", path + ".z[1].x", 1, 2)
+    if case == "param-opcode":
+        return _check_both_inputs(
+            graph, data, "blocks[0].operations[1][0]", "op\ud800", "UTF-8", 2, "invalid_text"
+        )
+    if case == "param-name":
+        return _check_both_inputs(graph, data, "types[0][1]", "p\udfff", "UTF-8", 1, "invalid_text")
+    if case == "param-nonfinite":
+        bad, issue = {"z": [0, -float("inf")]}, ("non_finite", path + ".z[1]", "finite", "-inf")
+    elif case == "param-text":
+        bad, issue = {"x": [1, "t\ud800"]}, ("invalid_text", path + ".x[1]", "UTF-8", 1)
+    elif case == "param-surrogate-key":
+        bad, issue = (
+            {"x": [1, {"k\udfff": 0}]},
+            ("invalid_text", path + ".x[1].keys[0]", "UTF-8", 1),
+        )
+    elif case == "param-inner-key":
+        bad, issue = (
+            {"x": [1, {"key": 0, False: 1}]},
+            ("invalid_shape", path + ".x[1].keys[1]", "str", "bool"),
+        )
+    elif case == "param-invalid":
+        bad, issue = {"x": [1, object()]}, ("invalid_shape", path + ".x[1]", "JSON value", "object")
+    elif case == "param-cycle":
+        bad = []
+        bad.append(bad)
+        issue = ("invalid_shape", path, "JSON value", "excessive nesting")
+    elif case == "param-huge":
+        previous = sys.get_int_max_str_digits()
+        limit = sys.int_info.str_digits_check_threshold
+        try:
+            sys.set_int_max_str_digits(limit)
+            with pytest.raises(GraphError) as caught:
+                _change_field(graph, ["blocks", "0", "operations", "1", "1"], 10**limit)
+            _check_error(caught.value, "invalid_shape", path, "decimal integer", "too many digits")
+        finally:
+            sys.set_int_max_str_digits(previous)
+        return
+    else:
+        bad = {1: "x"} if case == "param-key" else {1: "a", "1": "b"}
+        issue = ("invalid_shape", path + ".keys[0]", "str", "int")
+    if case in {"param-text", "param-surrogate-key", "param-nonfinite"}:
+        doc["blocks"][0]["operations"] = (*first.operations, ("param", bad))
+        _reject_document(json.dumps(doc).encode(), *issue)
+    with pytest.raises(GraphError) as caught:
+        _change_field(graph, ["blocks", "0", "operations", "1", "1"], bad)
+    _check_error(caught.value, *issue)
+
+
 @pytest.mark.parametrize(
-    "case", _DOCUMENT_CASES + _STRUCTURE_CASES + _TERMINATOR_CASES + _BOUNDARY_CASES
+    "case",
+    _DOCUMENT_CASES + _STRUCTURE_CASES + _TERMINATOR_CASES + _BOUNDARY_CASES + _PARAMETER_CASES,
 )
 def test_graph_03(case: str) -> None:
     """先比较合法图，再逐项检查文档和构造入口的首个错误。"""
+    if case in _PARAMETER_CASES:
+        return _check_parameter_case(case)
     if case in _BOUNDARY_CASES:
         return _check_program_boundary(case)
     if case in _STRUCTURE_CASES + _TERMINATOR_CASES:

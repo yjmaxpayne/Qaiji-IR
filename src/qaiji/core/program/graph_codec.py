@@ -8,7 +8,7 @@ import re
 import struct
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import dataclass, fields, replace
 from hashlib import sha256
 from types import MappingProxyType
 from typing import Any
@@ -25,6 +25,13 @@ from qaiji.core.program.cfg import (
 )
 
 
+def _document_fields(value: Any) -> dict[str, Any]:
+    # 逐层取值。asdict 会深复制只读映射。
+    if isinstance(value, Mapping):
+        return dict(value)
+    return {field.name: getattr(value, field.name) for field in fields(value)}
+
+
 def dump_graph(graph: ControlFlowGraph) -> bytes:
     """将原图的各表按声明顺序写入 UTF-8 文档。
 
@@ -37,8 +44,10 @@ def dump_graph(graph: ControlFlowGraph) -> bytes:
     Raises:
         ValueError: 参数含非有限浮点数。
     """
-    document = {"version": CFG_VERSION, **asdict(graph)}
-    return json.dumps(document, ensure_ascii=False, allow_nan=False).encode()
+    document = {"version": CFG_VERSION, **_document_fields(graph)}
+    return json.dumps(
+        document, ensure_ascii=False, allow_nan=False, default=_document_fields
+    ).encode()
 
 
 def load_graph(data: bytes) -> ControlFlowGraph:
@@ -167,7 +176,7 @@ def _encode_value(value: Any) -> Any:
         return struct.pack(">d", value).hex()
     if isinstance(value, (list, tuple)):
         return [_encode_value(v) for v in value]
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {key: _encode_value(v) for key, v in value.items()}
     return value
 

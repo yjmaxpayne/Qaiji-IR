@@ -3,7 +3,9 @@
 """控制流图保留原始标识和操作顺序。来源表由调用方单独保存。"""
 
 import math
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Literal
 
 CFG_VERSION = "qaiji.cfg/1"
@@ -70,7 +72,7 @@ class ControlFlowGraph:
     result_signature: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        _check_shape(self)
+        object.__setattr__(self, "blocks", _check_shape(self))
         _check_ids("regions", [r.id for r in self.regions])
         _check_ids("blocks", [b.id for b in self.blocks])
         _check_ids("edges", [e.id for e in self.edges])
@@ -148,6 +150,11 @@ class ControlFlowGraph:
 def _require(value: object, kind: type, path: str) -> None:
     if type(value) is not kind:
         raise GraphError("invalid_shape", path, kind.__name__, type(value).__name__)
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise GraphError("invalid_text", path, "UTF-8", error.start) from error
 
 
 def _names(values: tuple[str, ...], path: str) -> None:
@@ -156,26 +163,70 @@ def _names(values: tuple[str, ...], path: str) -> None:
         _require(name, str, f"{path}[{index}]")
 
 
-def _check_parameter(value: object, path: str) -> None:
-    if isinstance(value, float) and not math.isfinite(value):
-        raise GraphError("non_finite", path, "finite", str(value))
+@dataclass(frozen=True, slots=True, eq=False)
+class _ParameterObject(Mapping[str, object]):
+    """保留映射的值相等语义。块和图可共享不可变的参数快照。"""
+
+    _data: MappingProxyType[str, object]
+
+    def __getitem__(self, key: str) -> object:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> "_ParameterObject":
+        return self
+
+
+def _freeze_parameter(value: object, path: str) -> object:
+    if value is None or type(value) is bool:
+        return value
+    if type(value) is int:
+        try:
+            str(value)
+        except ValueError as error:
+            raise GraphError("invalid_shape", path, "decimal integer", "too many digits") from error
+        return value
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise GraphError("non_finite", path, "finite", str(value))
+        return value
+    if isinstance(value, str):
+        _require(value, str, path)
+        return value
     if isinstance(value, (tuple, list)):
-        for index, item in enumerate(value):
-            _check_parameter(item, f"{path}[{index}]")
-    if isinstance(value, dict):
-        for key, item in value.items():
-            _check_parameter(item, f"{path}.{key}")
+        return tuple(_freeze_parameter(item, f"{path}[{i}]") for i, item in enumerate(value))
+    if isinstance(value, (dict, MappingProxyType, _ParameterObject)):
+        result = {}
+        for i, (key, item) in enumerate(value.items()):
+            _require(key, str, f"{path}.keys[{i}]")
+            result[key] = _freeze_parameter(item, f"{path}.{key}")
+        return _ParameterObject(MappingProxyType(result))
+    raise GraphError("invalid_shape", path, "JSON value", type(value).__name__)
 
 
-def _check_instruction(value: Instruction, path: str) -> None:
+def _freeze_instruction(value: Instruction, path: str) -> Instruction:
     _require(value, tuple, path)
     if not value:
         raise GraphError("invalid_shape", path, "opcode", 0)
     _require(value[0], str, f"{path}[0]")
-    _check_parameter(value, path)
+    args = []
+    for i, item in enumerate(value[1:], 1):
+        location = f"{path}[{i}]"
+        try:
+            args.append(_freeze_parameter(item, location))
+        except RecursionError as error:
+            raise GraphError(
+                "invalid_shape", location, "JSON value", "excessive nesting"
+            ) from error
+    return (value[0], *args)
 
 
-def _check_shape(graph: ControlFlowGraph) -> None:
+def _check_shape(graph: ControlFlowGraph) -> tuple[Block, ...]:
     """先按行号检查字段。标识有效后，才能用标识定位结构错误。"""
     _require(graph.entry, str, "entry")
     _names(graph.result_signature, "result_signature")
@@ -198,6 +249,7 @@ def _check_shape(graph: ControlFlowGraph) -> None:
         _names(region.exits, f"{path}.exits")
 
     _require(graph.blocks, tuple, "blocks")
+    blocks = []
     for index, block in enumerate(graph.blocks):
         path = f"blocks[{index}]"
         _require(block, Block, path)
@@ -205,10 +257,14 @@ def _check_shape(graph: ControlFlowGraph) -> None:
         _require(block.region, str, f"{path}.region")
         _names(block.parameters, f"{path}.parameters")
         _require(block.operations, tuple, f"{path}.operations")
-        for position, op in enumerate(block.operations):
-            _check_instruction(op, f"{path}.operations[{position}]")
-        if block.terminator is not None:
-            _check_instruction(block.terminator, f"{path}.terminator")
+        operations = tuple(
+            _freeze_instruction(op, f"{path}.operations[{position}]")
+            for position, op in enumerate(block.operations)
+        )
+        term = block.terminator
+        if term is not None:
+            term = _freeze_instruction(term, f"{path}.terminator")
+        blocks.append(replace(block, operations=operations, terminator=term))
 
     _require(graph.edges, tuple, "edges")
     for index, edge in enumerate(graph.edges):
@@ -218,6 +274,7 @@ def _check_shape(graph: ControlFlowGraph) -> None:
         _require(edge.source, str, f"{path}.source")
         _require(edge.target, str, f"{path}.target")
         _names(edge.args, f"{path}.args")
+    return tuple(blocks)
 
 
 # 操作数和出边数分别约束终结指令及其边表。
