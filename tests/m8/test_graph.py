@@ -1025,9 +1025,106 @@ def _check_structure(case: str) -> None:
     _reject_document(json.dumps(doc, default=asdict).encode(), *diagnostic)
 
 
-@pytest.mark.parametrize("case", _DOCUMENT_CASES + _STRUCTURE_CASES + _TERMINATOR_CASES)
+_BOUNDARY_CASES = [
+    f"{case}-{route}"
+    for case in (
+        "entry-child",
+        "entry-inner",
+        "entry-outer",
+        "exit-jump",
+        "exit-branch",
+        "term-only",
+        "term-last",
+        "term-early",
+    )
+    for route in ("construct", "document")
+]
+
+
+def _boundary_input(case: str):
+    root = Region("R", None, ("E",), ("E",))
+    entry = Block("E", "S", (), (), ("return", ()))
+    child = Region("S", "R", ("E",), ())
+    if case == "entry-child":
+        graph = ControlFlowGraph("E", (root, child), (entry,), (), (), ())
+        changes = {"regions": (root, replace(child, entries=()))}
+        return graph, changes, ("region_crossing", "entry", "S.entries", "E")
+    if case in {"entry-inner", "entry-outer"}:
+        root = replace(root, exits=("F",))
+        outer = replace(child, entries=("E", "F"))
+        inner = Region("T", "S", ("F", "E"), ())
+        blocks = (replace(entry, id="F", region="T"), Block("E", "T", (), (), ("jump",)))
+        graph = ControlFlowGraph(
+            "E", (root, outer, inner), blocks, (Edge("EF", "E", "F", None),), (), ()
+        )
+        assert outer.entries == ("E", "F") and inner.entries == ("F", "E")
+        if case == "entry-inner":
+            regions = (root, outer, replace(inner, entries=("F",)))
+            expected = "T.entries"
+        else:
+            regions = (root, replace(outer, entries=("F",)), inner)
+            expected = "S.entries"
+        return graph, {"regions": regions}, ("region_crossing", "entry", expected, "E")
+    if case == "exit-jump":
+        loop = Block("E", "R", (), (), ("jump",))
+        graph = ControlFlowGraph(
+            "E", (replace(root, exits=()),), (loop,), (Edge("EE", "E", "E", None),), (), ()
+        )
+        assert graph.edges[0].source == graph.edges[0].target == "E"
+        return graph, {"regions": (root,)}, ("invalid_exit", "regions.R.exits[0]", "return", "jump")
+    if case == "exit-branch":
+        graph = _two_entries()
+        root, outer, inner = graph.regions
+        assert root.exits == ("J",) and graph.blocks[1].terminator == ("branch", "e")
+        assert outer.entries == ("B", "A") and inner.entries == ("A", "B")
+        regions = (replace(root, exits=("J", "E")), outer, inner)
+        return (
+            graph,
+            {"regions": regions},
+            ("invalid_exit", "regions.root.exits[1]", "return", "branch"),
+        )
+
+    ops = () if case == "term-only" else (("X", 0),)
+    entry = replace(entry, region="R", operations=ops)
+    graph = ControlFlowGraph("E", (root,), (entry,), (), (), ())
+    assert entry.terminator == ("return", ())
+    if case == "term-early":
+        bad = replace(entry, operations=(entry.terminator, *ops), terminator=None)
+        diagnostic = ("misplaced_terminator", "blocks.E.operations[0]", 1, 0)
+    else:
+        bad = replace(entry, operations=(*ops, entry.terminator), terminator=None)
+        index = 0 if case == "term-only" else 1
+        assert bad.operations[index] == entry.terminator
+        diagnostic = (
+            "misplaced_terminator",
+            f"blocks.E.operations[{index}]",
+            "blocks.E.terminator",
+            index,
+        )
+    return graph, {"blocks": (bad,)}, diagnostic
+
+
+def _check_program_boundary(case: str) -> None:
+    kind, route = case.rsplit("-", 1)
+    graph, changes, diagnostic = _boundary_input(kind)
+    if route == "document":
+        data = _document(graph)
+        assert graph_codec.load_graph(data) == graph
+        doc = {**json.loads(data), **changes}
+        _reject_document(json.dumps(doc, default=asdict).encode(), *diagnostic)
+    else:
+        with pytest.raises(GraphError) as caught:
+            replace(graph, **changes)
+        _check_error(caught.value, *diagnostic)
+
+
+@pytest.mark.parametrize(
+    "case", _DOCUMENT_CASES + _STRUCTURE_CASES + _TERMINATOR_CASES + _BOUNDARY_CASES
+)
 def test_graph_03(case: str) -> None:
     """先比较合法图，再逐项检查文档和构造入口的首个错误。"""
+    if case in _BOUNDARY_CASES:
+        return _check_program_boundary(case)
     if case in _STRUCTURE_CASES + _TERMINATOR_CASES:
         return _check_structure(case)
     graph = _nested_branch()

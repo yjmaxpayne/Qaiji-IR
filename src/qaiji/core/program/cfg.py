@@ -92,6 +92,11 @@ class ControlFlowGraph:
                 )
             paths[block.id] = _ancestors(block.region, regions)
 
+        # 程序入口没有对应的跨区边。根区已单独检查，子区从外到内检查。
+        for region in reversed(paths[self.entry][:-1]):
+            if self.entry not in region.entries:
+                raise GraphError("region_crossing", "entry", f"{region.id}.entries", self.entry)
+
         successors: dict[str, list[str]] = {name: [] for name in blocks}
         outgoing: dict[str, list[Edge]] = {name: [] for name in blocks}
         for edge in self.edges:
@@ -109,7 +114,7 @@ class ControlFlowGraph:
 
         edges = {edge.id: edge for edge in self.edges}
         for region in self.regions:
-            _check_boundaries(region, paths, edges)
+            _check_boundaries(region, paths, edges, terms)
         _check_reachable(self.entry, successors)
         _check_outputs(self, terms, outgoing)
 
@@ -230,10 +235,11 @@ def _terminator(block: Block) -> Instruction:
         raise GraphError("multiple_terminators", path, 1, len(terms))
     index, term = terms[-1]
     if block.terminator is None:
+        last = len(block.operations) - 1
         raise GraphError(
             "misplaced_terminator",
             f"blocks.{block.id}.operations[{index}]",
-            len(block.operations) - 1,
+            path if index == last else last,
             index,
         )
     if term[0] not in _TERMINATORS:
@@ -330,7 +336,10 @@ def _check_tree(entry: str, regions: dict[str, Region]) -> None:
 
 
 def _check_boundaries(
-    region: Region, paths: dict[str, list[Region]], edges: dict[str, Edge]
+    region: Region,
+    paths: dict[str, list[Region]],
+    edges: dict[str, Edge],
+    terms: dict[str, Instruction],
 ) -> None:
     for i, entry in enumerate(region.entries):
         path = f"regions.{region.id}.entries[{i}]"
@@ -343,6 +352,8 @@ def _check_boundaries(
         if region.parent is None:
             if name not in paths:
                 raise GraphError("dangling_exit", path, tuple(paths), name)
+            if terms[name][0] != "return":
+                raise GraphError("invalid_exit", path, "return", terms[name][0])
             continue
         if name not in edges:
             raise GraphError("dangling_exit", path, tuple(edges), name)
