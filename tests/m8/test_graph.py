@@ -584,16 +584,235 @@ def _check_sources(case: str) -> None:
             )
 
 
+_BITS = "3ff8000000000000"
+_ZERO_BITS = "8000000000000000"
+_VALUES = {
+    "assign": (
+        (("assign", "d", "x"), ["assign", 1, {"$ref": 0}]),
+        (("assign", "d", 0), ["assign", 1, 0]),
+    ),
+    "below": (
+        (("below", "d", "x", "x"), ["below", 1, {"$ref": 0}, 0]),
+        (("below", "d", 0, "x"), ["below", 1, 0, 0]),
+    ),
+    "gate": (
+        (("gate", "custom", 1.5), ["gate", "custom", {"$f64": _BITS}]),
+        (("gate", "custom", _BITS), ["gate", "custom", _BITS]),
+    ),
+    "nested": (
+        (
+            ("gate", "custom", {"λ": [1, {"x": -0.0}], "a": True}),
+            ["gate", "custom", {"a": True, "λ": [1, {"x": {"$f64": _ZERO_BITS}}]}],
+        ),
+        (
+            ("gate", "custom", {"λ": [1, {"x": _ZERO_BITS}], "a": True}),
+            ["gate", "custom", {"a": True, "λ": [1, {"x": _ZERO_BITS}]}],
+        ),
+    ),
+    "phase": (
+        (("ShiftPhase", 1, 1.5), ["ShiftPhase", 1, _BITS]),
+        (("ShiftPhase", 1, _BITS), ["ShiftPhase", 1, {"$str": _BITS}]),
+    ),
+    "objects": (
+        (("assign", "d", {"$ref": 0}), ["assign", 1, {"$$ref": 0}]),
+        (("gate", "custom", {"$f64": _BITS}), ["gate", "custom", {"$$f64": _BITS}]),
+        (("ShiftPhase", 1, {"$str": _BITS}), ["ShiftPhase", 1, {"$$str": _BITS}]),
+        (
+            ("assign", "d", {"$": 1, "$$": 2, "$$f64": 3}),
+            ["assign", 1, {"$$": 1, "$$$": 2, "$$$f64": 3}],
+        ),
+    ),
+    "empty": (
+        (("assign", "d", 0), ["assign", 1, 0]),
+        (("assign", "d", 1), ["assign", 1, 1]),
+    ),
+}
+
+
+def _operand_graph(operations: tuple) -> ControlFlowGraph:
+    return ControlFlowGraph(
+        "E",
+        (Region("R", None, ("E",), ("E",)),),
+        (Block("E", "R", (), operations, ("return", ("d",))),),
+        (),
+        (("bit", "bit"),),
+        (("x", "bit"), ("d", "bit")),
+        ("bit",),
+    )
+
+
+def _graph_input(graph: ControlFlowGraph, route: str) -> ControlFlowGraph:
+    data = _document(graph)
+    item = graph if route == "direct" else graph_codec.load_graph(data)
+    assert _document(item) == data
+    assert _document(graph_codec.load_graph(graph_codec.dump_graph(item))) == data
+    return item
+
+
+def _check_distinct_values(case: str, route: str) -> None:
+    values = _VALUES[case]
+    items = []
+    for operation, _ in values:
+        operations = (
+            (("measure", 0, "x"), operation)
+            if case in {"assign", "below", "empty"}
+            else (operation,)
+        )
+        graph = _operand_graph(operations)
+        if case in {"gate", "nested", "phase"}:
+            graph = replace(
+                graph,
+                types=(),
+                variables=(),
+                result_signature=(),
+                blocks=(replace(graph.blocks[0], terminator=("return", ())),),
+            )
+        if case == "empty":
+            graph = replace(graph, regions=(*graph.regions, Region("unused", "R", (), ())))
+        items.append(_graph_input(graph, route))
+
+    wires = [graph_codec.canonical_bytes(item) for item in items]
+    digests = [graph_codec.semantic_id(item) for item in items]
+    assert len(set(wires)) == len(set(digests)) == len(values), (wires, digests)
+    for item, wire, digest, (_, op) in zip(items, wires, digests, values, strict=True):
+        ops = [["measure", 0, 0], op] if case in {"assign", "below", "empty"} else [op]
+        result = case not in {"gate", "nested", "phase"}
+        projection = {
+            "version": "qaiji.cfg/1",
+            "entry": 0,
+            "regions": [[None, [0], [0]]],
+            "blocks": [[0, [], ops, ["return", [1] if result else []]]],
+            "edges": [],
+            "types": ["bit"] if result else [],
+            "variables": [["x", 0], ["d", 0]] if result else [],
+            "result_signature": [0] if result else [],
+        }
+        target = json.dumps(
+            projection, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode()
+        assert wire == target
+        assert digest == sha256(target).hexdigest()
+        index = graph_codec.index_graph(item, b"source", {})
+        assert index.canonical == target and index.semantic_id == digest
+
+
+_MISSING = ("undefined_value", ("x", "d"), "missing")
+_BAD_OPERANDS = {
+    "measure": (("measure", 0, "missing"), "operations[0][2]", _MISSING),
+    "extern": (("ExternCall", "x", ("x", "missing"), 9, "d"), "operations[1][2][1]", _MISSING),
+    "symbol": (("call", "d", ("x",), 8, "missing"), "operations[1][4]", _MISSING),
+    "shape": (("call", "d", "x", 8, "d"), "operations[1][2]", ("invalid_shape", "tuple", "str")),
+    "source": (("assign", "d", "missing"), "operations[1][2]", _MISSING),
+    "dest": (("assign", 1, 0), "operations[1][1]", ("invalid_shape", "str", "int")),
+    "increment": (("increment", 0, "d"), "operations[1][1]", ("invalid_shape", "str", "int")),
+    "left": (("below", 0, 3, "d"), "operations[1][1]", ("invalid_shape", "str", "int")),
+}
+
+
+def _check_lookup(case: str, route: str) -> None:
+    graph = _operand_graph((("measure", 0, "x"), ("assign", "d", 0)))
+    block = graph.blocks[0]
+    if case in _BAD_OPERANDS:
+        op, field, issue = _BAD_OPERANDS[case]
+        operations = list(block.operations)
+        operations[0 if case == "measure" else 1] = op
+        graph = replace(graph, blocks=(replace(block, operations=tuple(operations)),))
+        path = f"blocks.E.{field}"
+    elif case == "type":
+        graph = replace(
+            graph,
+            blocks=(replace(block, terminator=("return", ("x",))),),
+            variables=(("x", "bit"), ("d", "missing")),
+        )
+        path, issue = "variables[1][1]", ("unknown_type", ("bit",), "missing")
+    else:
+        condition = {"x": 1} if case == "branch" else ("eq", "x", 2) if case == "eq" else "x"
+        block = replace(
+            block,
+            parameters=("x", "missing" if case == "params" else "d"),
+            terminator=("branch", condition),
+        )
+        graph = replace(
+            graph,
+            blocks=(block,),
+            regions=(Region("R", None, ("E",), ()),),
+            edges=(
+                Edge("L", "E", "E", 0, ("x", "missing" if case == "args" else "d")),
+                Edge("H", "E", "E", 1, ("d", "x")),
+            ),
+        )
+        path, issue = (
+            "blocks.E.terminator[1]",
+            ("invalid_shape", "str", "dict" if case == "branch" else "tuple"),
+        )
+        if case == "params":
+            path, issue = "blocks.E.parameters[1]", _MISSING
+        if case == "args":
+            path, issue = "edges.L.args[1]", _MISSING
+    item = _graph_input(graph, route)
+    code, expected, actual = issue
+    for encode in (
+        graph_codec.semantic_id,
+        graph_codec.canonical_bytes,
+        graph_codec.canonical_graph,
+    ):
+        with pytest.raises(GraphError) as caught:
+            encode(item)
+        _check_error(caught.value, code, path, expected, actual)
+
+
+def _check_declared_arm(route: str) -> None:
+    graph = _operand_graph((("measure", 0, "x"),))
+    arm = Block("F", "child", (), (), ("jump",))
+    head = replace(graph.blocks[0], region="child", terminator=("branch", "x"))
+    end = Block("J", "child", (), (), ("return", ("x",)))
+    edges = (Edge("left", "E", "F", 0), Edge("right", "E", "J", 1), Edge("join", "F", "J", None))
+    root = Region("R", None, ("E",), ("J",))
+    for entries in (("E", "F"), ("E",)):
+        child = Region("child", "R", entries, ())
+        item = _graph_input(
+            replace(graph, blocks=(head, arm, end), edges=edges, regions=(root, child)), route
+        )
+        assert item.regions[1].entries == entries
+        index = graph_codec.index_graph(item, b"", {})
+        assert index.nodes == (*entries, "J")
+        assert json.loads(index.canonical)["regions"][1][1] == list(range(len(entries)))
+
+
+_PROJECTIONS = [
+    f"{route}-{case}"
+    for route in ("direct", "document")
+    for case in (*_VALUES, *_BAD_OPERANDS, "entry", "type", "branch", "eq", "params", "args")
+]
+
+
 _RAW_CASES = ["B01", "B02", "B03", "B04", "B05", "B06", "B16a", "B16b"]
 _NESTED_CASES = ["B07a", "B07b", "B08b", "B08c", "B09a", "B10c"]
 _OPERAND_CASES = ["B10b", *_FLOATS, "B11e", *_STRINGS]
 
 
 @pytest.mark.parametrize(
-    "case", [*_RAW_CASES, *_NESTED_CASES, "B08a", "B09b", "B10a", *_OPERAND_CASES, *_SOURCE_CASES]
+    "case",
+    [
+        *_PROJECTIONS,
+        *_RAW_CASES,
+        *_NESTED_CASES,
+        "B08a",
+        "B09b",
+        "B10a",
+        *_OPERAND_CASES,
+        *_SOURCE_CASES,
+    ],
 )
 def test_graph_02(case: str) -> None:
     """比较独立文档与构造入口。逐边检查读回的原图。"""
+    if case in _PROJECTIONS:
+        route, key = case.split("-")
+        if key == "entry":
+            return _check_declared_arm(route)
+        if key in _VALUES:
+            return _check_distinct_values(key, route)
+        return _check_lookup(key, route)
     if case in _SOURCE_CASES:
         return _check_sources(case)
     if case in _NESTED_CASES:

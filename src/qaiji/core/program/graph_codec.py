@@ -3,7 +3,6 @@
 """控制流图文档保留原始标识和声明顺序。"""
 
 import json
-import math
 import re
 import struct
 from collections import Counter, defaultdict
@@ -125,6 +124,7 @@ def _ordered_graph(graph: ControlFlowGraph) -> tuple[list[Block], list[Edge], li
     """先归一位等值条件和空臂，再按分支标签广度优先遍历。"""
     blocks = {b.id: b for b in graph.blocks}
     regions = {r.id: r for r in graph.regions}
+    entries = {entry for region in graph.regions for entry in region.entries}
     incoming = Counter(e.target for e in graph.edges)
     outgoing: dict[str, list[Edge]] = defaultdict(list)
     for edge in graph.edges:
@@ -153,7 +153,7 @@ def _ordered_graph(graph: ControlFlowGraph) -> tuple[list[Block], list[Edge], li
                 edge.label is not None
                 and not edge.args
                 and arm.region == block.region
-                and arm.id != graph.entry
+                and arm.id not in entries
                 and incoming[arm.id] == 1
                 and not arm.parameters
                 and not arm.operations
@@ -170,33 +170,60 @@ def _ordered_graph(graph: ControlFlowGraph) -> tuple[list[Block], list[Edge], li
 
 
 def _encode_value(value: Any) -> Any:
+    """保留单个美元前缀给类型标记。普通对象的同名前缀多写一个美元符号。"""
     if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("Graph parameters must be finite.")
-        return struct.pack(">d", value).hex()
-    if isinstance(value, (list, tuple)):
+        return {"$f64": struct.pack(">d", value).hex()}
+    if isinstance(value, tuple):
         return [_encode_value(v) for v in value]
     if isinstance(value, Mapping):
-        return {key: _encode_value(v) for key, v in value.items()}
+        return {
+            ("$" + key if key.startswith("$") else key): _encode_value(v)
+            for key, v in value.items()
+        }
     return value
 
 
-def _instruction(op: tuple[Any, ...] | None, variables: dict[str, int]) -> list[Any]:
-    """只替换变量位置的局部名。外部函数和门名称可以与变量重名。"""
+def _reference(table: dict[str, int], key: Any, path: str, code: str = "undefined_value") -> int:
+    if not isinstance(key, str):
+        kind = "dict" if isinstance(key, Mapping) else type(key).__name__
+        raise GraphError("invalid_shape", path, "str", kind)
+    if key not in table:
+        raise GraphError(code, path, tuple(table), key)
+    return table[key]
+
+
+def _instruction(op: tuple[Any, ...] | None, variables: dict[str, int], path: str) -> list[Any]:
+    """固定引用位置直接写编号。混合位置用标记区分引用、浮点数和普通参数。"""
     assert op is not None
     name, *args = op
+
+    def ref(index: int) -> int:
+        return _reference(variables, op[index], f"{path}[{index}]")
+
     match op:
-        case ("branch", bit):
-            return [name, variables[bit]]
+        case ("branch", _):
+            return [name, ref(1)]
         case ("return", results):
             return [name, [variables[result] for result in results]]
-        case ("measure", qubit, dest):
-            return [name, qubit, variables[dest]]
-        case ("ExternCall" | "call", symbol, params, latency, dest):
-            return [name, symbol, [variables[p] for p in params], latency, variables[dest]]
+        case ("measure", qubit, _):
+            return [name, _encode_value(qubit), ref(2)]
+        case ("ExternCall" | "call", symbol, params, latency, _):
+            _require(params, tuple, f"{path}[2]")
+            inputs = [_reference(variables, p, f"{path}[2][{i}]") for i, p in enumerate(params)]
+            return [name, _encode_value(symbol), inputs, _encode_value(latency), ref(4)]
         case ("assign" | "increment" | "below", *_):
-            args = [variables[a] if isinstance(a, str) else a for a in args]
-    return [name, *args]
+            encoded = []
+            for i, arg in enumerate(args, 1):
+                if (name, i) in {("assign", 2), ("below", 2)}:
+                    encoded.append({"$ref": ref(i)} if isinstance(arg, str) else _encode_value(arg))
+                else:
+                    encoded.append(ref(i))
+            return [name, *encoded]
+        case ("ShiftPhase", frame, float() as angle):
+            return [name, _encode_value(frame), struct.pack(">d", angle).hex()]
+        case ("ShiftPhase", frame, str() as text):
+            return [name, _encode_value(frame), {"$str": text}]
+    return [name, *map(_encode_value, args)]
 
 
 def canonical_graph(graph: ControlFlowGraph) -> dict[str, Any]:
@@ -207,9 +234,10 @@ def canonical_graph(graph: ControlFlowGraph) -> dict[str, Any]:
 
     Returns:
         按规范编号排列的表。子区出口指向边，根区出口指向返回块。
+        只给到达的区域及其祖先编号。未访问的空子区不影响规范身份。
 
     Raises:
-        ValueError: 参数含非有限浮点数。
+        GraphError: 变量或类型引用无效。
     """
     return _projection(graph, *_ordered_graph(graph))
 
@@ -222,46 +250,55 @@ def _projection(
     edge_ids = {e.id: i for i, e in enumerate(edges)}
     types = {name: i for i, (name, _) in enumerate(graph.types)}
     variables = {name: i for i, (name, _) in enumerate(graph.variables)}
-    projection: dict[str, Any] = _encode_value(
-        {
-            "version": CFG_VERSION,
-            "entry": block_ids[graph.entry],
-            "regions": [
+    return {
+        "version": CFG_VERSION,
+        "entry": block_ids[graph.entry],
+        "regions": [
+            [
+                region_ids[r.parent] if r.parent is not None else None,
+                sorted(block_ids[b] for b in r.entries),
+                sorted((block_ids if r.parent is None else edge_ids)[x] for x in r.exits),
+            ]
+            for r in regions
+        ],
+        "types": [description for _, description in graph.types],
+        "variables": [
+            [name, _reference(types, t, f"variables[{i}][1]", "unknown_type")]
+            for i, (name, t) in enumerate(graph.variables)
+        ],
+        "result_signature": [types[t] for t in graph.result_signature],
+        "blocks": [
+            [
+                region_ids[b.region],
                 [
-                    region_ids[r.parent] if r.parent is not None else None,
-                    sorted(block_ids[b] for b in r.entries),
-                    sorted((block_ids if r.parent is None else edge_ids)[x] for x in r.exits),
-                ]
-                for r in regions
-            ],
-            "types": [description for _, description in graph.types],
-            "variables": [[name, types[t]] for name, t in graph.variables],
-            "result_signature": [types[t] for t in graph.result_signature],
-            "blocks": [
+                    _reference(variables, p, f"blocks.{b.id}.parameters[{i}]")
+                    for i, p in enumerate(b.parameters)
+                ],
                 [
-                    region_ids[b.region],
-                    [variables[p] for p in b.parameters],
-                    [_instruction(op, variables) for op in b.operations],
-                    _instruction(b.terminator, variables),
-                ]
-                for b in blocks
-            ],
-            "edges": [
+                    _instruction(op, variables, f"blocks.{b.id}.operations[{i}]")
+                    for i, op in enumerate(b.operations)
+                ],
+                _instruction(b.terminator, variables, f"blocks.{b.id}.terminator"),
+            ]
+            for b in blocks
+        ],
+        "edges": [
+            [
+                block_ids[e.source],
+                block_ids[e.target],
+                e.label,
                 [
-                    block_ids[e.source],
-                    block_ids[e.target],
-                    e.label,
-                    [variables[arg] for arg in e.args],
-                ]
-                for e in edges
-            ],
-        }
-    )
-    return projection
+                    _reference(variables, arg, f"edges.{e.id}.args[{i}]")
+                    for i, arg in enumerate(e.args)
+                ],
+            ]
+            for e in edges
+        ],
+    }
 
 
 def canonical_bytes(graph: ControlFlowGraph) -> bytes:
-    """将原图编码为紧凑的 UTF-8 规范字节。非有限参数引发 ValueError。"""
+    """将原图编码为紧凑的 UTF-8 规范字节。无效引用引发 GraphError。"""
     return _canonical_bytes(canonical_graph(graph))
 
 
@@ -279,7 +316,7 @@ def _canonical_bytes(value: object) -> bytes:
 
 
 def semantic_id(graph: ControlFlowGraph) -> str:
-    """返回原图规范字节的 SHA-256 十六进制串。非有限参数引发 ValueError。"""
+    """返回原图规范字节的 SHA-256 十六进制串。无效引用引发 GraphError。"""
     return sha256(canonical_bytes(graph)).hexdigest()
 
 
@@ -331,8 +368,7 @@ def index_graph(
         规范图、原始标识与独立的来源表。文档指针占用起点字段，终点为空。
 
     Raises:
-        GraphError: 来源记录引用未知块或边。
-        ValueError: 参数含非有限浮点数。
+        GraphError: 来源引用未知块或边，或图中的变量或类型引用无效。
     """
     blocks, edges, regions = _ordered_graph(graph)
     nodes = tuple(b.id for b in blocks)
