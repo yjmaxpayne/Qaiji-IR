@@ -414,6 +414,7 @@ def test_waveform_sources_do_not_import_pulse_errors() -> None:
         "errors.py",
         "layout.py",
         "model.py",
+        "replay.py",
         "sampling.py",
         "wire.py",
     }

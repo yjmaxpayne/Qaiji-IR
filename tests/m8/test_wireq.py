@@ -26,6 +26,7 @@ from qaiji.core.waveform.layout import (
     layout_digest,
     load_layout,
 )
+from qaiji.core.waveform.replay import ReplayError, dump_replay, load_replay
 from qaiji.core.waveform.wire import WireError, WireRecord, dump_wire, load_wire
 
 _GHZ = 1_000_000_000
@@ -475,6 +476,7 @@ import sys
 from fractions import Fraction
 
 from qaiji.core.waveform.layout import load_layout
+from qaiji.core.waveform.replay import ReplayError, dump_replay, load_replay
 from qaiji.core.waveform.wire import dump_wire, load_wire
 
 layout = load_layout(sys.argv[1].encode())
@@ -623,3 +625,135 @@ def test_wireq_02(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
         records = (_IDLE, _IDLE._replace(sequence=1, cycle=3))
         raw = dump_wire(_DUAL, records, period_ps=Fraction(1000, 3), base_cycle=2**64 + 2)
         assert raw[82:90] == b"\x03" + bytes(7)
+
+
+# 固定规范字节。独立预期的根来自包外，清单只保存引用。
+_REPLAY = (
+    r'{{"absolute_base_cycle":"18446744073709551616","adapter_version":"v2",'
+    r'"binding":["{}","{}","{}"],"carrier":{{"phase":"8000000000000000"}},'
+    r'"execution":"run5","external_root_sha256":"{}",'
+    r'"ordered_transforms":["mix","resample"],"origins":[9,2,7],'
+    r'"period_ps":[1000,3],"ports":[[0,0],[1,1]],"previous_sha256":"{}",'
+    r'"program":"甲\"乙\\t\u000a","quantization":{{"bits":16}},'
+    r'"resets":[0,2],"sample_sha256":"{}","sampling_transforms":["resample"],'
+    r'"schema":"qaiji.replay/1","sequence_emission_bijection":[[0,"z"],[1,"b"],[2,"a"]],'
+    r'"slice":2,"slice_sha256":"a656ab3072ea32736e5a764c2642478503336d5bc843d259a5acc5214c53312c",'
+    r'"step_input_output_sha256":[["{}","{}"],["{}","{}"]],"target_word_sha256":"{}",'
+    r'"terminal_state":{{"next":"B","slice":3}}}}'.format(*(c * 64 for c in "1234567889a"))
+).encode()
+_CONTRACT = json.loads(Path(__file__).with_name("contracts.json").read_bytes())["interfaces"][
+    "IF-11"
+]
+_REPLAY_FIELDS = ["schema", *(s.split(":")[0] for s in _CONTRACT["replay"])]
+_BAD_MANIFEST = {
+    "P01-version": ("schema", "qaiji.replay/2"),
+    "P01-extra": ("unused", 8),
+    "P01-slice-type": ("slice", True),
+    "P01-slice-low": ("slice", -1),
+    "P01-period-type": ("period_ps", "1/2"),
+    "P01-period-size": ("period_ps", [1000]),
+    "P01-period-top": ("period_ps", [0, 3]),
+    "P01-period-bottom": ("period_ps", [1000, 0]),
+    "P01-period-bool": ("period_ps", [1000, True]),
+    "P01-leaf": ("origins", [9, 2, 7.0]),
+    "P05-float": ("absolute_base_cycle", float(2**64)),
+    "P05-number": ("absolute_base_cycle", 7),
+    "P05-empty": ("absolute_base_cycle", ""),
+    "P05-negative": ("absolute_base_cycle", "-1"),
+    "P05-leading": ("absolute_base_cycle", "01"),
+    "P05-digits": ("absolute_base_cycle", "1３"),
+}
+_SPELLINGS = {
+    "P01-tail": (b"3}}", b"3}} "),
+    "P01-duplicate": (b'"bits":16', b'"bits":16,"bits":16'),
+    "P01-order": (b'"next":"B","slice":3', b'"slice":3,"next":"B"'),
+    "P01-space": (b'"run5"', b' "run5"'),
+    "P01-escape": (rb"\u000a", rb"\n"),
+    "P01-utf8": (b'"B"', b"\xff"),
+    "P01-json": (b'"B"', b"?"),
+}
+
+
+def _bad_manifest(case: str) -> tuple[object, str]:
+    if case == "P01-root":
+        return [], ""
+    doc = json.loads(_REPLAY)
+    if case.startswith("P01-omit-"):
+        field = case.removeprefix("P01-omit-")
+        del doc[field]
+    else:
+        field, doc[field] = _BAD_MANIFEST[case]
+    return doc, "origins/2" if case == "P01-leaf" else field
+
+
+def _check_replay_fields(case: str) -> None:
+    doc, field = _bad_manifest(case)
+    raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    data = raw.replace(r"\n", r"\u000a").encode()
+    for function, value in ((dump_replay, doc), (load_replay, data)):
+        with pytest.raises(ReplayError) as caught:
+            function(value)
+        assert caught.value.diagnostics[0].code == "wire_invalid"
+        assert caught.value.field == field
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "P01-write",
+        "P01-read",
+        "P01-type",
+        "P01-key",
+        "P01-root",
+        "P05-base",
+        "P05-relative",
+        *_BAD_MANIFEST,
+        *_SPELLINGS,
+        *(f"P01-omit-{key}" for key in _REPLAY_FIELDS),
+    ],
+)
+def test_wireq_03(case: str) -> None:
+    """按固定字节和字段类型检查回放清单。"""
+    doc = json.loads(_REPLAY)
+    if case == "P01-write":
+        assert set(doc) == set(_REPLAY_FIELDS)
+        assert doc["schema"] == _CONTRACT["manifest"]
+        data = dump_replay(dict(reversed(doc.items())))
+        assert type(data) is bytes and data == _REPLAY
+    elif case == "P01-read":
+        result = load_replay(_REPLAY)
+        assert json.dumps(result, sort_keys=True) == json.dumps(doc, sort_keys=True)
+        assert result["program"] == '甲"乙\\t\n'
+    elif case == "P01-type":
+        with pytest.raises(ReplayError) as caught:
+            load_replay(bytearray(_REPLAY))
+        assert caught.value.field == ""
+    elif case == "P01-key":
+        doc["quantization"] = {8: 16}
+        with pytest.raises(ReplayError) as caught:
+            dump_replay(doc)
+        assert caught.value.field == "quantization"
+    elif case == "P05-base":
+        for token in ("0", "18446744073709551616", "7" * 5000):
+            data = _REPLAY.replace(b"18446744073709551616", token.encode())
+            assert dump_replay({**doc, "absolute_base_cycle": token}) == data
+            assert load_replay(data)["absolute_base_cycle"] == token
+    elif case == "P05-relative":
+        args = {"period_ps": _PERIOD, "base_cycle": int(doc["absolute_base_cycle"])}
+        last = _IDLE._replace(cycle=2**64 - 1)
+        assert dump_wire(_DUAL, (last,), **args)[57:65] == b"\xff" * 8
+        with pytest.raises(WireError) as caught:
+            dump_wire(_DUAL, (last._replace(cycle=2**64),), **args)
+        assert (caught.value.offset, caught.value.record) == (57, 0)
+    elif case in _SPELLINGS:
+        before, after = _SPELLINGS[case]
+        assert _REPLAY.count(before) == 1
+        data = _REPLAY.replace(before, after)
+        with pytest.raises(ReplayError) as caught:
+            load_replay(data)
+        assert caught.value.diagnostics[0].code == "wire_invalid"
+        assert caught.value.offset == next(
+            i for i, x in enumerate(data) if i == len(_REPLAY) or x != _REPLAY[i]
+        )
+    else:
+        _check_replay_fields(case)
