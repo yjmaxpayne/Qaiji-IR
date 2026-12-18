@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+import subprocess
 import sys
 from fractions import Fraction
 from hashlib import sha256
@@ -25,7 +26,7 @@ from qaiji.core.waveform.layout import (
     layout_digest,
     load_layout,
 )
-from qaiji.core.waveform.wire import WireError, WireRecord, dump_wire
+from qaiji.core.waveform.wire import WireError, WireRecord, dump_wire, load_wire
 
 _GHZ = 1_000_000_000
 _SINGLE = LayoutRow(0, 1, _GHZ, 0, 0, (0,))
@@ -369,6 +370,170 @@ _BAD_STREAMS = {
 }
 
 
+_RAW = bytes.fromhex(_WIRE["slices"]["long"])
+_SHORT = bytes.fromhex(_WIRE["slices"]["short"])
+_EDITS = {
+    **_WIRE["wire_invalid"],
+    "flags_first": (None, 4, 5, "01", True),
+    "flags": (None, 7, 8, "80", True),
+    "layout_last": (None, 39, 40, "00", True),
+    "count_max": (None, 40, 44, "ffffffff", True),
+    "seq_first": (0, 44, 45, "01", True),
+    "seq_last": (2, 142, 143, "01", True),
+    "channel_bad": (0, 52, 53, "02", True),
+    "nan_q": (0, 77, 85, "000000000000f87f", True),
+    "nan_real": (1, 134, 142, "000000000000f8ff", True),
+}
+_REJECT_WIRE = {
+    **{name: tuple(row[:2]) for name, row in _EDITS.items()},
+    "priority": (None, 3),
+    "limit_count": (None, 40),
+    "count_tail": (0, 65),
+    "out_of_order": (1, 98),
+    "off_grid": (2, 155),
+    "same_channel": (2, 155),
+    "cut_head": (None, 43),
+    "cut_record": (2, 166),
+    "cut_body": (1, 106),
+    "bad_bytes": (None, 0),
+    "bad_layout": (None, 8),
+    "late_size": (2, 163),
+    "late_i": (0, 85),
+}
+_READ = (
+    "read_long",
+    "read_short",
+    "read_signed",
+    "read_pair",
+    "read_limits",
+    "read_empty",
+    "read_clock",
+    "max_pair",
+    "process",
+)
+
+
+def _seal(body: bytes) -> bytes:
+    return body + sha256(body).digest()
+
+
+def _broken(case: str) -> dict:
+    if case in _EDITS:
+        _, start, stop, replacement, seal = _EDITS[case]
+        changed = _RAW[:start] + bytes.fromhex(replacement) + _RAW[stop:]
+        assert len(changed) != len(_RAW) or changed != _RAW
+        raw = _seal(changed[:-32]) if seal else changed
+    elif case == "bad_layout":
+        return {"layout": SimpleNamespace(rows=_DUAL.rows)}
+    elif case == "bad_bytes":
+        return {"data": bytearray(_RAW)}
+    elif case == "same_channel":
+        raw = _seal(_RAW[:150] + b"\x01" + _RAW[151:-32])
+    elif case == "off_grid":
+        return {"period_ps": Fraction(1000, 3)}
+    elif case == "priority":
+        raw = _seal(b"QW02" + _RAW[4:40] + b"\xff" * 4 + _RAW[44:-32])
+    elif case == "limit_count":
+        raw = _seal(_RAW[:40] + bytes.fromhex("02000000") + bytes(21) + bytes.fromhex("01000000"))
+    elif case == "out_of_order":
+        raw = _seal(_RAW[:57] + b"\x01" + _RAW[58:-32])
+    elif case == "count_tail":
+        raw = _seal(_SHORT[:65] + b"\x02" + _SHORT[66:-32])
+    elif case == "late_size":
+        raw = _seal(_RAW[:154] + b"\x01" + _RAW[155:-32])
+    elif case == "late_i":
+        raw = _seal(
+            _SHORT[:65] + b"\x02" + _SHORT[66:-32] + bytes.fromhex("000000000000f87f") + bytes(8)
+        )
+    else:
+        raw = _RAW[: {"cut_head": 43, "cut_record": 166, "cut_body": 141}[case]]
+    return {"data": raw}
+
+
+def _reject_wire(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from qaiji.core.waveform import wire
+
+    args = dict(data=_RAW, layout=_DUAL, period_ps=_PERIOD)
+    bad = _broken(case)
+    with monkeypatch.context() as patch:
+        if case in ("count_max", "limit_count", "count_tail", "overflow", "late_size", "cut_body"):
+            patch.setattr(wire, "_read_samples", lambda *_: pytest.fail("读取样本过早"))
+        with pytest.raises(WireError) as exc:
+            load_wire(**(args | bad))
+    error = exc.value
+    expected = _REJECT_WIRE[case]
+    assert error.diagnostics[0].code == "wire_invalid"
+    assert (error.record, error.offset) == expected
+    assert type(error.record) is type(expected[0]) and type(error.offset) is int
+    assert load_wire(**args) == _LONG
+
+
+def _check_wire_read(case: str) -> None:
+    if case == "process":
+        script = """
+import sys
+from fractions import Fraction
+
+from qaiji.core.waveform.layout import load_layout
+from qaiji.core.waveform.wire import dump_wire, load_wire
+
+layout = load_layout(sys.argv[1].encode())
+for raw in sys.argv[2:]:
+    rows = load_wire(bytes.fromhex(raw), layout, period_ps=Fraction(1000))
+    print(dump_wire(layout, rows, period_ps=Fraction(1000)).hex())
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, _WIRE["layouts"]["dual"], _RAW.hex(), _SHORT.hex()],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout.splitlines() == [_RAW.hex(), _SHORT.hex()]
+        return
+    period, base = _PERIOD, 0
+    if case in ("read_long", "read_short"):
+        raw, expected = (_RAW, _LONG) if case == "read_long" else (_SHORT, (_IQ,))
+    elif case == "read_empty":
+        raw, expected = _seal(_RAW[:40] + bytes(4)), ()
+    elif case == "read_limits":
+        raw = _seal(_SHORT[:44] + bytes(13) + b"\xff" * 12)
+        expected = (_IDLE._replace(cycle=2**64 - 1, sample_count=2**32 - 1),)
+    elif case == "read_clock":
+        base, period = 2**64 + 2, Fraction(1000, 3)
+        raw = _seal(_SHORT[:44] + bytes(13) + b"\x03" + bytes(7) + b"\x01" + bytes(3))
+        expected = (_IDLE._replace(cycle=3),)
+    elif case == "read_pair":
+        raw = _seal(
+            _RAW[:40]
+            + b"\x02"
+            + bytes(3)
+            + struct.pack("<QIBQId", 0, 0, 1, 0, 1, -1.0)
+            + struct.pack("<QIBQId", 1, 1, 1, 0, 1, 0.5)
+        )
+        expected = (_REAL._replace(samples=(-1.0,)), _REAL._replace(sequence=1, channel=1))
+    else:
+        if case == "max_pair":
+            pair = (sys.float_info.max, -math.ulp(0.0))
+        else:
+            assert case == "read_signed"
+            pair = (float.fromhex("0x0.000000000f07fp-1022"), -0.0)
+        raw = _seal(_SHORT[:65] + b"\x02" + _SHORT[66:-32] + struct.pack("<dd", *pair))
+        expected = (_IQ._replace(sample_count=2, samples=(*_IQ.samples, pair)),)
+    records = load_wire(raw, _DUAL, period_ps=period, base_cycle=base)
+    assert type(records) is tuple and records == expected
+    for row, want in zip(records, expected, strict=True):
+        assert type(row) is WireRecord and all(type(v) is int for v in row[:5])
+        assert type(row.samples) is tuple
+        for sample, target in zip(row.samples, want.samples, strict=True):
+            assert type(sample) is type(target)
+            if row.kind == 2:
+                assert all(type(v) is float for v in sample)
+                assert struct.pack("<dd", *sample) == struct.pack("<dd", *target)
+            else:
+                assert struct.pack("<d", sample) == struct.pack("<d", target)
+    assert dump_wire(_DUAL, records, period_ps=period, base_cycle=base) == raw
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -382,10 +547,18 @@ _BAD_STREAMS = {
         "width",
         *_BAD_FIELDS,
         *_BAD_STREAMS,
+        *_READ,
+        *(f"reject_{name}" for name in _REJECT_WIRE),
     ],
 )
 def test_wireq_02(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """比较冻结字节。逐字段检查首个错误段和偏移。"""
+    if case in _READ:
+        _check_wire_read(case)
+        return
+    if case.startswith("reject_"):
+        _reject_wire(case.removeprefix("reject_"), monkeypatch)
+        return
     if case == "width":
         # 用读取长度的替身覆盖首个超宽值。避免分配数十亿个指针。
         from qaiji.core.waveform import wire

@@ -143,3 +143,68 @@ def _append_float(data: bytearray, value: object, index: int) -> None:
     if type(value) is not float or not math.isfinite(value):
         raise WireError("Expected a finite float.", len(data), index)
     data.extend(struct.pack("<d", value))
+
+
+def load_wire(
+    data: bytes, layout: ChannelLayout, *, period_ps: Fraction, base_cycle: int = 0
+) -> tuple[WireRecord, ...]:
+    """按布局解码 QW01 小端字节。返回实发顺序的记录元组。
+
+    period_ps 是每拍的有理皮秒数。base_cycle 是片首绝对拍。
+    格式、布局、网格或样本无效时抛出 WireError。
+    """
+    if type(data) is not bytes:
+        raise WireError("Expected bytes.", 0)
+    if type(layout) is not ChannelLayout:
+        raise WireError("Expected a channel layout.", 8)
+    if len(data) < _HEADER.size:
+        raise WireError("The header is incomplete.", len(data))
+    expected = _HEADER.pack(b"QW01", 0, layout_digest(layout), 0)
+    for offset in range(40):
+        if data[offset] != expected[offset]:
+            raise WireError("The version, flags or layout digest differs.", offset)
+
+    # 已验证的摘要不属于段。若摘要残缺，先按段边界定位截断处。
+    intact = sha256(memoryview(data)[:-32]).digest() == data[-32:]
+    limit = len(data) - 32 if intact else len(data)
+    count = _HEADER.unpack_from(data)[3]
+    cursor = _HEADER.size
+    if count > (limit - cursor) // _RECORD.size:
+        raise WireError("The record count exceeds the available space.", 40)
+
+    # 先检查全部段头和剩余字节。所有段都符合要求后再分配样本。
+    clock = _Clock(layout, period_ps, base_cycle)
+    entries: list[tuple[WireRecord, int]] = []
+    for index in range(count):
+        if cursor + _RECORD.size > limit:
+            raise WireError("The record header is incomplete.", limit, index)
+        row = WireRecord(*_RECORD.unpack_from(data, cursor))
+        clock.check(row, index, cursor)
+        cursor += _RECORD.size
+        size = row.kind * 8 * row.sample_count
+        if size > limit - cursor:
+            raise WireError("The sample count exceeds the available space.", cursor - 4, index)
+        entries.append((row, cursor))
+        cursor += size
+
+    if cursor + 32 != len(data):
+        raise WireError("The slice length is incorrect.", min(len(data), cursor + 32))
+    if not intact:
+        raise WireError("The slice digest is incorrect.", cursor)
+    return tuple(_read_samples(data, row, start) for row, start in entries)
+
+
+def _read_samples(data: bytes, row: WireRecord, start: int) -> WireRecord:
+    if row.kind == 0:
+        return row
+
+    def read(offset: int) -> float:
+        value: float = struct.unpack_from("<d", data, offset)[0]
+        if not math.isfinite(value):
+            raise WireError("Expected a finite float.", offset, row.sequence)
+        return value
+
+    if row.kind == 1:
+        return row._replace(samples=tuple(read(start + 8 * i) for i in range(row.sample_count)))
+    pairs = tuple((read(p), read(p + 8)) for p in range(start, start + 16 * row.sample_count, 16))
+    return row._replace(samples=pairs)
