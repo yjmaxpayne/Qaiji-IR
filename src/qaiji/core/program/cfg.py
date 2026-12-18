@@ -3,10 +3,10 @@
 """控制流图保留原始标识和操作顺序。来源表由调用方单独保存。"""
 
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Literal
 
 CFG_VERSION = "qaiji.cfg/1"
 type Instruction = tuple[str, *tuple[object, ...]]
@@ -147,14 +147,18 @@ class ControlFlowGraph:
         return frozenset(cycles)
 
 
-def _require(value: object, kind: type, path: str) -> None:
+def _require(value: object, kind: type, path: str | list[str]) -> None:
+    # 参数路径可能很长。只有诊断需要完整的路径。
+    def location() -> str:
+        return path if isinstance(path, str) else "".join(path)
+
     if type(value) is not kind:
-        raise GraphError("invalid_shape", path, kind.__name__, type(value).__name__)
+        raise GraphError("invalid_shape", location(), kind.__name__, type(value).__name__)
     if isinstance(value, str):
         try:
             value.encode("utf-8")
         except UnicodeEncodeError as error:
-            raise GraphError("invalid_text", path, "UTF-8", error.start) from error
+            raise GraphError("invalid_text", location(), "UTF-8", error.start) from error
 
 
 def _names(values: tuple[str, ...], path: str) -> None:
@@ -182,31 +186,74 @@ class _ParameterObject(Mapping[str, object]):
         return self
 
 
+def _walk(root: Generator[Any, Any, Any]) -> Any:
+    """显式保存父节点的迭代位置。子节点返回时，向父节点传回结果。"""
+    stack = [root]
+    result = None
+    while stack:
+        try:
+            child = stack[-1].send(result)
+        except StopIteration as done:
+            stack.pop()
+            result = done.value
+        else:
+            stack.append(child)
+            result = None
+    return result
+
+
 def _freeze_parameter(value: object, path: str) -> object:
+    active: set[int] = set()
+    parts = [path]
+
+    def visit(node: object) -> Generator[Any, Any, object]:
+        if not isinstance(node, (tuple, list, dict, MappingProxyType, _ParameterObject)):
+            return _parameter_scalar(node, parts)
+        # 只检查当前祖先。相邻参数可以复用同一个可变容器。
+        if id(node) in active:
+            raise GraphError("invalid_shape", path, "JSON value", "excessive nesting")
+        active.add(id(node))
+        if isinstance(node, (tuple, list)):
+            items = []
+            for index, child in enumerate(node):
+                parts.append(f"[{index}]")
+                items.append((yield visit(child)))
+                parts.pop()
+            frozen: object = tuple(items)
+        else:
+            result = {}
+            for i, (key, item) in enumerate(node.items()):
+                parts.append(f".keys[{i}]")
+                _require(key, str, parts)
+                parts[-1] = f".{key}"
+                result[key] = yield visit(item)
+                parts.pop()
+            frozen = _ParameterObject(MappingProxyType(result))
+        active.remove(id(node))
+        return frozen
+
+    return _walk(visit(value))
+
+
+def _parameter_scalar(value: object, parts: list[str]) -> object:
     if value is None or type(value) is bool:
         return value
     if type(value) is int:
         try:
             str(value)
         except ValueError as error:
-            raise GraphError("invalid_shape", path, "decimal integer", "too many digits") from error
+            raise GraphError(
+                "invalid_shape", "".join(parts), "decimal integer", "too many digits"
+            ) from error
         return value
     if type(value) is float:
         if not math.isfinite(value):
-            raise GraphError("non_finite", path, "finite", str(value))
+            raise GraphError("non_finite", "".join(parts), "finite", str(value))
         return value
     if isinstance(value, str):
-        _require(value, str, path)
+        _require(value, str, parts)
         return value
-    if isinstance(value, (tuple, list)):
-        return tuple(_freeze_parameter(item, f"{path}[{i}]") for i, item in enumerate(value))
-    if isinstance(value, (dict, MappingProxyType, _ParameterObject)):
-        result = {}
-        for i, (key, item) in enumerate(value.items()):
-            _require(key, str, f"{path}.keys[{i}]")
-            result[key] = _freeze_parameter(item, f"{path}.{key}")
-        return _ParameterObject(MappingProxyType(result))
-    raise GraphError("invalid_shape", path, "JSON value", type(value).__name__)
+    raise GraphError("invalid_shape", "".join(parts), "JSON value", type(value).__name__)
 
 
 def _freeze_instruction(value: Instruction, path: str) -> Instruction:

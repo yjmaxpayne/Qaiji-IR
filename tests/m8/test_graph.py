@@ -1398,7 +1398,116 @@ def _check_program_boundary(case: str) -> None:
         _check_error(caught.value, *diagnostic)
 
 
+def _parameter_graph(payload):
+    return ControlFlowGraph(
+        "E",
+        (Region("R", None, ("E",), ("E",)),),
+        (Block("E", "R", (), (("param", payload),), ("return", ())),),
+        (),
+        (),
+        (),
+    )
+
+
+def _check_deep_parameter(case):
+    """用浅层模板拼接手列字节。逐层检查值，避免比较器自身递归。"""
+    array = case == "deep-array"
+    left, right, step = ("[", "]", "[0]") if array else ('{"x": ', "}", ".x")
+    template = json.dumps({"version": "qaiji.cfg/1", **asdict(_parameter_graph("leaf"))})
+    canonical = (
+        '{"blocks":[[0,[],[["param",leaf]],["return",[]]]],"edges":[],"entry":0,'
+        '"regions":[[null,[0],[0]]],"result_signature":[],"types":[],'
+        '"variables":[],"version":"qaiji.cfg/1"}'
+    )
+    limit = sys.getrecursionlimit()
+    for depth in (20, limit - 1, limit, limit + 1):
+        values = [1, True, -0.0, "位", None]
+        payload = {"z": values, "$x": values}
+        for _ in range(depth):
+            payload = [payload] if array else {"x": payload}
+        raw = '[1, true, -0.0, "位", null]'
+        leaf = '{"z": ' + raw + ', "$x": ' + raw + "}"
+        wire = template.replace('"leaf"', left * depth + leaf + right * depth).encode()
+        tagged = '[1,true,{"$f64":"8000000000000000"},"位",null]'
+        identity = '{"$$x":' + tagged + ',"z":' + tagged + "}"
+        expected = canonical.replace(
+            "leaf", left.strip() * depth + identity + right * depth
+        ).encode()
+        graph = _parameter_graph(payload)
+        data = graph_codec.dump_graph(graph)
+        assert data == wire
+        for current in (graph, graph_codec.load_graph(data)):
+            node = current.blocks[0].operations[0][1]
+            for _ in range(depth):
+                if array:
+                    assert type(node) is tuple and len(node) == 1
+                    node = node[0]
+                else:
+                    assert isinstance(node, Mapping) and tuple(node) == ("x",)
+                    node = node["x"]
+            assert isinstance(node, Mapping) and tuple(node) == ("z", "$x")
+            for item in node.values():
+                assert type(item) is tuple and item == tuple(values)
+                assert tuple(map(type, item)) == (int, bool, float, str, type(None))
+                assert item[2].hex() == "-0x0.0p+0"
+            assert graph_codec.dump_graph(current) == wire
+            assert graph_codec.canonical_bytes(current) == expected
+            assert graph_codec.semantic_id(current) == sha256(expected).hexdigest()
+
+        root = "blocks[0].operations[0][1]"
+        path = root + step * depth
+        if array:
+            values[2] = float("-inf")
+            issue = ("non_finite", path + ".z[2]", "finite", "-inf")
+            with pytest.raises(GraphError) as caught:
+                _parameter_graph(payload)
+            _check_error(caught.value, *issue)
+            _reject_document(wire.replace(b"-0.0", b"-Infinity", 1), *issue)
+            bad = wire.replace(b"null]", b"null,]", 1)
+            _reject_document(bad, "invalid_document", "$", "JSON", "syntax error")
+        else:
+            duplicate = wire.replace(b'"$x"', b'"z"')
+            _reject_document(duplicate, "duplicate_key", path + ".z", 1, 2)
+            payload["x"] = payload
+            with pytest.raises(GraphError) as caught:
+                _parameter_graph(payload)
+            _check_error(caught.value, "invalid_shape", root, "JSON value", "excessive nesting")
+    assert sys.getrecursionlimit() == limit
+
+
+_JSON_CASES = {
+    "json-key": b"{2: 1}",
+    "json-colon": b'{"x"= 1}',
+    "json-end": b"[1}",
+    "json-tail": b'{"x": 1}',
+    "json-empty": b'{"x": 1}',
+    "json-space": b'{\r\n\t"x" : [ { }, [], "\\u4f4d" ] }',
+}
+
+
+def _check_json_case(case):
+    template = json.dumps({"version": "qaiji.cfg/1", **asdict(_parameter_graph("leaf"))})
+    wire = template.replace('"leaf"', '{"x": 1}').encode()
+    assert graph_codec.dump_graph(graph_codec.load_graph(wire)) == wire
+    if case == "json-empty":
+        return _reject_document(b'{"":{"x":1,"\\u0078":2}}', "duplicate_key", "x", 1, 2)
+    data = wire.replace(b'{"x": 1}', _JSON_CASES[case])
+    if case == "json-space":
+        restored = graph_codec.load_graph(b"\t" + data + b"\n")
+        assert (
+            graph_codec.dump_graph(restored)
+            == json.dumps(json.loads(data), ensure_ascii=False).encode()
+        )
+        return
+    if case == "json-tail":
+        data += b" true"
+    _reject_document(data, "invalid_document", "$", "JSON", "syntax error")
+
+
 _PARAMETER_CASES = [
+    *_JSON_CASES,
+    "deep-array",
+    "deep-object",
     "param-array",
     "param-object",
     "param-readonly",
@@ -1466,6 +1575,10 @@ def _check_parameter_snapshot(case, graph, data, payload, expected):
 
 
 def _check_parameter_case(case):
+    if case in _JSON_CASES:
+        return _check_json_case(case)
+    if case in {"deep-array", "deep-object"}:
+        return _check_deep_parameter(case)
     base = _self_loop()
     path = "blocks[0].operations[1][1]"
     payload = {"z": [0, {"y": "λ", "x": [1, True, -0.0, "字", None]}], "a": True}

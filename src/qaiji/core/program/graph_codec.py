@@ -6,7 +6,7 @@ import json
 import re
 import struct
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass, fields, replace
 from hashlib import sha256
 from types import MappingProxyType
@@ -21,14 +21,44 @@ from qaiji.core.program.cfg import (
     Region,
     _ancestors,
     _require,
+    _walk,
 )
 
 
 def _document_fields(value: Any) -> dict[str, Any]:
     # 逐层取值。asdict 会深复制只读映射。
-    if isinstance(value, Mapping):
-        return dict(value)
     return {field.name: getattr(value, field.name) for field in fields(value)}
+
+
+def _json_text(value: object, *, canonical: bool) -> str:
+    """原图按声明顺序写出。规范图按键排序，省去分隔空白。"""
+    comma, colon = (",", ":") if canonical else (", ", ": ")
+    chunks: list[str] = []
+
+    def visit(node: Any) -> Generator[Any, Any, None]:
+        if isinstance(node, (Block, Edge, Region)):
+            node = _document_fields(node)
+        if isinstance(node, Mapping):
+            chunks.append("{")
+            for index, key in enumerate(sorted(node) if canonical else node):
+                if index:
+                    chunks.append(comma)
+                chunks.append(json.dumps(key, ensure_ascii=False))
+                chunks.append(colon)
+                yield visit(node[key])
+            chunks.append("}")
+        elif isinstance(node, (tuple, list)):
+            chunks.append("[")
+            for index, item in enumerate(node):
+                if index:
+                    chunks.append(comma)
+                yield visit(item)
+            chunks.append("]")
+        else:
+            chunks.append(json.dumps(node, ensure_ascii=False, allow_nan=False))
+
+    _walk(visit(value))
+    return "".join(chunks)
 
 
 def dump_graph(graph: ControlFlowGraph) -> bytes:
@@ -44,9 +74,7 @@ def dump_graph(graph: ControlFlowGraph) -> bytes:
         ValueError: 参数含非有限浮点数。
     """
     document = {"version": CFG_VERSION, **_document_fields(graph)}
-    return json.dumps(
-        document, ensure_ascii=False, allow_nan=False, default=_document_fields
-    ).encode()
+    return _json_text(document, canonical=False).encode()
 
 
 def load_graph(data: bytes) -> ControlFlowGraph:
@@ -68,18 +96,76 @@ class _ObjectPairs(list[tuple[str, Any]]):
     """保留原始对象成员。解析完父节点后，才能给重复键标出完整路径。"""
 
 
-def _freeze_arrays(value: Any, path: str = "") -> Any:
-    if isinstance(value, _ObjectPairs):
-        result = {}
-        for key, child in value:
-            location = f"{path}.{key}" if path else key
-            if key in result:
-                raise GraphError("duplicate_key", location, 1, 2)
-            result[key] = _freeze_arrays(child, location)
-        return result
-    if isinstance(value, list):
-        return tuple(_freeze_arrays(item, f"{path}[{i}]") for i, item in enumerate(value))
-    return value
+def _read_json(text: str) -> Any:
+    """仅让标准库读取标量。容器由显式栈展开，保留重复键和文档顺序。"""
+    decoder = json.JSONDecoder()
+    pos = 0
+
+    def peek() -> str:
+        nonlocal pos
+        while pos < len(text) and text[pos] in " \r\n\t":
+            pos += 1
+        return text[pos : pos + 1]
+
+    def value() -> Generator[Any, Any, Any]:
+        nonlocal pos
+        start = peek()
+        if start not in ("[", "{"):
+            scalar, pos = decoder.raw_decode(text, pos)
+            return scalar
+        pos += 1
+        pairs = _ObjectPairs()
+        items = []
+        end = "]" if start == "[" else "}"
+        if peek() != end:
+            while True:
+                if start == "[":
+                    items.append((yield value()))
+                else:
+                    if peek() != '"':
+                        raise ValueError("Expected a JSON key")
+                    key, pos = decoder.raw_decode(text, pos)
+                    if peek() != ":":
+                        raise ValueError("Expected a colon after the JSON key")
+                    pos += 1
+                    pairs.append((key, (yield value())))
+                if peek() != ",":
+                    break
+                pos += 1
+        if peek() != end:
+            raise ValueError("Expected the end of a JSON container")
+        pos += 1
+        return items if start == "[" else pairs
+
+    root = _walk(value())
+    if peek():
+        raise ValueError("Unexpected data after the JSON value")
+    return root
+
+
+def _freeze_arrays(value: Any) -> Any:
+    parts: list[str] = []
+
+    def visit(node: Any) -> Generator[Any, Any, Any]:
+        if isinstance(node, _ObjectPairs):
+            result = {}
+            for key, child in node:
+                parts.append(f".{key}" if parts and parts[-1] else key)
+                if key in result:
+                    raise GraphError("duplicate_key", "".join(parts), 1, 2)
+                result[key] = yield visit(child)
+                parts.pop()
+            return result
+        if isinstance(node, list):
+            items = []
+            for i, item in enumerate(node):
+                parts.append(f"[{i}]")
+                items.append((yield visit(item)))
+                parts.pop()
+            return tuple(items)
+        return node
+
+    return _walk(visit(value))
 
 
 def _fields(row: dict[str, Any], names: tuple[str, ...], path: str = "") -> None:
@@ -96,7 +182,7 @@ def _fields(row: dict[str, Any], names: tuple[str, ...], path: str = "") -> None
 def _decode_document(data: bytes) -> dict[str, Any]:
     _require(data, bytes, "$")
     try:
-        raw = json.loads(data.decode("utf-8"), object_pairs_hook=_ObjectPairs)
+        raw = _read_json(data.decode("utf-8"))
         tables: dict[str, Any] = _freeze_arrays(raw)
     except UnicodeDecodeError as error:
         raise GraphError("invalid_document", "$", "UTF-8", error.start) from error
@@ -171,16 +257,23 @@ def _ordered_graph(graph: ControlFlowGraph) -> tuple[list[Block], list[Edge], li
 
 def _encode_value(value: Any) -> Any:
     """保留单个美元前缀给类型标记。普通对象的同名前缀多写一个美元符号。"""
-    if isinstance(value, float):
-        return {"$f64": struct.pack(">d", value).hex()}
-    if isinstance(value, tuple):
-        return [_encode_value(v) for v in value]
-    if isinstance(value, Mapping):
-        return {
-            ("$" + key if key.startswith("$") else key): _encode_value(v)
-            for key, v in value.items()
-        }
-    return value
+
+    def visit(node: Any) -> Generator[Any, Any, Any]:
+        if isinstance(node, float):
+            return {"$f64": struct.pack(">d", node).hex()}
+        if isinstance(node, tuple):
+            items = []
+            for item in node:
+                items.append((yield visit(item)))
+            return items
+        if isinstance(node, Mapping):
+            result = {}
+            for key, child in node.items():
+                result["$" + key if key.startswith("$") else key] = yield visit(child)
+            return result
+        return node
+
+    return _walk(visit(value))
 
 
 def _reference(table: dict[str, int], key: Any, path: str, code: str = "undefined_value") -> int:
@@ -303,7 +396,7 @@ def canonical_bytes(graph: ControlFlowGraph) -> bytes:
 
 
 def _canonical_bytes(value: object) -> bytes:
-    text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    text = _json_text(value, canonical=True)
     # 每次消费一个完整转义，避免把字面反斜线后的字母当作控制字符。
     escapes = {
         r"\b": r"\u0008",
