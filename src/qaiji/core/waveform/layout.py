@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import cmath
 import json
 from dataclasses import dataclass
 from hashlib import sha256
@@ -125,3 +126,104 @@ def load_layout(data: bytes) -> ChannelLayout:
     if canonical_json(value) != data:
         raise LayoutError("Expected canonical QL1 bytes.")
     return layout
+
+
+class PortGrid(NamedTuple):
+    """由端口表声明端口号、整数采样率和皮秒时基。"""
+
+    port: int
+    hz: int
+    origin_ps: int
+
+
+type _Samples = tuple[float | complex, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutBinding:
+    """按端口号绑定实际声明和布局。声明与布局不符时抛出 LayoutError。
+
+    调用者提供端口表和变换的原始 SHA-256 摘要。本类只检查摘要的格式。
+    """
+
+    layout: ChannelLayout
+    grids: tuple[PortGrid, ...]
+    port_table_sha256: bytes
+    transform_sha256: bytes
+
+    def __post_init__(self) -> None:
+        if type(self.layout) is not ChannelLayout:
+            raise LayoutError("Expected a channel layout.")
+        if type(self.grids) is not tuple:
+            raise LayoutError("Expected a tuple of port grids.")
+        for digest in (self.port_table_sha256, self.transform_sha256):
+            if type(digest) is not bytes or len(digest) != 32:
+                raise LayoutError("Expected a SHA-256 digest in 32 bytes.")
+        count = 0
+        for row in self.layout.rows:
+            for port in row.ports:
+                if port >= len(self.grids):
+                    raise LayoutError("The port has no grid.", row.channel, port)
+                _check_grid(row, port, self.grids[port])
+                count += 1
+        if len(self.grids) > count:
+            raise LayoutError("The layout omits a declared port.", None, count)
+
+    @property
+    def identity(self) -> tuple[bytes, bytes, bytes]:
+        """依次返回布局、端口表和变换的摘要。"""
+        return layout_digest(self.layout), self.port_table_sha256, self.transform_sha256
+
+    def mix(self, samples: tuple[_Samples, ...]) -> tuple[_Samples, ...]:
+        """按端口号接收样本元组。按通道号返回样本元组。
+
+        同一通道的各端口须显式补齐空闲。实数或复数样本须同型且有限。
+        样本无效或求和溢出时抛出 LayoutError。
+        """
+        if type(samples) is not tuple:
+            raise LayoutError("Expected a tuple of samples by port.")
+        if len(samples) > len(self.grids):
+            raise LayoutError("An undeclared port has samples.", None, len(self.grids))
+        return tuple(_mix_row(row, samples) for row in self.layout.rows)
+
+
+def _check_grid(row: LayoutRow, port: int, grid: PortGrid) -> None:
+    if type(grid) is not PortGrid:
+        raise LayoutError("Expected a port grid.", row.channel, port)
+    index, hz, origin = grid
+    if type(index) is not int or index != port:
+        raise LayoutError("The port number differs from its index.", row.channel, port)
+    # 正整数频率相等时，有理周期相等。不转成浮点数。
+    if type(hz) is not int or hz != row.hz:
+        raise LayoutError("The sample rates differ.", row.channel, port)
+    if type(origin) is not int or origin != row.origin_ps:
+        raise LayoutError("The time origins differ.", row.channel, port)
+
+
+def _mix_row(row: LayoutRow, samples: tuple[_Samples, ...]) -> _Samples:
+    streams: list[_Samples] = []
+    for port in row.ports:
+        if port >= len(samples):
+            raise LayoutError("The port has no samples.", row.channel, port)
+        stream = samples[port]
+        if type(stream) is not tuple:
+            raise LayoutError("Expected a tuple of samples.", row.channel, port)
+        if streams and len(stream) != len(streams[0]):
+            raise LayoutError("The sample counts differ.", row.channel, port)
+        streams.append(stream)
+    if not streams[0]:
+        return ()
+    kind = type(streams[0][0])
+    output = []
+    for values in zip(*streams, strict=False):
+        total: float | complex = 0j if kind is complex else 0.0
+        for port, value in zip(row.ports, values, strict=True):
+            if type(value) is not float and type(value) is not complex:
+                raise LayoutError("Expected a float or complex sample.", row.channel, port)
+            if type(value) is not kind:
+                raise LayoutError("The sample types differ.", row.channel, port)
+            total = total + value if row.mix else value
+            if not cmath.isfinite(total):
+                raise LayoutError("The sample or sum is not finite.", row.channel, port)
+        output.append(total)
+    return tuple(output)
