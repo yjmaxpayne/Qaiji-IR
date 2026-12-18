@@ -1662,6 +1662,78 @@ def _check_parameter_case(case):
     _check_error(caught.value, *issue)
 
 
+_CONTAINER_CASES = [
+    f"{field}-{kind}" for field in ("direct", "wire", "version") for kind in ("array", "object")
+]
+
+
+def _check_container_error(case: str) -> None:
+    """先检查浅层提示。深层实值逐层读取，避免比较器本身递归。"""
+    graph = ControlFlowGraph(
+        "E",
+        (Region("R", None, ("E",), ()),),
+        (Block("E", "R", (), (), ("jump",)),),
+        (Edge("L", "E", "E", None),),
+        (),
+        (),
+    )
+    wire = _document(graph)
+    assert graph_codec.load_graph(wire) == graph
+    field, kind = case.split("-")
+    if field == "version":
+        prefix, original = b'"version": ', b'"qaiji.cfg/1"'
+        code, location, expected = "unsupported_version", "version", "qaiji.cfg/1"
+    else:
+        prefix, original = b'"label": ', b"null"
+        code, location, expected = "invalid_label", "edges.L.label", None
+    target = prefix + original
+    assert wire.count(target) == 1
+    array = kind == "array"
+    container = (list if field == "direct" else tuple) if array else dict
+    left, right = ("[", ",true]") if array else ('{"位":', ',"a":true}')
+    limit = sys.getrecursionlimit()
+    for depth in (1, limit, 2 * limit, 4 * limit, 8 * limit, 16 * limit, 32 * limit):
+        value = 73
+        for _ in range(depth):
+            value = container((value, True)) if array else {"位": value, "a": True}
+        try:
+            text = repr(value)
+        except RecursionError:
+            assert depth > 1
+            text = f"<{container.__name__}>"
+        else:
+            if depth > 1:
+                continue
+
+        payload = (left * depth + "73" + right * depth).encode()
+        with pytest.raises(GraphError) as caught:
+            if field == "direct":
+                replace(graph, edges=(replace(graph.edges[0], label=value),))
+            else:
+                graph_codec.load_graph(wire.replace(target, prefix + payload))
+        issue = caught.value
+        assert type(issue.code) is str and issue.code == code
+        assert type(issue.location) is str and issue.location == location
+        assert type(issue.expected) is type(expected) and issue.expected == expected
+        node = issue.actual
+        if field == "direct":
+            assert node is value
+        for _ in range(depth):
+            assert type(node) is container and len(node) == 2
+            if array:
+                assert node[1] is True
+                node = node[0]
+            else:
+                assert node["a"] is True
+                node = node["位"]
+        assert type(node) is int and node == 73
+        assert str(issue) == f"{code} at {location}. Expected {expected!r}. Got {text}."
+        assert sys.getrecursionlimit() == limit
+        if depth > 1:
+            return
+    pytest.fail("The fixture did not exceed the repr recursion limit.")
+
+
 _LABEL_CASES = ["label-jump", "label-branch"]
 
 
@@ -1714,10 +1786,13 @@ def _check_integer_label(case: str) -> None:
     + _TERMINATOR_CASES
     + _BOUNDARY_CASES
     + _PARAMETER_CASES
-    + _LABEL_CASES,
+    + _LABEL_CASES
+    + _CONTAINER_CASES,
 )
 def test_graph_03(case: str) -> None:
     """先比较合法图，再逐项检查文档和构造入口的首个错误。"""
+    if case in _CONTAINER_CASES:
+        return _check_container_error(case)
     if case in _LABEL_CASES:
         return _check_integer_label(case)
     if case in _PARAMETER_CASES:

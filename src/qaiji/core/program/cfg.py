@@ -22,8 +22,8 @@ class GraphError(ValueError):
         self.actual = actual
         try:
             displayed = repr(actual)
-        except ValueError:
-            # 十进制位数超限时，调用者仍可从 actual 读取原整数。
+        except (ValueError, RecursionError):
+            # 整数位数或容器深度超出显示限制时，actual 仍保留原值。
             displayed = f"<{type(actual).__name__}>"
         super().__init__(f"{code} at {location}. Expected {expected!r}. Got {displayed}.")
 
