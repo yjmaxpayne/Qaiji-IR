@@ -39,6 +39,7 @@ from qaiji.core.pulse import (
     load_pulse_program,
 )
 from qaiji.core.pulse._external import CallDependency, external_read
+from qaiji.core.pulse._frames import FrameState, phase_word, result_edge
 
 _WORD = "fixed(16,0,signed)"
 _TWO = "fixed(16,2,signed)"
@@ -1845,6 +1846,133 @@ def _phase_schedule():
     return check_pulse_program(ir, native)
 
 
+def _phase_results(site, values):
+    inputs = CallMeasurements(MeasurementSlots())
+    execution = CallExecution((site,), inputs)
+    stream = iter(values)
+    assert site.call.args == ("m",)
+    for index, value in enumerate(values):
+        if index:
+            execution.next_round()
+        handle = inputs.measure(
+            "m", 0, int(value == 0), acquisition="甲", path=(), visit=index, valid_time=2
+        )
+        request = execution.issue(site.position, {"m": handle}, visit=index, at_ns=2)
+        result = execution.consume(request, stream)
+        assert (request.round_index, handle.generation, result.value) == (index, index + 1, value)
+        yield result
+    assert list(stream) == []
+
+
+def _shift_codes(frac, values):
+    graph, (_, fixed) = _pair_sites()
+    graph = replace(graph, types=(("b", "bit"), ("w", f"fixed(32,{frac},signed)")))
+    spec = fixed.function._replace(result_type=FixedType(32, frac))
+    sites = bind_calls(
+        graph,
+        {129: FunctionSpec(129, "版", (0,), BitType(), 2000), 131: spec},
+        sites={_L: "K", _H: "K2"},
+        version="版",
+        measurements={"m": 0},
+    )
+    assert sites[1].function == spec
+    return tuple(phase_word(result, {}) for result in _phase_results(sites[1], values))
+
+
+def _bit_table(site):
+    other = site.function._replace(version="旧")
+    assert site.function != other
+    return {other: (31, 17), site.function: (7, 23)}
+
+
+def _bit_codes():
+    bit, _ = _pair_sites()[1]
+    return tuple(phase_word(r, _bit_table(bit)) for r in _phase_results(bit, (0, 1)))
+
+
+def _table_cases(tables):
+    bit, _ = _pair_sites()[1]
+    (result,) = _phase_results(bit, (0,))
+    if not tables:
+        return _diagnose(phase_word, result, {})
+    outputs = []
+    for table in tables:
+        try:
+            outputs.append(phase_word(result, {bit.function: table}))
+        except GraphError as exc:
+            outputs.append((exc.code, exc.location))
+    return outputs
+
+
+def _frame_state(tables):
+    kind = FixedType(17, 17, False)
+    section = ClassicalSection(
+        vars=(("a0", kind), ("a1", kind)),
+        ops=(),
+        tracked_frames=(("d0", "a0"), ("d1", "a1")),
+        predicates=(),
+    )
+    return FrameState(section, tables)
+
+
+def _frame_sequence():
+    bit, _ = _pair_sites()[1]
+    (result,) = _phase_results(bit, (0,))
+    assert bit.call.result == "b"
+    state = _frame_state(_bit_table(bit))
+    a, b = play(start_ns=4), play(frame="d1", start_ns=4)
+    assert a.frame != b.frame
+    values = [state.play(a), state.play(b)]
+    state.overwrite(a.frame, 131071)
+    state.overwrite(b.frame, 9)
+    state.shift(_increment("b"), result)
+    values.extend([state.play(a), state.play(replace(a, start_ns=44)), state.play(b)])
+    state.overwrite(a.frame, 4)
+    values.append(state.play(a))
+    state.overwrite(a.frame, 131071)
+    state.shift(_increment("b"), result)
+    state.reset(a.frame)
+    values.extend([state.play(a), state.play(b)])
+    values.append(_diagnose(state.shift, _increment("s"), result))
+    return values
+
+
+def _phase_edges():
+    graph = _call_loop(2)
+    sites = _live_sites(graph, {("E", 1): "解"})
+    edges = tuple(reversed(graph.edges))
+    assert edges[0].source == "N" and sites[0].position == ("E", 1)
+    blocks = {block.id: block for block in graph.blocks}
+    selected = []
+    for result in _phase_results(sites[0], (0, 1)):
+        edge = result_edge(result, edges)
+        emitted = tuple(op for op in blocks[edge.target].operations if op[0] == "X")
+        selected.append((edge.id, emitted))
+    _, fixed = _pair_sites()[1]
+    (result,) = _phase_results(fixed, (1,))
+    absent = _diagnose(result_edge, next(_phase_results(sites[0], (0,))), edges[:2])
+    return selected, absent, _diagnose(result_edge, result, (Edge("H1", "H", "X", 1),))
+
+
+def _phase_rounds():
+    _, fixed = _pair_sites()[1]
+    state = _frame_state({})
+    assert fixed.call.result == "s" and fixed.function.result_type == FixedType(16, 12)
+    values = []
+    for index, result in enumerate(_phase_results(fixed, (1, -1, 2))):
+        delta = state.shift(_increment("s"), result)
+        values.append((delta, state.play(play(start_ns=4 + 40 * index))))
+    return values
+
+
+def _frame_bounds():
+    state = _frame_state({})
+    return (
+        _diagnose(state.overwrite, "d2", 0),
+        _diagnose(state.overwrite, "d0", 131072),
+    )
+
+
 def _phase_case(name, probe, expected):
     def run():
         try:
@@ -1916,6 +2044,34 @@ def _phase_case(name, probe, expected):
             "位",
         ),
         _phase_case("decode", _phase_decode, ("r", None, 9)),
+        _phase_case("ties", lambda: _shift_codes(18, (1, 3, 5, -3, -1)), (0, 2, 2, 131070, 0)),
+        _phase_case("turns", lambda: _shift_codes(12, (1, 4096, -1)), (32, 0, 131040)),
+        _phase_case("bits", _bit_codes, (7, 23)),
+        _phase_case(
+            "size", lambda: _table_cases(((7,), (7, 23, 9))), [("result_range", "phase_table")] * 2
+        ),
+        _phase_case(
+            "ranges",
+            lambda: _table_cases(((7, True), (7, -1), (7, 131072), (7, 131071))),
+            [("result_range", "phase_word")] * 3 + [7],
+        ),
+        _phase_case("no-table", lambda: _table_cases(()), ("result_range", "phase_table")),
+        _phase_case(
+            "frames", _frame_sequence, [0, 0, 6, 6, 9, 4, 0, 9, ("extern_argument", "delta_var")]
+        ),
+        _phase_case(
+            "edges",
+            _phase_edges,
+            (
+                [("E0", ()), ("E1", (("X", 0),))],
+                ("undefined_value", "edge"),
+                ("merge_type", "condition"),
+            ),
+        ),
+        _phase_case("rounds", _phase_rounds, [(32, 32), (131040, 0), (64, 64)]),
+        _phase_case(
+            "bounds", _frame_bounds, (("undefined_value", "frame"), ("result_range", "phase_word"))
+        ),
     ],
 )
 def test_values_04(case):
