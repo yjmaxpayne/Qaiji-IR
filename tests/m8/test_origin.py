@@ -270,6 +270,210 @@ def _check_join(parse, case):
         assert graph.blocks[0].operations[-1] == ("assign", "d", 1)
 
 
+_LOOP_HEADER = _HEADER + "qubit[2] q; bit m;\n"
+_LOOP_BODY = "m = measure q[0]; if (m) { break; }"
+_COUNTED = "for int i in [0:2] "
+_LOOP_ERRORS = {
+    "exit_note": (
+        _COUNTED + "{ m = measure q[0];\n@note\nif(m) break; }",
+        "unsupported_statement",
+        "5:1",
+    ),
+    "break_note": (
+        _COUNTED + "{ m = measure q[0]; if(m) {\n@note\nbreak; } }",
+        "unsupported_statement",
+        "5:1",
+    ),
+    "first_expr": ("for int i in [m:2] { x q[1]; }", "unsupported_loop", "4:1"),
+    "last_expr": ("for int i in [0:m] { x q[1]; }", "unsupported_loop", "4:1"),
+    "redeclare": (_COUNTED + "{\nbit i; }", "duplicate_id", "5:1"),
+    "after": (_COUNTED + "{ m = measure q[1]; }\nif(m) x q[1];", "undefined_value", "5:1"),
+    "nested_loop": (_COUNTED + "{\n" + _COUNTED + "{ x q[1]; } }", "unsupported_loop", "5:1"),
+    "conditional_loop": (
+        "m = measure q[0]; if(m) {\n" + _COUNTED + "{ x q[1]; } }",
+        "unsupported_loop",
+        "5:1",
+    ),
+    "prior": ("x q[0];\n" + _COUNTED + "{ x q[1]; }", "unsupported_loop", "5:1"),
+    "stride": ("for int i in [0:2:4] { x q[1]; }", "unsupported_loop", "4:1"),
+    "set": ("for int i in {0,2} { x q[1]; }", "unsupported_loop", "4:1"),
+    "empty_range": ("for int i in [1:0] { x q[1]; }", "invalid_range", "4:1"),
+    "sized": ("for int[8] i in [0:1] { x q[1]; }", "unsupported_loop", "4:1"),
+    "unsigned": ("for uint i in [0:1] { x q[1]; }", "unsupported_loop", "4:1"),
+    "bare_break": (_COUNTED + "{\nbreak; }", "unsupported_statement", "5:1"),
+    "exit_else": (
+        _COUNTED + "{ m = measure q[0];\nif(m) break; else x q[1]; }",
+        "unsupported_loop",
+        "5:1",
+    ),
+    "exit_before": (_COUNTED + "{\nif(m) break; }", "undefined_value", "5:1"),
+    "shadow": ("for int m in [0:1] { x q[1]; }", "duplicate_id", "4:1"),
+    "local_bit": (_COUNTED + "{ bit a; a = measure q[1]; }\nif(a) x q[0];", "scope_escape", "5:1"),
+}
+
+
+def _loop_pair(limit, nested=False):
+    header = _LOOP_HEADER + ("bit d;\n" if nested else "")
+    body = _LOOP_BODY
+    names = [("round", "word"), ("bit_snapshot", "bit"), ("m", "bit")]
+    blocks = [
+        Block("E", "root", ("round", "bit_snapshot"), (("measure", 0, "m"),), ("branch", "m"))
+    ]
+    if nested:
+        body = """m = measure q[0];
+if(m) {
+  m = measure q[1];
+  if(m) { d = 1; x q[0]; } else d = 0;
+} else d = 0;
+cz q[0], q[1];
+if(d) break;
+"""
+        names.append(("d", "bit"))
+        blocks.extend(
+            (
+                Block("I", "root", (), (("measure", 1, "m"),), ("branch", "m")),
+                Block("H", "root", (), (("assign", "d", 1), ("X", 0)), ("jump",)),
+                Block("L", "root", (), (("assign", "d", 0),), ("jump",)),
+                Block("F", "root", (), (("assign", "d", 0),), ("jump",)),
+                Block("D", "root", ("d",), (("CZ", 0, 1),), ("branch", "d")),
+            )
+        )
+        edges = [
+            Edge("E0", "E", "F", 0),
+            Edge("E1", "E", "I", 1),
+            Edge("I0", "I", "L", 0),
+            Edge("I1", "I", "H", 1),
+            *(Edge(k + "D", k, "D", None, ("d",)) for k in "HLF"),
+        ]
+        origin, predicate = "D", "d"
+    else:
+        edges = []
+        origin, predicate = "E", "m"
+    blocks.extend(
+        (
+            Block(
+                "C",
+                "root",
+                (),
+                (("increment", "round", "next_round"), ("below", "next_round", limit, "more")),
+                ("branch", "more"),
+            ),
+            Block("J", "root", (), (("X", 0),), ("return", ())),
+        )
+    )
+    edges.extend(
+        (
+            Edge(origin + "0", origin, "C", 0),
+            Edge(origin + "1", origin, "J", 1),
+            Edge("C0", "C", "J", 0),
+            Edge("C1", "C", "E", 1, ("next_round", predicate)),
+        )
+    )
+    names.extend((("next_round", "word"), ("more", "bit")))
+    source = header + f"for int i in [0:{limit - 1}] {{ {body} }} x q[0];"
+    return source, ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        tuple(blocks),
+        tuple(edges),
+        (("word", "fixed(16,0,signed)"), ("bit", "bit")),
+        tuple(names),
+    )
+
+
+def _check_rounds(frontend, case):
+    parse = frontend.parse_graph
+    if case in _LOOP_ERRORS:
+        source, code, location = _LOOP_ERRORS[case]
+        with pytest.raises(GraphError) as failure:
+            parse(_LOOP_HEADER + source)
+        error = failure.value
+        assert (error.code, error.location) == (code, location)
+        assert error.expected and error.actual is not None
+        return
+    if case == "fixed":
+        graph = parse(_LOOP_HEADER + _COUNTED + "{ x q[1]; } x q[0];")
+        assert graph.blocks[-1].operations == (("X", 0),)
+        assert graph.blocks[0].parameters == ("round",)
+        assert graph.blocks[0].operations == (("X", 1),)
+        return
+    if case == "late_alias":
+        graph = parse(
+            _HEADER + "qubit q; " + _COUNTED + "{ x q; } bit more; more=measure q; if(more) x q;"
+        )
+        assert graph.blocks[2].operations == (("measure", 0, "more@0"),)
+        assert graph.blocks[2].terminator == ("branch", "more@0")
+        assert len(dict(graph.variables)) == 4
+        return
+    if case == "alias":
+        graph = parse(
+            _LOOP_HEADER + "bit round; " + _COUNTED + "{ round = measure q[1]; if(round) break; }"
+        )
+        assert graph.blocks[0].parameters == ("round@loop", "bit_snapshot")
+        assert graph.blocks[0].terminator == ("branch", "round")
+        return
+    if case == "offset":
+        graph = parse(_LOOP_HEADER + "for int i in [2:4] { " + _LOOP_BODY + " }")
+        assert graph.blocks[1].operations[1][2] == 3
+        return
+    if case == "inverted_exit":
+        graph = parse(_LOOP_HEADER + _COUNTED + "{ m = measure q[1]; if(m==0) break; }")
+        assert graph.blocks[0].terminator == ("branch", ("eq", "m", 0))
+        visits = list(trace_values(graph, [1, 0, 0], entry_values={"round": 0, "bit_snapshot": 0}))
+        assert [v.cursor for v in visits] == [1, 1, 2, 2]
+        return
+    initial = {"round": int(case == "resume"), "bit_snapshot": 1}
+    nested = case == "loop_nested"
+    fixture = json.loads((Path(__file__).parent / "fixtures/graphs.json").read_text())["programs"][
+        "S3"
+    ]
+    assert len(fixture["paths"]) == 9
+    for limit in [3] if case != "rounds" else (1, 2, 3):
+        source, manual = _loop_pair(limit, nested)
+        built = frontend.build_graph(manual, entry_values=initial)
+        parsed = parse(source)
+        assert built == manual
+        for item in (built, parsed):
+            by_id = {b.id: b for b in item.blocks}
+            by_edge = {edge.id: edge for edge in item.edges}
+            (back,) = [edge for edge in item.edges if edge.target == item.entry]
+            assert back.args == ("next_round", "d" if nested else "m")
+            if case == "resume":
+                visits = list(
+                    itertools.islice(trace_values(item, [0, 0, 1], entry_values=initial), 7)
+                )
+                assert (
+                    repr([v.parameters for v in visits if v.block == item.entry])
+                    == "[(1, 1), (2, 0)]"
+                )
+                assert visits[-1].cursor == 2
+            elif nested:
+                for bits, consumed in (("0", 1), ("10", 2)):
+                    visits = list(trace_values(item, map(int, bits + "11"), entry_values=initial))
+                    assert visits[-1].cursor == consumed + 2
+                    ops = [op[0] for v in visits for op in by_id[v.block].operations]
+                    assert ops.count("CZ") == ops.count("X") == 2
+                    assert ops.index("CZ") < ops.index("increment") < ops.index("X")
+            else:
+                labels = {item.entry: "E", back.source: "C", item.regions[0].exits[0]: "J"}
+                for key, expected, path in fixture["paths"]:
+                    count, bits = key.split(":")
+                    if int(count) != limit:
+                        continue
+                    stream = iter(map(int, bits + "1"))
+                    visits = list(
+                        itertools.islice(trace_values(item, stream, entry_values=initial), 9)
+                    )
+                    actual = "".join(labels[v.block] for v in visits)
+                    assert actual == path
+                    assert "".join(str(by_edge[v.incoming].label) for v in visits[1:]) == expected
+                    assert repr([v.parameters for v in visits if v.block == item.entry]) == repr(
+                        [(0, 1), (1, 0), (2, 0)][: len(bits)]
+                    )
+                    assert visits[-1].cursor == len(bits) and list(stream) == [1]
+            assert canonical_bytes(item) == canonical_bytes(manual)
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -296,6 +500,15 @@ def _check_join(parse, case):
         "locals",
         "sequence",
         "constant",
+        *_LOOP_ERRORS,
+        "rounds",
+        "resume",
+        "alias",
+        "fixed",
+        "offset",
+        "inverted_exit",
+        "loop_nested",
+        "late_alias",
     ],
 )
 def test_origin_01(case):
@@ -303,7 +516,18 @@ def test_origin_01(case):
     from qaiji.codec import qasm3
 
     parse = frontend.parse_graph
-    if case == "nested":
+    if case in _LOOP_ERRORS or case in (
+        "rounds",
+        "resume",
+        "alias",
+        "fixed",
+        "offset",
+        "inverted_exit",
+        "loop_nested",
+        "late_alias",
+    ):
+        _check_rounds(frontend, case)
+    elif case == "nested":
         _check_nested(frontend)
     elif case in ("scope", "incoming", "word", "unused"):
         _check_binding(frontend, case)

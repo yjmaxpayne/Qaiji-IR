@@ -1,6 +1,6 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""将位测量、赋值和嵌套条件转成控制流图。保留原始谓词和边。"""
+"""将位测量、赋值、嵌套条件和有界循环转成控制流图。保留原始谓词和边。"""
 
 from __future__ import annotations
 
@@ -41,7 +41,11 @@ def build_graph(
 
 
 def parse_graph(src: str) -> ControlFlowGraph:
-    """读取 OpenQASM 3 子集。支持位测量、位赋值、嵌套条件、X 和 CZ。
+    """读取 OpenQASM 3 子集。支持位测量、位赋值、嵌套条件、有界循环、X 和 CZ。
+
+    首个执行语句可用单层 for。循环区间使用整数常量。循环体可用条件 break 收尾。
+    入口形参依次为从零开始的轮号和可选的上轮条件位。首轮不读取上轮的位。
+    追踪时按形参名提供初值。
 
     Args:
         src: 含版本头的源码。量子位和位可按字面下标寻址。
@@ -88,6 +92,10 @@ def _at(node: ast.QASMNode) -> str:
     return f"{span.start_line}:{span.start_column + 1}" if span else "source"
 
 
+class _Measurement:
+    """标记直接引用测量位的定义。复测时由读者取最新的句柄。"""
+
+
 class _Reader:
     def __init__(self) -> None:
         self.qubits: dict[str, tuple[int, int]] = {}
@@ -103,20 +111,33 @@ class _Reader:
         self.definitions: dict[str, object] = {}
         self.parameters: tuple[str, ...] = ()
         self.serial = 0
+        self.counter: str | None = None
+        self.loop_inputs: tuple[tuple[str, str], ...] = ()
+        self.loop_outputs: tuple[tuple[str, str], ...] = ()
 
     def read(self, program: ast.Program) -> ControlFlowGraph:
         self._statements(program.statements)
         self._end(("return", ()))
         variables = tuple((key, "bit") for key in self._ordered_names())
+        types: tuple[tuple[str, str], ...] = (
+            (("bit", "bit"),) if self.bits or self.loop_inputs else ()
+        )
+        if self.loop_inputs:
+            types = (("word", "fixed(16,0,signed)"), *types)
+            variables = (*self.loop_inputs, *variables, *self.loop_outputs)
         graph = ControlFlowGraph(
             "b0",
             (Region("root", None, ("b0",), (self.current,)),),
             tuple(self.blocks),
             tuple(self.edges),
-            (("bit", "bit"),) if self.bits else (),
+            types,
             tuple(variables),
         )
-        return build_graph(graph, declarations={name: "root" for name, _ in variables})
+        return build_graph(
+            graph,
+            declarations={name: "root" for name, _ in variables},
+            entry_values=dict.fromkeys(graph.blocks[0].parameters, 0),
+        )
 
     def _ordered_names(self) -> list[str]:
         # 按声明和原始下标排列。宽数组只物化显式引用的元素。
@@ -151,7 +172,8 @@ class _Reader:
                     qubit = self._qubit(node, q)
                     target = self._bit(node, t)
                     self.pending.append(("measure", qubit, target))
-                    self.definitions[target] = object()
+                    if not isinstance(self.definitions.get(target), _Measurement):
+                        self.definitions[target] = _Measurement()
                 case ast.ClassicalAssignment():
                     if node.op != ast.AssignmentOperator["="]:
                         raise GraphError("unsupported_statement", _at(node), "=", node.op.name)
@@ -165,6 +187,8 @@ class _Reader:
                         value = self._read_bit(node, rhs)
                     self.pending.append(("assign", destination, value))
                     self.definitions[destination] = object()
+                case ast.ForInLoop():
+                    self._counted(node)
                 case ast.BranchingStatement():
                     if tail is not None and i + 1 == len(body):
                         self._branch(node, tail)
@@ -176,8 +200,88 @@ class _Reader:
             self._end(("jump",))
             self._connect(self.current, tail, None)
 
+    def _counted(self, node: ast.ForInLoop) -> None:
+        if self.counter is not None or self.blocks or self.pending:
+            raise GraphError("unsupported_loop", _at(node), "one leading loop", "for")
+        match node:
+            case ast.ForInLoop(
+                type=ast.IntType(size=None),
+                set_declaration=ast.RangeDefinition(
+                    start=ast.IntegerLiteral(value=first),
+                    end=ast.IntegerLiteral(value=last),
+                    step=None,
+                ),
+            ):
+                count = last - first + 1
+            case _:
+                raise GraphError("unsupported_loop", _at(node), "for int in [start:end]", node)
+        if count <= 0:
+            raise GraphError("invalid_range", _at(node), "positive trip count", count)
+        name = node.identifier.name
+        if name in self.visible or name in self.qubits:
+            raise GraphError("duplicate_id", _at(node), "new counter", name)
+        self.counter = name
+        visible = self.visible.copy()
+        body = node.block
+        test = None
+        if body and isinstance(body[-1], ast.BranchingStatement):
+            branch = body[-1]
+            match branch.if_block:
+                case [ast.BreakStatement() as stop]:
+                    if branch.else_block:
+                        raise GraphError(
+                            "unsupported_loop", _at(branch), "no else on break", "else"
+                        )
+                    for part in (branch, stop):
+                        if part.annotations:
+                            raise GraphError(
+                                "unsupported_statement",
+                                _at(part),
+                                "no annotation",
+                                part.annotations,
+                            )
+                    test = branch
+                    body = body[:-1]
+        self._statements(body)
+
+        # 源码声明保留原名。合成变量不能覆盖用户的位。
+        def fresh(key: str) -> str:
+            return key + "@loop" if key in self.bits else key
+
+        index = fresh("round")
+        successor = fresh("next_round")
+        more = fresh("more")
+        self.loop_inputs = ((index, "word"),)
+        self.loop_outputs = ((successor, "word"), (more, "bit"))
+        args: tuple[str, ...] = (successor,)
+        check = self._new_block()
+        exit_block = self._new_block()
+        if test is None:
+            self._end(("jump",))
+            self._connect(self.current, check, None)
+        else:
+            condition = self._condition(test)
+            bit = condition[1] if isinstance(condition, tuple) else condition
+            assert isinstance(bit, str)
+            self.loop_inputs += ((fresh("bit_snapshot"), "bit"),)
+            args += (bit,)
+            self._end(("branch", condition))
+            self._connect(self.current, check, 0)
+            self._connect(self.current, exit_block, 1)
+        parameters = tuple(key for key, _ in self.loop_inputs)
+        self.blocks[0] = replace(self.blocks[0], parameters=parameters)
+        self.current = check
+        self.pending.extend((("increment", index, successor), ("below", successor, count, more)))
+        self._end(("branch", more))
+        self._connect(check, exit_block, 0)
+        self.edges.append(Edge(f"e{len(self.edges)}", check, "b0", 1, args))
+        self.current = exit_block
+        self.visible = visible
+        self.definitions.clear()
+        self.counter = None
+
     def _declare(self, node: ast.Statement, name: str, size: object) -> None:
-        if name in self.qubits or name in self.visible:
+        if name in self.qubits or name in self.visible or name == self.counter:
             raise GraphError("duplicate_id", _at(node), "new name", name)
         if size is None:
             width = 1
@@ -189,7 +293,11 @@ class _Reader:
             offset = sum(width for _, width in self.qubits.values())
             self.qubits[name] = (offset, width)
         else:
-            key = name if name not in self.bits else f"{name}@{len(self.bits)}"
+            key = (
+                name
+                if name not in self.bits and name not in dict(self.loop_inputs + self.loop_outputs)
+                else f"{name}@{len(self.bits)}"
+            )
             self.visible[name] = key
             self.bits[key] = None if size is None else width
             self.used[key] = set()
