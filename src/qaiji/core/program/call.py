@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """绑定外部函数声明，检查返回值的整数存储码。"""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any, NamedTuple
 
 from qaiji.core.classical_expr import BitType, FixedType
 from qaiji.core.program.cfg import ControlFlowGraph, GraphError
-from qaiji.core.program.flow import MeasurementSlots, ResultHandle
+from qaiji.core.program.flow import MeasurementSlots, ResultHandle, _natural
 
 type Position = tuple[str, int]
 
@@ -268,3 +268,114 @@ class CallMeasurements:
                 at_ns=at_ns,
             )
         return bound.call.function_id
+
+
+class Invocation(NamedTuple):
+    """本地请求记录。只发送 function_id。轮号从零开始。"""
+
+    bound: BoundCall
+    round_index: int
+    visit: int
+    function_id: int
+
+
+class CallResult(NamedTuple):
+    """动态调用只从返回流中读取一个整数。所有核引用同一结果。"""
+
+    request: Invocation
+    value: int
+
+    def for_core(self, core: int) -> "CoreResult":
+        """返回指定核的副本。核号不是非负整数时抛出 GraphError。"""
+        _natural("core", core)
+        return CoreResult(core, self)
+
+
+class CoreResult(NamedTuple):
+    """核号与该核引用的调用结果。"""
+
+    core: int
+    source: CallResult
+
+
+class CallExecution:
+    """沿一次实际执行处理已绑定的调用。初始状态为第零轮。"""
+
+    def __init__(self, sites: tuple[BoundCall, ...], measurements: CallMeasurements):
+        """使用 bind_calls 的静态点和本次执行的测量来源。"""
+        self._sites = {site.position: site for site in sites}
+        self._measurements = measurements
+        self._round = 0
+        self._issued = False
+        self._pending: Invocation | None = None
+
+    def next_round(self) -> None:
+        """开始下一轮。仍有未消费的请求时抛出 GraphError。"""
+        if self._pending is not None:
+            raise GraphError("call_limit", self._pending.bound.key, "consumed result", "pending")
+        self._measurements.next_round()
+        self._issued = False
+        self._round += 1
+
+    @staticmethod
+    def guard() -> int:
+        """返回仿真守卫的查询编号。守卫不占用本轮的用户调用。"""
+        return 255
+
+    def issue(
+        self,
+        position: Position,
+        arguments: Mapping[str, object],
+        *,
+        visit: int,
+        at_ns: int,
+    ) -> Invocation:
+        """按实际访问的原图位置创建一次请求。只发送请求的函数编号。
+
+        Args:
+            position: 原块标识和操作下标。
+            arguments: 当前变量表。测量实参须保留本轮的原句柄。
+            visit: 执行中的访问序号。
+            at_ns: 请求时刻，单位为 ns。
+
+        Raises:
+            GraphError: 位置或访问序号无效、同轮重复调用或实参无效。
+        """
+        _natural("visit", visit)
+        match position:
+            case (str() as block, index) if type(position) is tuple and type(index) is int:
+                bound = self._sites.get((block, index))
+            case _:
+                bound = None
+        if bound is None:
+            raise GraphError("extern_argument", "position", "bound call site", position)
+        if self._issued:
+            raise GraphError("call_limit", bound.key, 1, 2)
+        fid = self._measurements.request(bound, arguments, at_ns=at_ns)
+        self._issued = True
+        self._pending = Invocation(bound, self._round, visit, fid)
+        return self._pending
+
+    def consume(self, request: Invocation, results: Iterator[int]) -> CallResult:
+        """为本轮请求消费一次返回流。缺失或越界时不得重读。
+
+        Args:
+            request: issue 返回的原请求。
+            results: 按实际调用顺序提供整数存储码的迭代器。
+
+        Returns:
+            所有核共用的调用结果。
+
+        Raises:
+            GraphError: 无待处理请求、来源不符、记录缺失或结果越界。
+        """
+        if self._pending is None:
+            raise GraphError("call_limit", "consume", "pending request", None)
+        if request is not self._pending:
+            raise GraphError("extern_argument", "consume", self._pending, request)
+        self._pending = None
+        try:
+            value = next(results)
+        except StopIteration as exc:
+            raise GraphError("undefined_value", request.bound.key, "return value", None) from exc
+        return CallResult(request, check_result(request.bound.function.result_type, value))

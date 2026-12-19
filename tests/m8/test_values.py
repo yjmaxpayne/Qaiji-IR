@@ -11,6 +11,7 @@ from qaiji.core.classical_expr import BitType, FixedType, TimeType
 from qaiji.core.program import graph_codec
 from qaiji.core.program.call import (
     BoundCall,
+    CallExecution,
     CallMeasurements,
     ExternCall,
     FunctionSpec,
@@ -1413,9 +1414,282 @@ def _payload():
     )
 
 
+def _call_loop(limit):
+    operation = ("ExternCall", 129, ("m",), 2000, "r")
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        (
+            Block("E", "root", ("i",), (("measure", 0, "m"), operation), ("branch", "r")),
+            Block("X", "root", (), (("X", 0),), ("jump",)),
+            Block(
+                "N",
+                "root",
+                (),
+                (("increment", "i", "j"), ("below", "j", limit, "more")),
+                ("branch", "more"),
+            ),
+            Block("J", "root", (), (), ("return", ())),
+        ),
+        (
+            Edge("E0", "E", "N", 0),
+            Edge("E1", "E", "X", 1),
+            Edge("XN", "X", "N", None),
+            Edge("N0", "N", "J", 0),
+            Edge("N1", "N", "E", 1, ("j",)),
+        ),
+        _TYPES,
+        (("m", "b"), ("r", "b"), ("i", "w"), ("j", "w"), ("more", "b")),
+    )
+    assert graph.blocks[2].operations[1][2] == limit
+    assert graph.edges[-1].args == ("j",)
+    check_values(graph, entry_values={"i": 0})
+    return graph
+
+
+def _live_sites(graph, sites):
+    functions = {
+        129: FunctionSpec(129, "版", (0,), BitType(), 2000),
+        131: FunctionSpec(131, "版", (0,), _SIGNED, 2000),
+    }
+    return bind_calls(graph, functions, sites=sites, version="版", measurements={"m": 0})
+
+
+def _pair_sites():
+    left = ("call", 129, ("m",), 2000, "b")
+    right = ("call", 131, ("m",), 2000, "s")
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("L", "H")),),
+        (
+            Block("E", "root", (), (("measure", 0, "m"),), ("branch", "m")),
+            Block("L", "root", (), (left,), ("return", ())),
+            Block("H", "root", (), (right,), ("return", ())),
+        ),
+        (Edge("E1", "E", "H", 1), Edge("E0", "E", "L", 0)),
+        (("b", "bit"), ("w", "fixed(16,12,signed)")),
+        (("m", "b"), ("b", "b"), ("s", "w")),
+    )
+    check_values(graph)
+    assert [e.target for e in graph.edges] == ["H", "L"]
+    return graph, _live_sites(graph, {("L", 0): "K", ("H", 0): "K2"})
+
+
+_L = ("L", 0)
+_H = ("H", 0)
+
+
+def _live(bit=0):
+    graph, sites = _pair_sites()
+    assert [site.key for site in sites] == ["K", "K2"]
+    inputs = CallMeasurements(MeasurementSlots())
+    run = CallExecution(sites, inputs)
+    handle = inputs.measure("m", 0, bit, acquisition="甲", path=(), visit=0, valid_time=19)
+    return graph, run, inputs, {"m": handle}
+
+
+def _diagnose(fn, *args, **kw):
+    try:
+        fn(*args, **kw)
+    except GraphError as exc:
+        return exc.code, exc.location
+    return "accepted"
+
+
+def _limits():
+    actual = []
+    for completed in (True, False):
+        for pos in (_H, _L):
+            _, run, _, args = _live()
+            first = run.issue(_L, args, visit=5, at_ns=19)
+            if completed:
+                run.consume(first, iter([0]))
+            actual.append(_diagnose(run.issue, pos, args, visit=6, at_ns=20))
+            if not completed:
+                actual.append(_diagnose(run.next_round))
+    return actual, [("call_limit", key) for key in ("K2", "K", "K2", "K", "K", "K")]
+
+
+def _guard_query():
+    _, run, _, args = _live()
+    first = run.guard()
+    issued = run.issue(_L, args, visit=7, at_ns=19)
+    value = run.consume(issued, iter([0])).value
+    last = run.guard()
+    return (
+        first,
+        issued.function_id,
+        value,
+        last,
+        _diagnose(run.issue, _H, args, visit=9, at_ns=19),
+    ), (255, 129, 0, 255, ("call_limit", "K2"))
+
+
+def _round_calls():
+    actual = []
+    for count in (1, 2, 3):
+        graph = _call_loop(count)
+        inputs = CallMeasurements(MeasurementSlots())
+        run = CallExecution(_live_sites(graph, {("E", 1): "解"}), inputs)
+        stream = iter([1, 0, 1, 9])
+        path = []
+        for i in range(count):
+            if i:
+                run.next_round()
+            visit = len(path)
+            handle = inputs.measure(
+                "m", 0, i % 2, acquisition="甲", path=tuple(path), visit=visit, valid_time=3
+            )
+            event = run.issue(("E", 1), {"m": handle}, visit=visit, at_ns=3)
+            value = run.consume(event, stream).value
+            actual.append(
+                (event.bound.key, event.round_index, event.visit, value, handle.generation)
+            )
+            edge = next(e for e in graph.edges if e.source == "E" and e.label == value)
+            path.extend([edge.id, "XN", "N1"] if edge.target == "X" else [edge.id, "N1"])
+        actual.append(list(stream))
+    first = ("解", 0, 0, 1, 1)
+    second = ("解", 1, 3, 0, 2)
+    return actual, [first, [0, 1, 9], first, second, [1, 9], first, second, ("解", 2, 5, 1, 3), [9]]
+
+
+def _call_roll():
+    _, run, inputs, args = _live()
+    run.next_round()
+    old = _diagnose(run.issue, _L, args, visit=1, at_ns=33)
+    args["m"] = inputs.measure("m", 0, 1, acquisition="乙", path=("E1",), visit=2, valid_time=19)
+    early = _diagnose(run.issue, _L, args, visit=3, at_ns=18)
+    return (old, early, run.issue(_L, args, visit=3, at_ns=19).function_id), (
+        ("extern_argument", "K.args[0]"),
+        ("result_not_ready", "slots[0]"),
+        129,
+    )
+
+
+def _response_range():
+    actual = []
+    for pos, data in [(_H, [-7]), (_L, [2]), (_L, [])]:
+        _, run, _, args = _live()
+        request = run.issue(pos, args, visit=3, at_ns=20)
+        try:
+            actual.append(run.consume(request, iter(data)).value)
+        except GraphError as exc:
+            actual.append((exc.code, exc.location))
+            actual.append(_diagnose(run.consume, request, iter([0])))
+    closed = ("call_limit", "consume")
+    return actual, [-7, ("result_range", "result"), closed, ("undefined_value", "K"), closed]
+
+
+def _call_position():
+    actual = []
+    for pos in (("L", False), ["L", 0], ("L", 0, 1), (["L"], 0)):
+        _, run, _, args = _live()
+        try:
+            actual.append(_diagnose(run.issue, pos, args, visit=0, at_ns=20))
+        except TypeError:
+            actual.append("unhashable")
+    return actual, [("extern_argument", "position")] * 4
+
+
+def _replicas():
+    _, run, _, args = _live()
+    request = run.issue(_H, args, visit=7, at_ns=19)
+    stream = iter([-7, -3, 5, 6])
+    result = run.consume(request, stream)
+    copies = [result.for_core(i) for i in (3, 0)]
+    return (
+        [(x.core, x.source is result, x.source.request is request, x.source.value) for x in copies],
+        list(stream),
+        [_diagnose(result.for_core, n) for n in (True, -1)],
+    ), ([(3, True, True, -7), (0, True, True, -7)], [-3, 5, 6], [("invalid_shape", "core")] * 2)
+
+
+def _once():
+    _, run, inputs, args = _live()
+    _, other, _, values = _live()
+    one = run.issue(_L, args, visit=3, at_ns=20)
+    foreign = other.issue(_L, values, visit=3, at_ns=20)
+    stream = iter([1, 0, 4])
+    unstarted = _live()[1]
+    wrong = _diagnose(unstarted.consume, one, stream)
+    outside = _diagnose(run.consume, foreign, stream)
+    value = run.consume(one, stream).value
+    duplicate = _diagnose(run.consume, one, stream)
+    run.next_round()
+    args["m"] = inputs.measure("m", 0, 1, acquisition="乙", path=(), visit=6, valid_time=19)
+    two = run.issue(_L, args, visit=7, at_ns=20)
+    old = _diagnose(run.consume, one, stream)
+    last = run.consume(two, stream).value
+    return (
+        one == foreign,
+        one is foreign,
+        wrong,
+        outside,
+        value,
+        duplicate,
+        old,
+        last,
+        list(stream),
+    ), (
+        True,
+        False,
+        ("call_limit", "consume"),
+        ("extern_argument", "consume"),
+        1,
+        ("call_limit", "consume"),
+        ("extern_argument", "consume"),
+        0,
+        [4],
+    )
+
+
+def _compile_calls():
+    actual = []
+    for count in (2, 4, 8, 16, 17):
+        graph = _call_loop(count)
+        sites = _live_sites(graph, {("E", 1): "解"})
+        actual.append([(s.position, s.key, s.call.function_id) for s in sites])
+    return actual, [[(("E", 1), "解", 129)]] * 5
+
+
+def _selected_calls():
+    actual = []
+    for bit in (1, 0):
+        graph, run, _, args = _live(bit)
+        edge = next(e for e in graph.edges if e.label == bit)
+        pos = edge.target, 0
+        for index in (True, -1):
+            actual.append(_diagnose(run.issue, pos, args, visit=index, at_ns=20))
+        actual.append(_diagnose(run.issue, ("E", 0), args, visit=0, at_ns=20))
+        token = run.issue(pos, args, visit=0, at_ns=20)
+        actual.append((edge.id, token.bound.position, token.function_id))
+    errors = [("invalid_shape", "visit")] * 2 + [("extern_argument", "position")]
+    return actual, [*errors, ("E1", _H, 131), *errors, ("E0", _L, 129)]
+
+
+def _observed(case):
+    def compare():
+        try:
+            return case()
+        except GraphError as exc:
+            return ("unexpected", exc.code, exc.location), "valid execution"
+
+    return compare
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        pytest.param(_observed(_call_position), id="position"),
+        pytest.param(_observed(_limits), id="limit"),
+        pytest.param(_observed(_guard_query), id="guard"),
+        pytest.param(_observed(_round_calls), id="rounds"),
+        pytest.param(_observed(_call_roll), id="roll"),
+        pytest.param(_observed(_response_range), id="range"),
+        pytest.param(_observed(_replicas), id="replicas"),
+        pytest.param(_observed(_once), id="consume"),
+        pytest.param(_observed(_compile_calls), id="compile"),
+        pytest.param(_observed(_selected_calls), id="arms"),
         pytest.param(_binding, id="binding"),
         pytest.param(_table, id="table"),
         pytest.param(_args, id="args"),
