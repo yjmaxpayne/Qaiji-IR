@@ -842,6 +842,188 @@ def _inputs():
     ]
 
 
+class _ObservedSlots(MeasurementSlots):
+    def __init__(self):
+        super().__init__()
+        self.writes = []
+
+    def write(self, slot, bit, **origin):
+        handle = super().write(slot, bit, **origin)
+        self.writes.append((bit, handle))
+        return handle
+
+
+def _observe(graph, bits, initial=None, regions=None, limit=64):
+    raw = graph_codec.dump_graph(graph)
+    slots = _ObservedSlots()
+    stream = trace_values(
+        graph, map(int, bits), entry_values=initial, declarations=regions, slots=slots
+    )
+    visits = []
+    error = None
+    try:
+        visits.extend(islice(stream, limit))
+    except GraphError as exc:
+        error = exc.code, exc.location
+    assert graph_codec.dump_graph(graph) == raw
+    return visits, slots, error
+
+
+def _return(graph, bits, initial=None):
+    visits, _, error = _observe(graph, bits, initial)
+    return error if error else visits[-1].results
+
+
+def _copy_bit():
+    rewrite = ("measure", 1, "d")
+    copied = _linear((_MEASURE, _COPY, _MEASURE), result="d")
+    stale = _linear((_MEASURE, rewrite))
+    assert _MEASURE[1] == rewrite[1] and _MEASURE[2] != rewrite[2]
+    return [_return(copied, "10"), _return(stale, "10")], [(1,), ("stale_result", "slots[1]")]
+
+
+def _shadow():
+    written = _linear((_MEASURE, ("assign", "a", 0)))
+    measured = _linear((_MEASURE,))
+    graph = ControlFlowGraph(
+        "F",
+        (Region("r", None, ("F",), ("K",)),),
+        (
+            Block("F", "r", (), (_MEASURE, ("measure", 2, "d")), ("jump",)),
+            Block("K", "r", ("a",), (("measure", 2, "d"),), ("return", ("a",))),
+        ),
+        (Edge("FK", "F", "K", None, ("d",)),),
+        _TYPES,
+        written.variables,
+        ("b",),
+    )
+    assert graph.edges[0].args == ("d",) and graph.blocks[1].parameters == ("a",)
+    return [
+        _return(written, "1"),
+        _return(graph, "010"),
+        _return(measured, "0", {"a": 1}),
+        _return(_linear((_MEASURE, ("measure", 1, "d"), ("assign", "a", "a"))), "10"),
+    ], [(0,), (1,), (0,), ("stale_result", "slots[1]")]
+
+
+def _local():
+    graph, _, initial = _loop()
+    e, c, j = graph.blocks
+    assert "m" not in e.parameters and graph.edges[-1].target == "E"
+    actual = []
+    for op in (("assign", "m", 0), ("measure", 2, "m")):
+        start = replace(e, operations=(("assign", "bit_snapshot", "m"), op))
+        test = replace(graph, blocks=(start, c, j))
+        visits, _, error = _observe(test, "01", initial | {"m": 1})
+        actual.append(("".join(v.block for v in visits), error))
+    return actual, [("EC", ("undefined_value", "m"))] * 2
+
+
+def _history():
+    graph, _, initial = _loop()
+    assert graph.edges[-1].args == ("next_round", "m")
+    visits, slots, error = _observe(graph, "001", initial)
+    observed = []
+    for bit, h in slots.writes:
+        value = _result(
+            slots.read, h, acquisition=h.acquisition, path=h.path, visit=h.visit, at_ns=0
+        )
+        observed.append((bit, h.visit, h.path, h.generation, value))
+    expired = ("stale_result", "slots[0]")
+    return (error, [v.parameters for v in visits if v.block == "E"], observed), (
+        None,
+        [(0, 1), (1, 0), (2, 0)],
+        [
+            (0, 0, (), 1, expired),
+            (0, 2, ("E0", "C1"), 2, expired),
+            (1, 4, ("E0", "C1", "E0", "C1"), 3, 1),
+        ],
+    )
+
+
+def _while():
+    return ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        (
+            Block("E", "root", (), (("measure", 0, "位"),), ("branch", "位")),
+            Block("X", "root", (), (("X", 0), ("measure", 0, "位")), ("branch", "位")),
+            Block("J", "root", (), (), ("return", ("位",))),
+        ),
+        (
+            Edge("E0", "E", "J", 0),
+            Edge("E1", "E", "X", 1),
+            Edge("X0", "X", "J", 0),
+            Edge("X1", "X", "X", 1),
+        ),
+        (("bit", "bit"),),
+        (("位", "bit"),),
+        ("bit",),
+    )
+
+
+def _walk(data, cases):
+    graph, regions, initial = data
+    actual, expected = [], []
+    for bits, path in cases:
+        assert path.startswith("E") and len(bits) == len(path.rstrip("J"))
+        visits, slots, error = _observe(graph, bits, initial, regions, len(path) + 1)
+        actual.append(
+            (
+                error,
+                [(v.block, v.incoming, v.results) for v in visits],
+                [(bit, tuple(h)) for bit, h in slots.writes],
+            )
+        )
+        incoming = [None]
+        writes = []
+        for i, (key, bit) in enumerate(zip(path, bits, strict=False)):
+            is_entry = key == "E"
+            index = 0 if is_entry else 1
+            slot = int(is_entry and regions is not None)
+            generation = i + 1 if regions is None or is_entry else i
+            writes.append(
+                (
+                    int(bit),
+                    (
+                        slot,
+                        f"blocks.{key}.operations[{index}]",
+                        tuple(incoming[1:]),
+                        i,
+                        generation,
+                        0,
+                    ),
+                )
+            )
+            incoming.append(key + ("J" if regions and bit == "0" and not is_entry else bit))
+        expected.append(
+            (
+                None,
+                [
+                    (k, incoming[i], (0,) if k == "J" and not regions else ())
+                    for i, k in enumerate(path)
+                ],
+                writes,
+            )
+        )
+    return actual, expected
+
+
+def _prefix():
+    graph = _while()
+    assert graph.cyclic_components() == {frozenset({"X"})}
+    actual, expected = [], []
+    for count in (8, 17):
+        visits, slots, error = _observe(graph, "1" * (count + 2), limit=count + 1)
+        actual.append(
+            (error, [(v.block, v.incoming) for v in visits], [h.visit for _, h in slots.writes])
+        )
+        expected.append(
+            (None, [("E", None), ("X", "E1")] + [("X", "X1")] * (count - 1), list(range(count + 1)))
+        )
+    return actual, expected
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -849,6 +1031,31 @@ def _inputs():
         pytest.param(_context, id="context"),
         pytest.param(_ready, id="ready"),
         pytest.param(_inputs, id="inputs"),
+        pytest.param(_copy_bit, id="copy"),
+        pytest.param(_shadow, id="shadow"),
+        pytest.param(_local, id="local"),
+        pytest.param(_history, id="rounds"),
+        pytest.param(
+            lambda: _walk((_while(), None, None), [("0", "EJ"), ("10", "EXJ")]), id="entry"
+        ),
+        pytest.param(lambda: _walk((_while(), None, None), [("110", "EXXJ")]), id="equal"),
+        pytest.param(
+            lambda: _walk((_while(), None, None), [("11111110", "EXXXXXXXJ")]), id="seven"
+        ),
+        pytest.param(
+            lambda: _walk((_while(), None, None), [("1" * 17 + "0", "E" + "X" * 17 + "J")]),
+            id="long",
+        ),
+        pytest.param(_prefix, id="prefix"),
+        pytest.param(
+            lambda: _walk(
+                _dual(), [("00", "EAJ"), ("10", "EBJ"), ("0110", "EABAJ"), ("1110", "EBABJ")]
+            ),
+            id="dual",
+        ),
+        pytest.param(
+            lambda: _walk(_dual(), [("1" * 19 + "0", "E" + "BA" * 9 + "BJ")]), id="alternate"
+        ),
     ],
 )
 def test_values_02(case):

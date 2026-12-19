@@ -312,6 +312,7 @@ def trace_values(
     *,
     declarations: Mapping[str, str] | None = None,
     entry_values: Mapping[str, int] | None = None,
+    slots: "MeasurementSlots | None" = None,
 ) -> Iterator[ValueVisit]:
     """沿实际路径逐块取值。每次只读取当前块需要的测量。
 
@@ -320,12 +321,14 @@ def trace_values(
         measurements: 按访问顺序排列的测量位。
         declarations: 各变量的声明区域。单区域图可省略。
         entry_values: 首次进入图时的整数存储码。
+        slots: 本次执行的测量槽表。默认创建新表。
+            量子位编号标识逻辑槽。输入位已有效，读写时刻均为零。
 
     Yields:
         各块的形参值、游标与返回值。无界图由调用者控制观察长度。
 
     Raises:
-        GraphError: 定义、类型或作用域错误，缺少测量，或操作不受支持。
+        GraphError: 定义、类型或作用域错误，测量缺失或过期，或操作不受支持。
     """
     bindings = check_values(graph, declarations=declarations, entry_values=entry_values)
     types = dict(graph.types)
@@ -344,32 +347,63 @@ def trace_values(
         if key != graph.entry
     }
     exits: dict[str, dict[str, int]] = {}
+    table = MeasurementSlots() if slots is None else slots
+    measured: dict[str, ResultHandle] = {}
+    route: list[str] = []
+    edges_taken: list[str] = []
+
+    def read(name: str) -> int:
+        # 形参和赋值都保存位快照。直接引用测量变量时才读取当前句柄。
+        if name in values:
+            return values[name]
+        if name not in measured:
+            raise GraphError("undefined_value", name, "value in current iteration", None)
+        handle = measured[name]
+        return table.read(
+            handle, acquisition=handle.acquisition, path=handle.path, visit=handle.visit, at_ns=0
+        )
+
     stream = iter(measurements)
     cursor = 0
     block = blocks[graph.entry]
     incoming: str | None = None
     passed = {name: initial[name] for name in block.parameters}
     while True:
-        # 每次访问从最近支配块开始。只用本次入边的参数覆盖该环境。
-        values = (initial if block.id == graph.entry else exits[parents[block.id]]).copy()
+        # 路径回到祖先块时开始新一轮。仅保留入边已复制的实参。
+        if block.id in route:
+            del route[route.index(block.id) :]
+            exits.clear()
+            measured.clear()
+        route.append(block.id)
+        parent = parents.get(block.id, "")
+        values = initial.copy() if incoming is None else exits.get(parent, {}).copy()
         values.update(passed)
         for i, op in enumerate(block.operations):
             path = f"blocks.{block.id}.operations[{i}]"
             args: tuple[Any, ...] = op
             match args:
-                case ("measure", _, name):
+                case ("measure", slot, name):
                     bit = next(stream, None)
                     if bit is None:
                         raise GraphError("undefined_value", f"measurements[{cursor}]", "bit", None)
-                    values[name] = _code(bit, "bit", f"measurements[{cursor}]")
+                    value = _code(bit, "bit", f"measurements[{cursor}]")
+                    measured[name] = table.write(
+                        slot,
+                        value,
+                        acquisition=path,
+                        path=tuple(edges_taken),
+                        visit=len(edges_taken),
+                        valid_time=0,
+                    )
+                    values.pop(name, None)
                     cursor += 1
                 case ("assign", name, source):
-                    values[name] = values[source] if isinstance(source, str) else source
+                    values[name] = read(source) if isinstance(source, str) else source
                 case ("increment", source, name):
-                    values[name] = _code(values[source] + 1, kinds[name], path + "[2]")
+                    values[name] = _code(read(source) + 1, kinds[name], path + "[2]")
                 case ("below", source, limit, name):
-                    bound = values[limit] if isinstance(limit, str) else limit
-                    values[name] = int(values[source] < bound)
+                    bound = read(limit) if isinstance(limit, str) else limit
+                    values[name] = int(read(source) < bound)
                 case ("X" | "CZ" | "ShiftPhase" | "Play", *_):
                     pass
                 case _:
@@ -377,14 +411,15 @@ def trace_values(
         exits[block.id] = values
         term: tuple[Any, ...] | None = block.terminator
         assert term is not None
-        results = tuple(values[k] for k in term[1]) if term[0] == "return" else ()
+        results = tuple(read(k) for k in term[1]) if term[0] == "return" else ()
         yield ValueVisit(block.id, incoming, tuple(passed.values()), cursor, results)
         if term[0] == "return":
             return
-        label = values[term[1]] if term[0] == "branch" else None
+        label = read(term[1]) if term[0] == "branch" else None
         edge = edges[block.id, label]
         incoming = edge.id
-        passed = {name: values[arg] for name, arg in bindings[edge.id]}
+        edges_taken.append(incoming)
+        passed = {name: read(arg) for name, arg in bindings[edge.id]}
         block = blocks[edge.target]
 
 
