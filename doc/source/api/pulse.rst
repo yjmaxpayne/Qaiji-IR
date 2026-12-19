@@ -10,6 +10,7 @@ L1 脉冲接口
 
 公开入口不导入以下两个私有模块。
 ``_frames`` 在执行时从 ``qaiji.core.program.call`` 和 ``qaiji.core.program.cfg`` 导入类型。
+它还从 ``qaiji.core.program.flow`` 导入位条件解析函数。
 ``_external`` 只在类型检查时从 ``qaiji.core.program.call`` 导入 ``BoundCall``。
 
 相关页面：层的角色、规则与边界见 :doc:`/core-concepts/pulse`。L2 输入见 :doc:`native`。

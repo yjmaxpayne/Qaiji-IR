@@ -604,6 +604,130 @@ def _other_types(analyze):
     )
 
 
+def _condition_graph(condition, labels):
+    return ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("B", "C")),),
+        (
+            Block(
+                "E", "root", (), (("measure", 0, "位"), ("assign", "aux", 1)), ("branch", condition)
+            ),
+            Block("B", "root", ("b",), (), ("return", ("b",))),
+            Block("C", "root", ("c",), (), ("return", ("c",))),
+        ),
+        (Edge("right", "E", "C", labels[0], ("位",)), Edge("left", "E", "B", labels[1], ("位",))),
+        (("t", "bit"),),
+        (("位", "t"), ("aux", "t"), ("b", "t"), ("c", "t")),
+        ("t",),
+    )
+
+
+def _diagnostic(probe, *args, **options):
+    try:
+        return probe(*args, **options)
+    except GraphError as exc:
+        return exc.code, exc.location, exc.expected, exc.actual
+
+
+def _compare_condition(probe, condition, labels):
+    graph = _condition_graph(condition, labels)
+    original = graph_codec.dump_graph(graph)
+    assert graph_codec.semantic_id(graph) == graph_codec.semantic_id(_condition_graph("位", (1, 0)))
+    assert tuple(edge.label for edge in graph.edges) == labels
+    assert tuple(block.parameters for block in graph.blocks) == ((), ("b",), ("c",))
+    if probe is check_values:
+        expected = {"right": (("c", "位"),), "left": (("b", "位"),)}
+    elif probe is reaching_definitions:
+        source = frozenset({("E", 0, "位")})
+        expected = {"E": {}, "B": {"b": source}, "C": {"c": source}}
+    else:
+        expected = [
+            (("E", None, (), 1, ()), ("B", "left", (0,), 1, (0,))),
+            (("E", None, (), 1, ()), ("C", "right", (1,), 1, (1,))),
+        ]
+    actual = _diagnostic(probe, graph)
+    assert graph_codec.dump_graph(graph) == original
+    if isinstance(expected, dict):
+        assert actual == expected
+    else:
+        assert repr(actual) == repr(expected)
+
+
+def _walk_both(graph, **options):
+    return [
+        tuple(tuple(visit) for visit in trace_values(graph, (bit, 0), **options)) for bit in (0, 1)
+    ]
+
+
+def _check_condition_error(condition, error=None, **options):
+    graph = _branch(start=(_MEASURE, ("assign", "q", 1)), params=(), args=(), **options)
+    declarations = None
+    initial = None
+    if error and error[0] == "scope_escape":
+        graph = replace(
+            graph,
+            regions=(graph.regions[0], Region("inner", "root", ("L",), ("LJ",))),
+            blocks=tuple(replace(b, region="inner") if b.id == "L" else b for b in graph.blocks),
+        )
+        declarations = {name: "inner" if name == "p" else "root" for name, _ in graph.variables}
+        initial = {"p": 0}
+    invalid = replace(
+        graph,
+        blocks=(
+            replace(graph.blocks[0], terminator=("branch", condition)),
+            *graph.blocks[1:],
+        ),
+    )
+    expected = error or ("undefined_value", _CONDITION, tuple(dict(graph.variables)), condition)
+    for probe in (check_values, reaching_definitions, _walk_both):
+        evaluate = partial(probe, declarations=declarations, entry_values=initial)
+        evaluate(graph)
+        actual = _diagnostic(evaluate, invalid)
+        assert repr(actual) == repr(expected)
+
+
+def _predicate_cases():
+    for form, condition, labels in (
+        ("direct", "位", (1, 0)),
+        ("zero", ("eq", "位", 0), (0, 1)),
+        ("one", ("eq", "位", 1), (1, 0)),
+    ):
+        for name, probe in (
+            ("bind", check_values),
+            ("defs", reaching_definitions),
+            ("walk", _walk_both),
+        ):
+            yield pytest.param(
+                partial(_compare_condition, probe, condition, labels),
+                None,
+                None,
+                id=f"{name}-{form}",
+            )
+    cases = (
+        ("op", ("ne", "a", 0)),
+        ("short-cond", ("eq", "a")),
+        ("long-cond", ("eq", "a", 0, 0)),
+        ("empty-cond", ()),
+        ("bad-key", ("eq", 4, 1)),
+        ("bool-cond", ("eq", "a", True)),
+        ("float-cond", ("eq", "a", 0.0)),
+        ("high-cond", ("eq", "a", 2)),
+        ("low-cond", ("eq", "a", -1)),
+        ("other-cond", 0),
+        (
+            "absent-cond",
+            ("eq", "z", 1),
+            ("undefined_value", _CONDITION, ("a", "b", "d", "p", "q"), "z"),
+        ),
+        ("unwritten-cond", ("eq", "d", 1), ("undefined_value", _CONDITION, _DEFINED, "d")),
+        ("hidden-cond", ("eq", "p", 1), ("scope_escape", _CONDITION, "inner", "root")),
+        ("fixed-cond", ("eq", "q", 1), ("merge_type", _CONDITION, "bit", _WORD)),
+    )
+    for name, *data in cases:
+        types = (("q", "w"),) if name == "fixed-cond" else ()
+        yield pytest.param(partial(_check_condition_error, *data, types=types), None, None, id=name)
+
+
 def _static_operand_cases():
     """对两个静态入口分别检查合法图与单项错误。"""
 
@@ -884,6 +1008,7 @@ def _back():
         pytest.param(_both, None, None, id="both"),
         pytest.param(_bound, None, None, id="bound"),
         pytest.param(_back, None, None, id="back"),
+        *_predicate_cases(),
         *_static_operand_cases(),
         *_declaration_cases(),
         pytest.param(_swap, None, None, id="swap"),
@@ -2380,13 +2505,19 @@ def _phase_edges():
     blocks = {block.id: block for block in graph.blocks}
     selected = []
     for result in _phase_results(sites[0], (0, 1)):
-        edge = result_edge(result, edges)
+        edge = result_edge(result, edges, graph.blocks[0].terminator[1])
         emitted = tuple(op for op in blocks[edge.target].operations if op[0] == "X")
         selected.append((edge.id, emitted))
     _, fixed = _pair_sites()[1]
     (result,) = _phase_results(fixed, (1,))
-    absent = _diagnose(result_edge, next(_phase_results(sites[0], (0,))), edges[:2])
-    return selected, absent, _diagnose(result_edge, result, (Edge("H1", "H", "X", 1),))
+    absent = _diagnose(
+        result_edge, next(_phase_results(sites[0], (0,))), edges[:2], graph.blocks[0].terminator[1]
+    )
+    return (
+        selected,
+        absent,
+        _diagnose(result_edge, result, (Edge("H1", "H", "X", 1),), fixed.call.result),
+    )
 
 
 def _phase_rounds():
@@ -2406,6 +2537,60 @@ def _frame_bounds():
         _diagnose(state.overwrite, "d2", 0),
         _diagnose(state.overwrite, "d0", 131072),
     )
+
+
+def _conditional_call(condition, labels, missing=False):
+    graph = _call_loop(2)
+    graph = replace(
+        graph,
+        blocks=(replace(graph.blocks[0], terminator=("branch", condition)), *graph.blocks[1:]),
+        edges=(
+            replace(graph.edges[0], label=labels[0]),
+            replace(graph.edges[1], label=labels[1]),
+            *graph.edges[2:],
+        ),
+    )
+    selected = []
+    blocks = {block.id: block for block in graph.blocks}
+    (site,) = _live_sites(graph, {("E", 1): "解"})
+    assert site.position == ("E", 1) and site.call.result == "r"
+    assert tuple(e.label for e in graph.edges[:2]) == labels
+    edges = tuple(reversed(graph.edges))
+    assert edges[0].source == "N" and edges[1].source == "N"
+    for result in _phase_results(site, (0,) if missing else (0, 1)):
+        edge = result_edge(result, edges[:-1] if missing else edges, graph.blocks[0].terminator[1])
+        count = sum(op[0] == "X" for op in blocks[edge.target].operations)
+        selected.append((edge is graph.edges[result.value], edge.id, count))
+    return selected
+
+
+def _conditional_calls():
+    choices = [(True, "E0", 0), (True, "E1", 1)]
+    for name, *data, expected in (
+        ("call-direct", "r", (0, 1), choices),
+        ("call-zero", ("eq", "r", 0), (1, 0), choices),
+        ("call-one", ("eq", "r", 1), (0, 1), choices),
+        ("call-other", ("eq", "m", 0), (1, 0), ("extern_argument", "condition", "r", "m")),
+        (
+            "call-op",
+            ("ne", "r", 1),
+            (0, 1),
+            ("undefined_value", "condition", ("r",), ("ne", "r", 1)),
+        ),
+        (
+            "call-missing",
+            ("eq", "r", 0),
+            (1, 0),
+            True,
+            (
+                "undefined_value",
+                "edge",
+                ("E", 1),
+                (*reversed(_call_loop(2).edges[2:]), Edge("E1", "E", "X", 0)),
+            ),
+        ),
+    ):
+        yield _phase_case(name, partial(_diagnostic, _conditional_call, *data), expected)
 
 
 def _phase_case(name, probe, expected):
@@ -2503,6 +2688,7 @@ def _phase_case(name, probe, expected):
                 ("merge_type", "condition"),
             ),
         ),
+        *_conditional_calls(),
         _phase_case("rounds", _phase_rounds, [(32, 32), (131040, 0), (64, 64)]),
         _phase_case(
             "bounds", _frame_bounds, (("undefined_value", "frame"), ("result_range", "phase_word"))

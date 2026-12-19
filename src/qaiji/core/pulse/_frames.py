@@ -10,6 +10,7 @@ from fractions import Fraction
 from qaiji.core.classical_expr import BitType, FixedType
 from qaiji.core.program.call import CallResult, FunctionSpec
 from qaiji.core.program.cfg import Edge, GraphError
+from qaiji.core.program.flow import _branch_predicate
 from qaiji.core.pulse.model import ClassicalSection, Play, ShiftPhase
 
 type PhaseTables = Mapping[FunctionSpec, tuple[int, ...]]
@@ -85,22 +86,28 @@ class FrameState:
         return self._read(operation.frame)
 
 
-def result_edge(result: CallResult, edges: tuple[Edge, ...]) -> Edge:
+def result_edge(result: CallResult, edges: tuple[Edge, ...], condition: object) -> Edge:
     """返回调用所在块按本轮返回位选中的原边。
 
     Args:
         result: 当前分支条件引用的调用结果。
         edges: 原图中的分支边。
+        condition: 调用所在块的原始分支条件。
 
     Raises:
-        GraphError: 条件不是位或原图缺少目标边。
+        GraphError: 条件无效、条件未引用本次位结果或原图缺少目标边。
     """
     bound = result.request.bound
     kind = bound.function.result_type
     if not isinstance(kind, BitType):
         raise GraphError("merge_type", "condition", BitType(), kind)
+    target = bound.call.result
+    key, bit = _branch_predicate(condition, "condition", (target,))
+    if key != target:
+        raise GraphError("extern_argument", "condition", target, key)
+    label = int(result.value == bit)
     source = bound.position[0]
     for edge in edges:
-        if edge.source == source and edge.label == result.value:
+        if edge.source == source and edge.label == label:
             return edge
-    raise GraphError("undefined_value", "edge", (source, result.value), edges)
+    raise GraphError("undefined_value", "edge", (source, label), edges)

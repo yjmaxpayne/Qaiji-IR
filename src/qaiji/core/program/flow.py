@@ -76,6 +76,16 @@ def check_values(
     return bindings
 
 
+def _branch_predicate(value: object, location: str, names: Iterable[str]) -> tuple[str, int]:
+    """返回条件引用的变量和使条件为真的位值。保留原图的分支标签。"""
+    match value:
+        case str() as key:
+            return key, 1
+        case ("eq", str() as key, (0 | 1) as bit) if type(bit) is int:
+            return key, bit
+    raise GraphError("undefined_value", location, tuple(names), value)
+
+
 def _bindings(
     graph: ControlFlowGraph,
     declarations: Mapping[str, str] | None,
@@ -168,7 +178,8 @@ def _bindings(
         assert term is not None
         if term[0] == "branch":
             location = f"{path}.terminator[1]"
-            _match(location, "bit", variable(term[1], location))
+            key, _ = _branch_predicate(term[1], location, variables)
+            _match(location, "bit", variable(key, location))
         elif term[0] == "return":
             results = term[1]
             assert isinstance(results, tuple)
@@ -492,7 +503,10 @@ def trace_values(
         yield ValueVisit(block.id, incoming, tuple(passed.values()), cursor, results)
         if term[0] == "return":
             return
-        label = read(term[1]) if term[0] == "branch" else None
+        label = None
+        if term[0] == "branch":
+            key, bit = _branch_predicate(term[1], f"blocks.{block.id}.terminator[1]", kinds)
+            label = int(read(key) == bit)
         edge = edges[block.id, label]
         incoming = edge.id
         edges_taken.append(incoming)
