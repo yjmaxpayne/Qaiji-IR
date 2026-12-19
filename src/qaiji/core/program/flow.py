@@ -209,6 +209,21 @@ def _match(location: str, expected: str, actual: str) -> None:
 _Site = tuple[str, int | None, str]
 
 
+def _fresh_dominators(predecessors: dict[str, set[str]]) -> dict[str, set[str | None]]:
+    """求本轮必经的块。None 表示尚未回访过任何块。"""
+    fresh: dict[str, set[str | None]] = {key: {key} for key in predecessors}
+    # 从最小集合开始。若沿前驱能绕过某个支配块成环，回访就可能清除其快照。
+    changed = True
+    while changed:
+        changed = False
+        for key, sources in predecessors.items():
+            common = set.intersection(*(fresh[s] for s in sources)) if sources else {None}
+            if not common <= fresh[key]:
+                fresh[key].update(common)
+                changed = True
+    return fresh
+
+
 def reaching_definitions(
     graph: ControlFlowGraph,
     *,
@@ -240,6 +255,7 @@ def reaching_definitions(
 
     # 每块只保留同名变量的最后一次写入。形参集合保持引用，供回边更新。
     writes = {key: dict(values) for key, values in parameters.items()}
+    measures: dict[str, dict[str, set[_Site]]] = {key: {} for key in parameters}
     for block in graph.blocks:
         for index, op in enumerate(block.operations):
             target = _target(op)
@@ -247,15 +263,49 @@ def reaching_definitions(
                 dest = op[target]
                 assert isinstance(dest, str)
                 writes[block.id][dest] = {(block.id, index, dest)}
+                if op[0] == "measure":
+                    # 同名赋值会生成快照，但不会删除该变量的测量句柄。
+                    measures[block.id][dest] = writes[block.id][dest]
 
     # 支配块构成一条链。最接近边源的写入覆盖较早的定义。
     dom = _dominators(graph)
+    predecessors: dict[str, set[str]] = {key: set() for key in parameters}
+    for edge in graph.edges:
+        predecessors[edge.target].add(edge.source)
+    fresh = _fresh_dominators(predecessors)
+
+    def latest(start: str, name: str, owner: str | None, direct: bool) -> set[_Site]:
+        """逆查每条路径上的末次测量。回到支配块的边会清空句柄。"""
+        sites: set[_Site] = set()
+        pending = [start]
+        seen: set[str] = set()
+        while pending:
+            key = pending.pop()
+            if key in seen or (not direct and owner in fresh[key]):
+                continue
+            seen.add(key)
+            if name in measures[key]:
+                sites.update(measures[key][name])
+            else:
+                pending.extend(pred for pred in predecessors[key] if key not in dom[pred])
+        return sites
+
     links: list[tuple[set[_Site], set[_Site]]] = []
     for edge in graph.edges:
         visible = initial.copy()
+        owners: dict[str, str] = {}
         for source in sorted(dom[edge.source], key=lambda key: len(dom[key])):
             visible.update(writes[source])
+            owners.update(dict.fromkeys(writes[source], source))
         for parameter, argument in bindings[edge.id]:
+            owner = owners.get(argument)
+            direct = owner is not None and measures[owner].get(argument) is visible[argument]
+            if direct:
+                visible[argument] = latest(edge.source, argument, owner, True)
+            elif owner not in fresh[edge.source]:
+                # 回访可能清除支配块快照。为此路径另取本轮测量，不改形参本身。
+                fallback = latest(edge.source, argument, owner, False)
+                links.append((parameters[edge.target][parameter], fallback))
             links.append((parameters[edge.target][parameter], visible[argument]))
 
     # 每次新增的定义点都来自有限的入口或写操作。只沿显式传参传播。

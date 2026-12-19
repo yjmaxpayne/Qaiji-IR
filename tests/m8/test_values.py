@@ -688,9 +688,202 @@ def _static_operand(analyze, valid, invalid, initial, error):
         assert repr(actual) == repr(expected)
 
 
+def _projection(graph, expected, paths):
+    canonical = graph_codec.canonical_bytes(graph)
+    reordered = replace(graph, blocks=graph.blocks[::-1], edges=graph.edges[::-1])
+    for item in (graph, reordered):
+        raw = graph_codec.dump_graph(item)
+        for bits, route, result in paths:
+            visits, _, error = _observe(item, bits)
+            arrivals = tuple((v.block, v.incoming) for v in visits)
+            assert arrivals == ((graph.entry, None), *[(e[-1], e) for e in route.split()])
+            assert visits[-1].cursor == len(bits)
+            if result is None:
+                assert error == ("undefined_value", "m")
+            else:
+                assert error is None
+                assert repr((visits[-1].parameters, visits[-1].results)) == repr(
+                    ((result,), (result,))
+                )
+                if expected["J"]:
+                    assert repr(visits[-2].parameters) == repr((result,))
+        actual = reaching_definitions(item)
+        assert actual == expected
+        for parameters in actual.values():
+            for sites in parameters.values():
+                assert isinstance(sites, frozenset)
+                assert all(type(index) is int for _, index, _ in sites)
+        assert graph_codec.dump_graph(item) == raw
+        assert graph_codec.canonical_bytes(item) == canonical
+
+
+def _outgoing(*blocks, **edges):
+    return ControlFlowGraph(
+        blocks[0].id,
+        (Region("root", None, (blocks[0].id,), ("K",)),),
+        (*blocks, Block("K", "root", ("p",), (), ("return", ("p",)))),
+        tuple(Edge(key, key[0], key[-1], *args) for key, args in edges.items()),
+        (("b", "bit"),),
+        (("m", "b"), ("a", "b"), ("p", "b")),
+        ("b",),
+    )
+
+
+_READ_M = ("measure", 0, "m")
+_CHOOSE = ("measure", 1, "a")
+_PASS_THROUGH = Block("J", "root", (), (), ("jump",))
+
+
+def _diamond(start, update, passed, side):
+    initial = _READ_M if start == "m" else ("assign", "m", 1)
+    branch = _READ_M if update == "m" else ("assign", "m", 0)
+    names = ("m",) if passed else ()
+    graph = _outgoing(
+        Block("E", "root", (), (initial, _CHOOSE), ("branch", "a")),
+        Block("X", "root", (), (branch,), ("jump",)),
+        replace(_PASS_THROUGH, parameters=names),
+        EJ=(0, names),
+        EX=(1,),
+        XJ=(None, names),
+        JK=(None, ("m",)),
+    )
+    first = "1" if start == "m" else ""
+    last = "0" if update == "m" else ""
+    sites = {("E", 0, "m")}
+    if side == 0:
+        sites.add(("X", 0, "m"))
+    _projection(
+        graph,
+        {"E": {}, "X": {}, "J": {"m": sites} if passed else {}, "K": {"p": sites}},
+        [(first + "0", "EJ JK", 1), (first + "1" + last, "EX XJ JK", side)],
+    )
+
+
+def _project():
+    graph = _outgoing(
+        Block("E", "root", (), (_READ_M,), ("branch", "m")),
+        Block("X", "root", (), (("X", 0), _READ_M), ("branch", "m")),
+        _PASS_THROUGH,
+        EJ=(0,),
+        EX=(1,),
+        XJ=(0,),
+        XX=(1,),
+        JK=(None, ("m",)),
+    )
+    paths = [("0", "EJ JK", 0)]
+    paths.extend(("1" * n + "0", "EX " + "XX " * (n - 1) + "XJ JK", 0) for n in (1, 7, 17))
+    _projection(
+        graph, {"E": {}, "X": {}, "J": {}, "K": {"p": {("E", 0, "m"), ("X", 1, "m")}}}, paths
+    )
+
+
+def _reset():
+    graph = _outgoing(
+        Block("E", "root", (), (("assign", "m", 1), _CHOOSE), ("branch", "a")),
+        Block("X", "root", (), (_READ_M, _CHOOSE), ("branch", "a")),
+        _PASS_THROUGH,
+        EJ=(0,),
+        EX=(1,),
+        XJ=(0,),
+        XX=(1,),
+        JK=(None, ("m",)),
+    )
+    _projection(
+        graph,
+        {"E": {}, "X": {}, "J": {}, "K": {"p": {("E", 0, "m"), ("X", 0, "m")}}},
+        [("0", "EJ JK", 1), ("100", "EX XJ JK", 1), ("11100", "EX XX XJ JK", 0)],
+    )
+
+
+def _cover():
+    graph = _outgoing(
+        Block("E", "root", (), (_READ_M, _CHOOSE), ("branch", "a")),
+        Block("X", "root", (), (_READ_M, _READ_M, ("assign", "m", 1)), ("jump",)),
+        _PASS_THROUGH,
+        EJ=(0,),
+        EX=(1,),
+        XJ=(None,),
+        JK=(None, ("m",)),
+    )
+    _projection(
+        graph,
+        {"E": {}, "X": {}, "J": {}, "K": {"p": {("E", 0, "m"), ("X", 1, "m")}}},
+        [("10", "EJ JK", 1), ("1110", "EX XJ JK", 0)],
+    )
+
+
+def _both():
+    graph = _outgoing(
+        Block("E", "root", (), (_READ_M, _CHOOSE), ("branch", "a")),
+        Block("X", "root", (), (_READ_M,), ("jump",)),
+        Block("Y", "root", (), (_READ_M,), ("jump",)),
+        _PASS_THROUGH,
+        EY=(0,),
+        EX=(1,),
+        XJ=(None,),
+        YJ=(None,),
+        JK=(None, ("m",)),
+    )
+    _projection(
+        graph,
+        {"E": {}, "X": {}, "Y": {}, "J": {}, "K": {"p": {("X", 0, "m"), ("Y", 0, "m")}}},
+        [("001", "EY YJ JK", 1), ("110", "EX XJ JK", 0)],
+    )
+
+
+def _bound():
+    graph = _outgoing(
+        Block("E", "root", (), (_READ_M,), ("jump",)),
+        Block("P", "root", ("m",), (_CHOOSE,), ("branch", "a")),
+        Block("X", "root", (), (_READ_M,), ("jump",)),
+        _PASS_THROUGH,
+        EP=(None, ("m",)),
+        PJ=(0,),
+        PX=(1,),
+        XJ=(None,),
+        JK=(None, ("m",)),
+    )
+    _projection(
+        graph,
+        {"E": {}, "P": {"m": {("E", 0, "m")}}, "X": {}, "J": {}, "K": {"p": {("E", 0, "m")}}},
+        [("10", "EP PJ JK", 1), ("110", "EP PX XJ JK", 1)],
+    )
+
+
+def _back():
+    graph = _outgoing(
+        Block("E", "root", (), (_READ_M,), ("jump",)),
+        Block("J", "root", (), (_CHOOSE,), ("branch", "a")),
+        Block("X", "root", (), (_READ_M,), ("jump",)),
+        EJ=(None,),
+        JX=(1,),
+        XJ=(None,),
+        JK=(0, ("m",)),
+    )
+    _projection(
+        graph,
+        {"E": {}, "X": {}, "J": {}, "K": {"p": {("E", 0, "m")}}},
+        [("10", "EJ JK", 1), ("1100", "EJ JX XJ", None)],
+    )
+
+
 @pytest.mark.parametrize(
     ("valid", "invalid", "diagnostic"),
     [
+        pytest.param(partial(_diamond, "m", "m", False, 0), None, None, id="mm"),
+        pytest.param(partial(_diamond, "m", "a", False, 1), None, None, id="ma"),
+        pytest.param(partial(_diamond, "a", "m", False, 1), None, None, id="am"),
+        pytest.param(partial(_diamond, "a", "a", False, 1), None, None, id="aa"),
+        pytest.param(partial(_diamond, "m", "m", True, 0), None, None, id="pass-mm"),
+        pytest.param(partial(_diamond, "m", "a", True, 0), None, None, id="pass-ma"),
+        pytest.param(partial(_diamond, "a", "m", True, 0), None, None, id="pass-am"),
+        pytest.param(partial(_diamond, "a", "a", True, 0), None, None, id="pass-aa"),
+        pytest.param(_project, None, None, id="project"),
+        pytest.param(_reset, None, None, id="reset"),
+        pytest.param(_cover, None, None, id="cover"),
+        pytest.param(_both, None, None, id="both"),
+        pytest.param(_bound, None, None, id="bound"),
+        pytest.param(_back, None, None, id="back"),
         *_static_operand_cases(),
         *_declaration_cases(),
         pytest.param(_swap, None, None, id="swap"),
