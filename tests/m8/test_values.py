@@ -7,7 +7,9 @@ from itertools import islice, product
 
 import pytest
 
+from qaiji.core.classical_expr import BitType, FixedType, TimeType
 from qaiji.core.program import graph_codec
+from qaiji.core.program.call import ExternCall, FunctionSpec, bind_calls, check_result
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Region
 from qaiji.core.program.flow import (
     MeasurementSlots,
@@ -1060,5 +1062,246 @@ def _prefix():
 )
 def test_values_02(case):
     """检查槽写入、句柄来源与有效时刻。"""
+    actual, expected = case()
+    assert repr(actual) == repr(expected)
+
+
+_BIT = BitType()
+_SIGNED = FixedType(16, 12)
+_DECODER = FunctionSpec(129, "rev7", (1, 0), _BIT, 2000)
+_CALL = ("ExternCall", 129, ("z", "a"), 2000, "r")
+_LOCATION = "blocks.E.operations[2]"
+
+
+def _bind(*calls, functions=None, sites=None, measurements=None, target_type="b", **options):
+    """构造两个有序测量和指定的静态调用。"""
+    ops = (("measure", 0, "a"), ("measure", 1, "z"), *calls)
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("E",)),),
+        (Block("E", "root", (), ops, ("return", ())),),
+        (),
+        (("b", "bit"), ("w", "fixed(16,12,signed)")),
+        (("z", "b"), ("a", "b"), ("r", target_type), ("s", "w")),
+    )
+    assert graph.blocks[0].operations == ops and _DECODER.measurement_order == (1, 0)
+    options.setdefault("version", "rev7")
+    try:
+        bound = bind_calls(
+            graph,
+            {129: _DECODER} if functions is None else functions,
+            sites={("E", 2): "K"} if sites is None else sites,
+            measurements={"a": 0, "z": 1} if measurements is None else measurements,
+            **options,
+        )
+    except GraphError as exc:
+        return exc.code, exc.location
+    return [(b.position, b.key, b.call, b.function) for b in bound]
+
+
+def _binding():
+    word = FunctionSpec(131, "rev7", (0,), _SIGNED, 0)
+    other = ("call", "译码", ("a",), 0, "s")
+    sites = {("E", 3): "K2", ("E", 2): "K"}
+    assert _CALL[2] == ("z", "a") and _CALL[3:] == (2000, "r")
+    assert _DECODER.function_id != word.function_id and _DECODER.result_type != word.result_type
+    actual = _bind(_CALL, other, functions={129: _DECODER, "译码": word}, sites=sites)
+    return actual, [
+        (("E", 2), "K", ExternCall(129, ("z", "a"), "r", 2000), _DECODER),
+        (("E", 3), "K2", ExternCall(131, ("a",), "s", 0), word),
+    ]
+
+
+def _table():
+    class Other(FunctionSpec):
+        pass
+
+    def unused(**fields):
+        return _bind(functions={129: _DECODER._replace(**fields)}, sites={})
+
+    assert _DECODER.version == "rev7" and _DECODER.latency_bound_ns == 2000
+    return [
+        _bind(_CALL, schema="qaiji.call/2"),
+        unused(version="rev6"),
+        _bind(_CALL, functions={}),
+        _bind(functions={129: tuple(_DECODER)}, sites={}),
+        _bind(_CALL, version="", functions={129: _DECODER._replace(version="")}),
+        _bind(functions={129: Other(*_DECODER)}, sites={}),
+        unused(latency_bound_ns=-1),
+        unused(latency_bound_ns=True),
+        _bind(("call", 129.0, *_CALL[2:])),
+        _bind(_CALL, functions={129.0: _DECODER}),
+        _bind(version=7, functions={129: _DECODER._replace(version=7)}, sites={}),
+    ], [
+        ("extern_argument", name)
+        for name in (
+            "schema",
+            "functions[129].version",
+            _LOCATION + "[1]",
+            "functions[129]",
+            "version",
+            "functions[129]",
+            "functions[129].latency_bound_ns",
+            "functions[129].latency_bound_ns",
+            _LOCATION + "[1]",
+            "functions[129.0]",
+            "version",
+        )
+    ]
+
+
+def _args():
+    def edit(args=("z", "a"), bound=2000, target="r", **opts):
+        return _bind(("ExternCall", 129, args, bound, target), **opts)
+
+    assert _CALL == ("ExternCall", 129, ("z", "a"), 2000, "r")
+    return [
+        edit(("a", "z")),
+        edit("za"),
+        edit(("z", "s"), measurements={"z": 1, "s": 0}),
+        edit(measurements={"z": 1}),
+        edit(measurements={"z": 1, "a": False}),
+        edit(("z",)),
+        edit(("z", "a", "z")),
+        edit(target="s"),
+        edit(bound=1000),
+        edit(bound=2000.0),
+        _bind((*_CALL, "extra")),
+        edit(("z", 0), measurements={"z": 1, 0: 0}),
+        edit(target_type="missing"),
+        edit(target=0),
+    ], [
+        ("extern_argument", _LOCATION + name)
+        for name in (
+            "[2]",
+            "[2]",
+            "[2][1]",
+            "[2][1]",
+            "[2][1]",
+            "[2]",
+            "[2]",
+            "[4]",
+            "[3]",
+            "[3]",
+            "",
+            "[2][1]",
+            "[4]",
+            "[4]",
+        )
+    ]
+
+
+def _ids():
+    def unused(number=129, order=(1, 0)):
+        return _bind(
+            functions={"f": _DECODER._replace(function_id=number, measurement_order=order)},
+            sites={},
+        )
+
+    return [
+        unused(128, (0, 13)),
+        unused(254),
+        unused(127),
+        unused(255),
+        unused(129.0),
+        _bind(functions={130: _DECODER}, sites={}),
+        _bind(functions={129: _DECODER, "f": _DECODER}, sites={}),
+        unused(order=(1, 14)),
+        unused(order=(-1, 0)),
+        unused(order=(True, 0)),
+        unused(order=[1, 0]),
+        unused(order=(1.0, 0)),
+    ], [[], []] + [
+        ("extern_argument", "functions[" + key + "]" + field)
+        for key, field in [
+            ("'f'", ".function_id"),
+            ("'f'", ".function_id"),
+            ("'f'", ".function_id"),
+            ("130", ".function_id"),
+            ("'f'", ".function_id"),
+            ("'f'", ".measurement_order[1]"),
+            ("'f'", ".measurement_order[0]"),
+            ("'f'", ".measurement_order[0]"),
+            ("'f'", ".measurement_order"),
+            ("'f'", ".measurement_order[0]"),
+        ]
+    ]
+
+
+def _sites():
+    repeated = {("E", 2): "K", ("E", 3): "K"}
+    assert len(repeated) == 2 and len(set(repeated.values())) == 1
+    return [
+        _bind(_CALL, _CALL, sites={("E", 2): "K", ("E", 3): "Q"}),
+        _bind(_CALL, sites={("E", 2): ""}),
+        _bind(_CALL, _CALL, sites=repeated),
+        _bind(_CALL, sites={}),
+        _bind(_CALL, sites=repeated),
+        _bind(_CALL, sites={("E", 2): 3}),
+        _bind(_CALL, sites={("E", 2.0): "K"}),
+        _bind(_CALL, sites={("E",): "K"}),
+        _bind(_CALL, sites={2: "K"}),
+    ], [
+        [
+            (("E", n), key, ExternCall(129, ("z", "a"), "r", 2000), _DECODER)
+            for n, key in ((2, "K"), (3, "Q"))
+        ],
+        ("extern_argument", _LOCATION),
+    ] + [
+        ("extern_argument", pos)
+        for pos in (
+            "blocks.E.operations[3]",
+            _LOCATION,
+            "sites",
+            _LOCATION,
+            "sites",
+            "sites",
+            "sites",
+        )
+    ]
+
+
+def _call_result(kind, value):
+    try:
+        return check_result(kind, value)
+    except GraphError as exc:
+        return exc.code
+
+
+def _bits():
+    return [_call_result(_BIT, v) for v in (0, 1, 2, -1, False)], [0, 1] + ["result_range"] * 3
+
+
+def _words():
+    assert FixedType(33, 33).width == 33
+    return [
+        _call_result(FixedType(32, 31), 2147483647),
+        _call_result(FixedType(1, 0), -1),
+        _call_result(FixedType(16, 15), 1),
+        _bind(functions={129: _DECODER._replace(result_type=FixedType(33, 0))}, sites={}),
+        _call_result(FixedType(33, 0), 0),
+        _call_result(FixedType(16, 16), 0),
+        _call_result(FixedType(16, 0, False), 0),
+        _call_result(TimeType(16), 0),
+        *[_call_result(_SIGNED, v) for v in (-32768, 32767, -32769, 32768, 1.0)],
+    ], [2147483647, -1, 1, ("result_range", "functions[129].result_type")] + [
+        "result_range"
+    ] * 4 + [-32768, 32767] + ["result_range"] * 3
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(_binding, id="binding"),
+        pytest.param(_table, id="table"),
+        pytest.param(_args, id="args"),
+        pytest.param(_ids, id="ids"),
+        pytest.param(_sites, id="sites"),
+        pytest.param(_bits, id="bits"),
+        pytest.param(_words, id="words"),
+    ],
+)
+def test_values_03(case):
+    """检查外部函数声明、静态调用点和返回值。"""
     actual, expected = case()
     assert repr(actual) == repr(expected)
