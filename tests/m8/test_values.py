@@ -1,6 +1,6 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""检查静态定义、声明区域和入边的参数签名。"""
+"""检查变量定义、入边传值和测量句柄。"""
 
 from dataclasses import replace
 from itertools import islice, product
@@ -9,7 +9,12 @@ import pytest
 
 from qaiji.core.program import graph_codec
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Region
-from qaiji.core.program.flow import check_values, reaching_definitions, trace_values
+from qaiji.core.program.flow import (
+    MeasurementSlots,
+    check_values,
+    reaching_definitions,
+    trace_values,
+)
 
 _WORD = "fixed(16,0,signed)"
 _TWO = "fixed(16,2,signed)"
@@ -717,3 +722,136 @@ def test_values_01(valid, invalid, diagnostic):
             run(invalid)
         error = caught.value
         assert (error.code, error.location, error.expected, error.actual) == diagnostic
+
+
+def _result(method, *args, **kwargs):
+    try:
+        return method(*args, **kwargs)
+    except GraphError as error:
+        return error.code, error.location
+
+
+def _identity():
+    slots = MeasurementSlots()
+    other = MeasurementSlots()
+    origin = dict(acquisition="采集乙", path=(), visit=0)
+    first = slots.write(0, 1, valid_time=9, **origin)
+    separate = slots.write(4, 1, valid_time=13, **origin)
+    unknown = _result(other.read, first, at_ns=10, **origin)
+    other.write(0, 0, valid_time=9, **origin)
+    foreign = _result(other.read, first, at_ns=10, **origin)
+    second = slots.write(0, 0, valid_time=15, **origin)
+    expired = _result(slots.read, first, at_ns=16, **origin)
+    third = slots.write(0, 0, valid_time=21, **origin)
+    actual = [
+        tuple(first),
+        tuple(separate),
+        tuple(second),
+        tuple(third),
+        unknown,
+        foreign,
+        expired,
+        _result(slots.read, second, at_ns=17, **origin),
+        _result(slots.read, third, at_ns=22, **origin),
+        _result(slots.read, separate, at_ns=22, **origin),
+    ]
+    stale = ("stale_result", "slots[0]")
+    expected = [
+        (0, "采集乙", (), 0, 1, 9),
+        (4, "采集乙", (), 0, 1, 13),
+        (0, "采集乙", (), 0, 2, 15),
+        (0, "采集乙", (), 0, 3, 21),
+        ("undefined_value", "slots[0]"),
+        stale,
+        stale,
+        stale,
+        0,
+        1,
+    ]
+    return actual, expected
+
+
+def _context():
+    slots = MeasurementSlots()
+    origin = dict(acquisition="采集甲", path=("Z", "A", "J"), visit=8)
+    handle = slots.write(6, 1, valid_time=19, **origin)
+    changes = [{}, {"acquisition": "采集乙"}, {"path": ("Z", "B", "J")}, {"visit": 7}]
+    actual = [_result(slots.read, handle, at_ns=20, **(origin | change)) for change in changes]
+    return [tuple(handle), *actual], [(6, "采集甲", ("Z", "A", "J"), 8, 1, 19), 1] + [
+        ("stale_result", "slots[6]")
+    ] * 3
+
+
+def _ready():
+    slots = MeasurementSlots()
+    origin = dict(acquisition="测量", path=("X",), visit=1)
+    actual = []
+    for valid_time in (19, 2**53 + 1):
+        handle = slots.write(3, 1, valid_time=valid_time, **origin)
+        for instant in (valid_time - 1, valid_time, valid_time + 1):
+            try:
+                value = slots.read(handle, at_ns=instant, **origin)
+            except GraphError as error:
+                value = (error.code, error.location, error.expected, error.actual)
+            actual.append(value)
+    return actual, [
+        ("result_not_ready", "slots[3]", 19, 18),
+        1,
+        1,
+        ("result_not_ready", "slots[3]", 9007199254740993, 9007199254740992),
+        1,
+        1,
+    ]
+
+
+def _inputs():
+    slots = MeasurementSlots()
+    origin = dict(acquisition="m", path=("Z", "A"), visit=1)
+    handle = slots.write(5, 1, valid_time=0, **origin)
+    valid = dict(slot=5, bit=1, valid_time=0, **origin)
+    changes = [
+        {"slot": True},
+        {"visit": -1},
+        {"slot": -1},
+        {"valid_time": 1.2},
+        {"bit": 2},
+        {"acquisition": 3},
+        {"path": ["Z"]},
+        {"path": ("Z", 1)},
+    ]
+    actual = [_result(slots.write, **(valid | change)) for change in changes]
+    actual += [
+        _result(slots.read, handle, at_ns=float("nan"), **origin),
+        _result(slots.read, handle, at_ns=0, **(origin | {"visit": True})),
+        _result(slots.read, handle._asdict(), at_ns=0, **origin),
+        _result(slots.read, handle, at_ns=0, **origin),
+    ]
+    return actual, [
+        ("invalid_shape", "slot"),
+        ("invalid_shape", "visit"),
+        ("invalid_shape", "slot"),
+        ("invalid_shape", "valid_time"),
+        ("merge_type", "bit"),
+        ("invalid_shape", "acquisition"),
+        ("invalid_shape", "path"),
+        ("invalid_shape", "path"),
+        ("invalid_shape", "at_ns"),
+        ("invalid_shape", "visit"),
+        ("invalid_shape", "handle"),
+        1,
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(_identity, id="identity"),
+        pytest.param(_context, id="context"),
+        pytest.param(_ready, id="ready"),
+        pytest.param(_inputs, id="inputs"),
+    ],
+)
+def test_values_02(case):
+    """检查槽写入、句柄来源与有效时刻。"""
+    actual, expected = case()
+    assert repr(actual) == repr(expected)

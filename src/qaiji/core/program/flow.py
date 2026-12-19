@@ -386,3 +386,109 @@ def trace_values(
         incoming = edge.id
         passed = {name: values[arg] for name, arg in bindings[edge.id]}
         block = blocks[edge.target]
+
+
+class ResultHandle(NamedTuple):
+    """标记一次槽写入。有效时刻的单位为 ns。"""
+
+    slot: int
+    acquisition: str
+    path: tuple[str, ...]
+    visit: int
+    generation: int
+    valid_time: int
+
+
+def _natural(name: str, value: int) -> None:
+    if type(value) is not int or value < 0:
+        raise GraphError("invalid_shape", name, "nonnegative integer", value)
+
+
+def _check_origin(acquisition: str, path: tuple[str, ...], visit: int) -> None:
+    if type(acquisition) is not str:
+        raise GraphError("invalid_shape", "acquisition", "string", acquisition)
+    if type(path) is not tuple or any(type(edge) is not str for edge in path):
+        raise GraphError("invalid_shape", "path", "edge identifiers", path)
+    _natural("visit", visit)
+
+
+class MeasurementSlots:
+    """保存一次执行中每个槽的最新测量。每次写入都会使旧句柄失效。"""
+
+    def __init__(self) -> None:
+        self._slots: dict[int, tuple[ResultHandle, int]] = {}
+
+    def write(
+        self,
+        slot: int,
+        bit: int,
+        *,
+        acquisition: str,
+        path: tuple[str, ...],
+        visit: int,
+        valid_time: int,
+    ) -> ResultHandle:
+        """写入测量位。返回本次写入的句柄。
+
+        Args:
+            slot: 槽号。
+            bit: 测量位。
+            acquisition: 采集标识。
+            path: 到达采集点的原始边序列。
+            visit: 采集点的访问序号。
+            valid_time: 结果开始有效的时刻，单位为 ns。
+
+        Raises:
+            GraphError: 位值、标识、序号或时刻不合法。
+        """
+        _natural("slot", slot)
+        _check_origin(acquisition, path, visit)
+        _natural("valid_time", valid_time)
+        value = _code(bit, "bit", "bit")
+        previous = self._slots.get(slot)
+        generation = 1 if previous is None else previous[0].generation + 1
+        handle = ResultHandle(slot, acquisition, path, visit, generation, valid_time)
+        self._slots[slot] = handle, value
+        return handle
+
+    def read(
+        self,
+        handle: ResultHandle,
+        *,
+        acquisition: str,
+        path: tuple[str, ...],
+        visit: int,
+        at_ns: int,
+    ) -> int:
+        """按预期来源读取测量位。
+
+        Args:
+            handle: 本表最近一次写入该槽时返回的原句柄。
+            acquisition: 预期的采集标识。
+            path: 到达该采集点的原始边序列。
+            visit: 预期的访问序号。
+            at_ns: 读取时刻，单位为 ns。
+
+        Raises:
+            GraphError: 输入不合法、槽未定义、句柄过期或读取过早。
+        """
+        if type(handle) is not ResultHandle:
+            raise GraphError("invalid_shape", "handle", "ResultHandle", type(handle).__name__)
+        _natural("slot", handle.slot)
+        _check_origin(acquisition, path, visit)
+        _natural("at_ns", at_ns)
+        location = f"slots[{handle.slot}]"
+        record = self._slots.get(handle.slot)
+        if record is None:
+            raise GraphError("undefined_value", location, "measurement", None)
+        current, value = record
+        # 不同执行可产生字段完全相同的句柄。仅当前槽持有的原句柄有效。
+        if current is not handle:
+            raise GraphError("stale_result", location, "current handle", handle)
+        origin = (acquisition, path, visit)
+        actual = (current.acquisition, current.path, current.visit)
+        if origin != actual:
+            raise GraphError("stale_result", location, origin, actual)
+        if at_ns < current.valid_time:
+            raise GraphError("result_not_ready", location, current.valid_time, at_ns)
+        return value
