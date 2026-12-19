@@ -189,3 +189,70 @@ def check_values(
 def _match(location: str, expected: str, actual: str) -> None:
     if actual != expected:
         raise GraphError("merge_type", location, expected, actual)
+
+
+_Site = tuple[str, int | None, str]
+
+
+def reaching_definitions(
+    graph: ControlFlowGraph,
+    *,
+    declarations: Mapping[str, str] | None = None,
+    entry_values: Mapping[str, int] | None = None,
+) -> dict[str, dict[str, frozenset[_Site]]]:
+    """按原始块标识与形参名返回所有可能的定义点。
+
+    定义点记录原始块、操作下标和变量名。入口初值的下标为 None。
+    形参转发原定义点。每条写操作产生一个新定义点。
+
+    Args:
+        graph: 已通过结构检查的图。
+        declarations: 变量的声明区域。单区域图可省略此表。
+        entry_values: 入口初值。分析只使用变量名。
+
+    Raises:
+        GraphError: 变量缺少定义、越过声明区域或类型不符。
+    """
+    bindings = check_values(graph, declarations=declarations, entry_values=entry_values)
+    initial: dict[str, set[_Site]] = {
+        name: {(graph.entry, None, name)} for name in entry_values or ()
+    }
+    parameters: dict[str, dict[str, set[_Site]]] = {
+        block.id: {name: set() for name in block.parameters} for block in graph.blocks
+    }
+    for name, sites in parameters[graph.entry].items():
+        sites.update(initial[name])
+
+    # 每块只保留同名变量的最后一次写入。形参集合保持引用，供回边更新。
+    writes = {key: dict(values) for key, values in parameters.items()}
+    for block in graph.blocks:
+        for index, op in enumerate(block.operations):
+            target = _target(op)
+            if target is not None:
+                dest = op[target]
+                assert isinstance(dest, str)
+                writes[block.id][dest] = {(block.id, index, dest)}
+
+    # 支配块构成一条链。最接近边源的写入覆盖较早的定义。
+    dom = _dominators(graph)
+    links: list[tuple[set[_Site], set[_Site]]] = []
+    for edge in graph.edges:
+        visible = initial.copy()
+        for source in sorted(dom[edge.source], key=lambda key: len(dom[key])):
+            visible.update(writes[source])
+        for parameter, argument in bindings[edge.id]:
+            links.append((parameters[edge.target][parameter], visible[argument]))
+
+    # 每次新增的定义点都来自有限的入口或写操作。只沿显式传参传播。
+    changed = True
+    while changed:
+        changed = False
+        for destination, incoming in links:
+            if not incoming <= destination:
+                destination.update(incoming)
+                changed = True
+
+    return {
+        key: {name: frozenset(sites) for name, sites in values.items()}
+        for key, values in parameters.items()
+    }

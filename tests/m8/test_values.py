@@ -6,8 +6,9 @@ from dataclasses import replace
 
 import pytest
 
+from qaiji.core.program import graph_codec
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Region
-from qaiji.core.program.flow import check_values
+from qaiji.core.program.flow import check_values, reaching_definitions
 
 _WORD = "fixed(16,0,signed)"
 _TWO = "fixed(16,2,signed)"
@@ -108,6 +109,137 @@ _SCALE = _branch(start=(_MEASURE, ("assign", "d", 1)), types=(("d", "two"), ("p"
 def _last(graph, *args):
     assert graph.edges[-1].id == "HJ"
     return replace(graph, edges=(*graph.edges[:-1], replace(graph.edges[-1], args=args)))
+
+
+def _loop():
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        (
+            Block("E", "root", ("round", "bit_snapshot"), (("measure", 0, "m"),), ("branch", "m")),
+            Block(
+                "C",
+                "root",
+                (),
+                (("increment", "round", "next_round"), ("below", "next_round", 3, "more")),
+                ("branch", "more"),
+            ),
+            Block("J", "root", (), (("X", 0),), ("return", ())),
+        ),
+        (
+            Edge("E0", "E", "C", 0),
+            Edge("E1", "E", "J", 1),
+            Edge("C0", "C", "J", 0),
+            Edge("C1", "C", "E", 1, ("next_round", "m")),
+        ),
+        _TYPES,
+        (("round", "w"), ("bit_snapshot", "b"), ("next_round", "w"), ("m", "b"), ("more", "b")),
+    )
+    return graph, None, {"round": 0, "bit_snapshot": 1}
+
+
+def _forward():
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        (
+            Block(
+                "E",
+                "root",
+                (),
+                (("assign", "位", 0), ("assign", "位", 1), ("assign", "p", 0)),
+                ("jump",),
+            ),
+            Block("A", "root", ("p", "q"), (), ("jump",)),
+            Block("B", "root", ("u", "v"), (), ("jump",)),
+            Block("C", "root", ("s", "t"), (), ("branch", "s")),
+            Block("J", "root", (), (), ("return", ())),
+        ),
+        (
+            Edge("CA", "C", "A", 1, ("t", "s")),
+            Edge("BC", "B", "C", None, ("u", "v")),
+            Edge("AB", "A", "B", None, ("p", "q")),
+            Edge("EA", "E", "A", None, ("位", "seed")),
+            Edge("CJ", "C", "J", 0),
+        ),
+        _TYPES,
+        tuple(dict.fromkeys(("位", "seed", "p", "q", "u", "v", "s", "t"), "b").items()),
+    )
+    return graph, None, {"seed": 0}
+
+
+def _dual():
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)), Region("inner", "root", ("A", "B"), ("AJ", "BJ"))),
+        (
+            Block(
+                "B",
+                "inner",
+                ("q",),
+                (("ShiftPhase", 1, 0.25), ("measure", 0, "b")),
+                ("branch", "b"),
+            ),
+            Block("E", "root", (), (("measure", 1, "e"),), ("branch", "e")),
+            Block("A", "inner", ("p",), (("X", 0), ("measure", 0, "a")), ("branch", "a")),
+            Block("J", "root", (), (("CZ", 0, 1),), ("return", ())),
+        ),
+        (
+            Edge("E0", "E", "A", 0, ("e",)),
+            Edge("E1", "E", "B", 1, ("e",)),
+            Edge("AJ", "A", "J", 0),
+            Edge("A1", "A", "B", 1, ("a",)),
+            Edge("BJ", "B", "J", 0),
+            Edge("B1", "B", "A", 1, ("b",)),
+        ),
+        _TYPES,
+        tuple(dict.fromkeys(("e", "a", "b", "p", "q"), "b").items()),
+    )
+    return graph, {"e": "root", **dict.fromkeys(("a", "b", "p", "q"), "inner")}, {}
+
+
+_BOTH = {("E", 1, "位"), ("E", None, "seed")}
+
+
+def _check_definitions(data, expected):
+    graph, declarations, initial = data
+    reordered = replace(graph, blocks=graph.blocks[::-1], edges=graph.edges[::-1])
+    assert graph.blocks != reordered.blocks
+    canonical = graph_codec.canonical_bytes(graph)
+    for item in (graph, reordered):
+        raw = graph_codec.dump_graph(item)
+        if declarations:
+            assert item.cyclic_components() == {frozenset(("A", "B"))}
+            assert item.regions[1].entries == ("A", "B")
+            positions = (2, 0) if item is graph else (1, 3)
+            assert tuple(item.blocks[i].id for i in positions) == ("A", "B")
+            assert all(item.blocks[i].operations[1][0] == "measure" for i in positions)
+            a, b = (f"/blocks/{i}/operations/1" for i in positions)
+            links = {
+                "a": graph_codec.SourceLink("A", a, 1, ("E0", "B1")),
+                "b": graph_codec.SourceLink("B", b, 1, ("E1", "A1")),
+            }
+        else:
+            members = ("A", "B", "C") if "A" in expected else ("E", "C")
+            assert item.cyclic_components() == {frozenset(members)}
+        for _ in range(2):
+            actual = reaching_definitions(item, declarations=declarations, entry_values=initial)
+            assert actual == expected
+            for parameters in actual.values():
+                for sites in parameters.values():
+                    assert isinstance(sites, frozenset)
+                    for _, index, _ in sites:
+                        assert index is None or type(index) is int
+            assert graph_codec.dump_graph(item) == raw
+            assert graph_codec.canonical_bytes(item) == canonical
+            if declarations:
+                result = graph_codec.index_graph(item, raw, links)
+                assert result.nodes == ("E", "A", "B", "J")
+                assert result.edges == ("E0", "E1", "AJ", "A1", "BJ", "B1")
+                assert result.origins == {
+                    "a": (a, None, 1, 1, (0, 5)),
+                    "b": (b, None, 2, 1, (1, 3)),
+                }
 
 
 @pytest.mark.parametrize(
@@ -273,10 +405,46 @@ def _last(graph, *args):
             ("merge_type", "variables.d", tuple(dict(_TYPES)), "other"),
             id="unknown-type",
         ),
+        pytest.param(
+            _loop(),
+            None,
+            {
+                "E": {
+                    "round": {("E", None, "round"), ("C", 0, "next_round")},
+                    "bit_snapshot": {("E", None, "bit_snapshot"), ("E", 0, "m")},
+                },
+                "C": {},
+                "J": {},
+            },
+            id="loop",
+        ),
+        pytest.param(
+            _forward(),
+            None,
+            {
+                "E": {},
+                "J": {},
+                "A": {"p": _BOTH, "q": _BOTH},
+                "B": {"u": _BOTH, "v": _BOTH},
+                "C": {"s": _BOTH, "t": _BOTH},
+            },
+            id="forward",
+        ),
+        pytest.param(
+            _dual(),
+            None,
+            {
+                "E": {},
+                "J": {},
+                "A": {"p": {("E", 0, "e"), ("B", 1, "b")}},
+                "B": {"q": {("E", 0, "e"), ("A", 1, "a")}},
+            },
+            id="dual",
+        ),
     ],
 )
 def test_values_01(valid, invalid, diagnostic):
-    """先检查合法图。再检查只改变一个条件的图。"""
+    """检查形参定义集合或单个条件变化时的诊断。"""
 
     def run(data):
         graph, declarations, *entries = (
@@ -290,6 +458,8 @@ def test_values_01(valid, invalid, diagnostic):
     initial = hash(graph)
     bindings = run(valid)
     assert hash(graph) == initial
+    if isinstance(diagnostic, dict):
+        _check_definitions(valid, diagnostic)
     if invalid is None and valid == _scope():
         assert bindings.get("CJ") == (("p", "d"),)
     if invalid is not None:
