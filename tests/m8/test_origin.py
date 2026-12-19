@@ -611,10 +611,178 @@ def _check_measured(frontend, case):
         assert semantic_id(item) == semantic_id(manual)
 
 
+_CALL_CASES = (
+    "decoder_bit",
+    "decoder_word",
+    "no_table",
+    "wrong_type",
+    "overwritten",
+    "two_sites",
+    "loop_sites",
+    "old_version",
+    "wrong_order",
+    "wrong_bound",
+    "prior_round",
+    "old_slot",
+    "literal_arg",
+    "no_extern",
+    "wrong_width",
+    "typed_arg",
+    "bad_scale",
+    "no_graph_table",
+    "float_result",
+)
+
+
+def _check_extern(frontend, case):
+    """独立构造有序测量的两个调用。两次调用各自读取测量位。"""
+    from qaiji.core.classical_expr import BitType, FixedType
+    from qaiji.core.program.call import FunctionSpec
+
+    table = {
+        "decode": FunctionSpec(129, "v2", (1, 0), BitType(), 2000),
+        "rotate": FunctionSpec(131, "v2", (0,), FixedType(16, 12), 2001),
+    }
+    source = _HEADER + (
+        "extern decode(bit, bit) -> bit;\n"
+        "extern rotate(bit) -> int[16];\n"
+        "qubit[2] q; bit a; bit z; bit r; int[16] w;\n"
+        "a = measure q[0]; z = measure q[1];\n"
+        "r = decode(z, a);\n"
+        "w = rotate(a);"
+    )
+    read = (("measure", 0, "a"), ("measure", 1, "z"))
+    decode = ("ExternCall", "decode", ("z", "a"), 2000, "r")
+    rotate = ("ExternCall", "rotate", ("a",), 2001, "w")
+    params = ()
+    ops = (*read, decode, rotate)
+    version = "v2"
+    error = "extern_argument"
+    at = "blocks.b0.operations[2]"
+    both = False
+    if case == "no_table":
+        table = {}
+        location = "3:1"
+    elif case == "wrong_type":
+        source = source.replace("-> int[16]", "-> bit")
+        location = "4:1"
+    elif case in ("overwritten", "old_slot"):
+        overwrite = case == "overwritten"
+        extra = "z = a;" if overwrite else "r = measure q[1];"
+        source = source.replace("r = decode", extra + " r = decode")
+        op = ("assign", "z", "a") if overwrite else ("measure", 1, "r")
+        ops = (*read, op, decode, rotate)
+        location = "blocks.b0.operations[3][2][0]"
+        both = True
+    elif case == "old_version":
+        version = "v1"
+        location = "functions['decode'].version"
+        both = True
+    elif case == "wrong_order":
+        source = source.replace("(z, a)", "(a, z)")
+        ops = (*read, (*decode[:2], ("a", "z"), *decode[3:]), rotate)
+        location = at + "[2]"
+        both = True
+    elif case == "wrong_bound":
+        ops = (*read, (*decode[:3], 2001, "r"), rotate)
+        location = at + "[3]"
+    elif case == "prior_round":
+        params = ("z",)
+        ops = (read[0], decode, rotate)
+        location = "blocks.b0.operations[1][2][0]"
+    elif case == "literal_arg":
+        source = source.replace("(z, a)", "(0, a)")
+        location = "7:1"
+    elif case == "no_extern":
+        source = source.replace("extern decode(bit, bit) -> bit;", "")
+        location = "7:1"
+    elif case == "wrong_width":
+        source = source.replace("int[16] w", "int[15] w")
+        location = "8:1"
+    elif case == "typed_arg":
+        source = source.replace("(bit, bit)", "(bit, int[8])")
+        location = "3:1"
+    elif case == "bad_scale":
+        table["rotate"] = table["rotate"]._replace(result_type=FixedType(16, 16))
+        error, location = "result_range", "functions['rotate'].result_type"
+        both = True
+    elif case == "no_graph_table":
+        table = {}
+        location = at + "[1]"
+    elif case == "float_result":
+        source = source.replace("-> int[16]", "-> float[16]")
+        location = "4:1"
+    else:
+        location = None
+
+    graph = ControlFlowGraph(
+        "b0",
+        (Region("root", None, ("b0",), ("b0",)),),
+        (Block("b0", "root", params, ops, ("return", ())),),
+        (),
+        (("bit", "bit"), ("fixed0", "fixed(16,12,signed)")),
+        (("a", "bit"), ("z", "bit"), ("r", "bit"), ("w", "fixed0")),
+    )
+    if case == "prior_round":
+        graph = replace(
+            graph,
+            regions=(Region("root", None, ("b0",), ("b1",)),),
+            blocks=(
+                Block("b0", "root", params, (*ops, read[1]), ("branch", "r")),
+                Block("b1", "root", (), (), ("return", ())),
+            ),
+            edges=(Edge("back", "b0", "b0", 1, ("z",)), Edge("exit", "b0", "b1", 0)),
+        )
+    options = {"functions": table, "version": version}
+    if not table:
+        del options["functions"]
+    initial = dict.fromkeys(params, 0)
+    if location is not None:
+        if both or case not in ("wrong_bound", "prior_round", "no_graph_table"):
+            with pytest.raises(GraphError) as caught:
+                frontend.parse_graph(source, **options)
+            assert (caught.value.code, caught.value.location) == (error, location)
+        if both or case in ("wrong_bound", "prior_round", "no_graph_table"):
+            with pytest.raises(GraphError) as caught:
+                frontend.build_graph(graph, entry_values=initial, **options)
+            assert (caught.value.code, caught.value.location) == (error, location)
+        return
+
+    if case == "loop_sites":
+        loop = source.replace("a = measure", "for int k in [0:1] { a = measure") + " }"
+        loop_graph = frontend.parse_graph(loop, **options)
+        assert loop_graph.blocks[0].operations == ops
+        assert loop_graph.edges[-1].target == "b0"
+        assert [s.position for s in frontend.bind_graph_calls(loop_graph, **options)] == [
+            ("b0", 2),
+            ("b0", 3),
+        ]
+        return
+    parsed = frontend.parse_graph(source, **options)
+    built = frontend.build_graph(graph, **options)
+    assert built is graph
+    assert repr(parsed) == repr(graph)
+    assert canonical_bytes(parsed) == canonical_bytes(graph)
+    for item in (parsed, built):
+        calls = frontend.bind_graph_calls(item, **options)
+        if case == "two_sites":
+            assert [site.position for site in calls] == [("b0", 2), ("b0", 3)]
+            assert [site.key for site in calls] == ["b0:2", "b0:3"]
+            continue
+        index = int(case == "decoder_word")
+        site = calls[index]
+        assert repr(site.call.function_id) == ("129", "131")[index]
+        assert repr(site.call.latency_bound_ns) == ("2000", "2001")[index]
+        assert site.call.args == (("z", "a"), ("a",))[index]
+        assert site.call.result == ("r", "w")[index]
+        assert site.function == table[("decode", "rotate")[index]]
+
+
 @pytest.mark.parametrize(
     "case",
     [
         *_WHILE_CASES,
+        *_CALL_CASES,
         "legacy",
         "comment",
         "polarity",
@@ -654,7 +822,9 @@ def test_origin_01(case):
     from qaiji.codec import qasm3
 
     parse = frontend.parse_graph
-    if case in _WHILE_CASES:
+    if case in _CALL_CASES:
+        _check_extern(frontend, case)
+    elif case in _WHILE_CASES:
         _check_measured(frontend, case)
     elif case in _LOOP_ERRORS or case in (
         "rounds",

@@ -13,8 +13,65 @@ import openqasm3
 from openqasm3 import ast
 from openqasm3.parser import QASM3ParsingError
 
+from qaiji.core.classical_expr import BitType, FixedType
+from qaiji.core.program.call import BoundCall, FunctionSpec, _check_table, bind_calls
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Instruction, Region
-from qaiji.core.program.flow import check_values
+from qaiji.core.program.flow import _target, check_values
+
+
+def bind_graph_calls(
+    graph: ControlFlowGraph,
+    *,
+    functions: Mapping[str | int, FunctionSpec] | None = None,
+    version: str = "",
+) -> tuple[BoundCall, ...]:
+    """绑定图内的静态调用。每个实参都必须来自本块内仍有效的测量。
+
+    Args:
+        graph: 保留原块和操作顺序的图。
+        functions: 函数符号或编号到声明的映射。
+        version: 调用方要求的函数表版本。
+
+    Returns:
+        按原图顺序排列的绑定记录。调用点名由块标识和操作下标组成。
+
+    Raises:
+        GraphError: 函数声明、版本、调用或实参来源有误。
+    """
+    if not any(op[0] in ("ExternCall", "call") for b in graph.blocks for op in b.operations):
+        return ()
+    sites = {}
+    measurements: dict[str, int] = {}
+    for block in graph.blocks:
+        current: dict[str, int] = {}
+        latest: dict[int, str] = {}
+        for i, op in enumerate(block.operations):
+            if op[0] in ("ExternCall", "call"):
+                sites[block.id, i] = f"{block.id}:{i}"
+                if len(op) == 5 and isinstance(op[2], tuple):
+                    for j, arg in enumerate(op[2]):
+                        pos = f"blocks.{block.id}.operations[{i}][2][{j}]"
+                        if type(arg) is not str or arg not in current:
+                            raise GraphError("extern_argument", pos, "current measurement", arg)
+                        slot = current[arg]
+                        if measurements.setdefault(arg, slot) != slot:
+                            raise GraphError("extern_argument", pos, measurements[arg], slot)
+            target = _target(op)
+            if target is None:
+                continue
+            name = op[target]
+            if isinstance(name, str):
+                current.pop(name, None)
+                if len(op) == 3 and op[0] == "measure" and type(op[1]) is int:
+                    slot = op[1]
+                    previous = latest.get(slot)
+                    if previous is not None and current.get(previous) == slot:
+                        del current[previous]
+                    current[name] = slot
+                    latest[slot] = name
+    return bind_calls(
+        graph, functions or {}, version=version, measurements=measurements, sites=sites
+    )
 
 
 def build_graph(
@@ -22,6 +79,8 @@ def build_graph(
     *,
     declarations: Mapping[str, str] | None = None,
     entry_values: Mapping[str, int] | None = None,
+    functions: Mapping[str | int, FunctionSpec] | None = None,
+    version: str = "",
 ) -> ControlFlowGraph:
     """检查构造入口的变量和入边。保留原始图。
 
@@ -29,6 +88,8 @@ def build_graph(
         graph: 已完成结构检查的控制流图。
         declarations: 各变量的声明区域。单区域图可省略此表。
         entry_values: 入口变量的初值。这里只检查变量名。
+        functions: 函数符号或编号到声明的映射。
+        version: 调用方要求的函数表版本。
 
     Returns:
         通过静态检查的输入图。
@@ -36,11 +97,17 @@ def build_graph(
     Raises:
         GraphError: 变量未定义、越域或类型不匹配。
     """
+    bind_graph_calls(graph, functions=functions, version=version)
     check_values(graph, declarations=declarations, entry_values=entry_values)
     return graph
 
 
-def parse_graph(src: str) -> ControlFlowGraph:
+def parse_graph(
+    src: str,
+    *,
+    functions: Mapping[str | int, FunctionSpec] | None = None,
+    version: str = "",
+) -> ControlFlowGraph:
     """读取 OpenQASM 3 子集。支持位测量、位赋值、嵌套条件、循环、X 和 CZ。
 
     首个执行语句可用单层 for。循环区间使用整数常量。循环体可用条件 break 收尾。
@@ -51,6 +118,8 @@ def parse_graph(src: str) -> ControlFlowGraph:
     Args:
         src: 含版本头的源码。量子位和位可按字面下标寻址。
             位数组只登记显式引用的下标。
+        functions: 函数符号或编号到声明的映射。
+        version: 调用方要求的函数表版本。
 
     Returns:
         保留分支标签和声明顺序的控制流图。
@@ -64,7 +133,7 @@ def parse_graph(src: str) -> ControlFlowGraph:
         raise _syntax_error(src, exc) from exc
     if program.version not in ("3", "3.0"):
         raise GraphError("unsupported_version", "1:1", "3 or 3.0", program.version)
-    return _Reader().read(program)
+    return _Reader(functions or {}, version).read(program)
 
 
 def _syntax_error(src: str, exc: Exception) -> GraphError:
@@ -98,7 +167,13 @@ class _Measurement:
 
 
 class _Reader:
-    def __init__(self) -> None:
+    def __init__(self, functions: Mapping[str | int, FunctionSpec], version: str) -> None:
+        self.functions = functions
+        self.version = version
+        self.externs: set[str] = set()
+        self.words: dict[str, int] = {}
+        self.fixed: dict[str, str] = {}
+        self.result_types: dict[str | int, str] = {}
         self.qubits: dict[str, tuple[int, int]] = {}
         self.bits: dict[str, int | None] = {}
         self.used: dict[str, set[int]] = {}
@@ -120,10 +195,18 @@ class _Reader:
     def read(self, program: ast.Program) -> ControlFlowGraph:
         self._statements(program.statements)
         self._end(("return", self.results))
-        variables = tuple((key, "bit") for key in self._ordered_names())
+        for word in self.words:
+            if word not in self.fixed:
+                raise GraphError("extern_argument", word, "fixed call target", word)
+        kinds = {kind: f"fixed{i}" for i, kind in enumerate(dict.fromkeys(self.fixed.values()))}
+        variables = tuple(
+            (key, kinds[self.fixed[key]] if key in self.fixed else "bit")
+            for key in self._ordered_names()
+        )
         types: tuple[tuple[str, str], ...] = (
             (("bit", "bit"),) if self.bits or self.loop_inputs else ()
         )
+        types += tuple((key, kind) for kind, key in kinds.items())
         if self.loop_inputs:
             types = (("word", "fixed(16,0,signed)"), *types)
             variables = (*self.loop_inputs, *variables, *self.loop_outputs)
@@ -140,6 +223,8 @@ class _Reader:
             graph,
             declarations={name: "root" for name, _ in variables},
             entry_values=dict.fromkeys(graph.blocks[0].parameters, 0),
+            functions=self.functions,
+            version=self.version,
         )
 
     def _ordered_names(self) -> list[str]:
@@ -163,6 +248,15 @@ class _Reader:
             match node:
                 case ast.Include(filename="stdgates.inc"):
                     continue
+                case ast.ExternDeclaration():
+                    self._extern(node)
+                case ast.ClassicalDeclaration(
+                    type=ast.IntType(size=ast.IntegerLiteral(value=width)),
+                    identifier=name,
+                    init_expression=None,
+                ) if self.externs:
+                    self._declare(node, name.name, None)
+                    self.words[self.visible[name.name]] = width
                 case ast.QubitDeclaration(qubit=name, size=size):
                     self._declare(node, name.name, size)
                 case ast.ClassicalDeclaration(
@@ -180,6 +274,9 @@ class _Reader:
                 case ast.ClassicalAssignment():
                     if node.op != ast.AssignmentOperator["="]:
                         raise GraphError("unsupported_statement", _at(node), "=", node.op.name)
+                    if isinstance(node.rvalue, ast.FunctionCall):
+                        self._call(node, node.rvalue)
+                        continue
                     destination = self._bit(node, node.lvalue)
                     rhs = node.rvalue
                     if isinstance(rhs, ast.IntegerLiteral):
@@ -211,6 +308,60 @@ class _Reader:
         if tail is not None:
             self._end(("jump",))
             self._connect(self.current, tail, None)
+
+    def _extern(self, node: ast.ExternDeclaration) -> None:
+        name = node.name.name
+        if self.blocks or self.pending or self.counter is not None:
+            raise GraphError("extern_argument", _at(node), "leading declaration", name)
+        if name in self.externs or name in self.visible or name in self.qubits:
+            raise GraphError("duplicate_id", _at(node), "new function", name)
+        if name not in self.functions:
+            raise GraphError("extern_argument", _at(node), "function table entry", name)
+        if not self.externs:
+            self.result_types = _check_table(self.functions, self.version)
+        spec = self.functions[name]
+        if len(node.arguments) != len(spec.measurement_order) or any(
+            not isinstance(arg.type, ast.BitType)
+            or arg.type.size is not None
+            or arg.access is not None
+            for arg in node.arguments
+        ):
+            raise GraphError("extern_argument", _at(node), "scalar bit arguments", node.arguments)
+        kind = spec.result_type
+        match node.return_type:
+            case ast.BitType(size=None):
+                matches = isinstance(kind, BitType)
+            case ast.IntType(size=ast.IntegerLiteral(value=width)):
+                matches = isinstance(kind, FixedType) and kind.width == width
+            case _:
+                matches = False
+        if not matches:
+            raise GraphError("extern_argument", _at(node), kind, node.return_type)
+        self.externs.add(name)
+
+    def _call(self, node: ast.ClassicalAssignment, call: ast.FunctionCall) -> None:
+        name = call.name.name
+        if name not in self.externs:
+            raise GraphError("extern_argument", _at(node), "extern declaration", name)
+        spec = self.functions[name]
+        kind = spec.result_type
+        if isinstance(kind, FixedType):
+            ref, index = self._reference(node, node.lvalue)
+            target = self.visible.get(ref, "")
+            if index is not None or self.words.get(target) != kind.width:
+                raise GraphError("extern_argument", _at(node), kind, ref)
+            result_type = self.result_types[name]
+            if self.fixed.setdefault(target, result_type) != result_type:
+                raise GraphError("extern_argument", _at(node), self.fixed[target], result_type)
+        else:
+            target = self._bit(node, node.lvalue)
+        args = []
+        for arg in call.arguments:
+            if not isinstance(arg, (ast.Identifier, ast.IndexExpression)):
+                raise GraphError("extern_argument", _at(node), "measurement name", arg)
+            args.append(self._read_bit(node, arg))
+        self.pending.append(("ExternCall", name, tuple(args), spec.latency_bound_ns, target))
+        self.definitions[target] = object()
 
     def _measured(self, node: ast.WhileLoop) -> None:
         # 首测和复测各自判定下一条边。返回值引用退出前的最后一次测量。
@@ -275,7 +426,7 @@ class _Reader:
         if count <= 0:
             raise GraphError("invalid_range", _at(node), "positive trip count", count)
         name = node.identifier.name
-        if name in self.visible or name in self.qubits:
+        if name in self.visible or name in self.qubits or name in self.externs:
             raise GraphError("duplicate_id", _at(node), "new counter", name)
         self.counter = name
         visible = self.visible.copy()
@@ -338,7 +489,12 @@ class _Reader:
         self.counter = None
 
     def _declare(self, node: ast.Statement, name: str, size: object) -> None:
-        if name in self.qubits or name in self.visible or name == self.counter:
+        if (
+            name in self.qubits
+            or name in self.visible
+            or name == self.counter
+            or name in self.externs
+        ):
             raise GraphError("duplicate_id", _at(node), "new name", name)
         if size is None:
             width = 1
@@ -392,6 +548,8 @@ class _Reader:
                 raise GraphError("scope_escape", _at(node), "visible bit", name)
             raise GraphError("undefined_value", _at(node), "bit", name)
         name = self.visible[name]
+        if name in self.words:
+            raise GraphError("merge_type", _at(node), "bit", name)
         width = self.bits[name]
         if width is None:
             if index is not None:
