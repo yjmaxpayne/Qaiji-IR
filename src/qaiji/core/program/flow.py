@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """按原始块和边检查变量的定义、声明区域与传参类型。"""
 
-from collections.abc import Mapping
+import re
+from collections.abc import Iterable, Iterator, Mapping
+from typing import Any, NamedTuple
 
+from qaiji.core.classical_expr import BitType, ClassicalTypeError, Const, FixedType, TimeType
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Instruction
 
 
@@ -256,3 +259,130 @@ def reaching_definitions(
         key: {name: frozenset(sites) for name, sites in values.items()}
         for key, values in parameters.items()
     }
+
+
+class ValueVisit(NamedTuple):
+    """保留原块与入边标识。游标是本块结束时已消费的测量数。"""
+
+    block: str
+    incoming: str | None
+    parameters: tuple[int, ...]
+    cursor: int
+    results: tuple[int, ...]
+
+
+def _code(value: object, kind: str, location: str) -> int:
+    """用经典常量的范围检查验证存储码。"""
+    if type(value) is not int:
+        raise GraphError("merge_type", location, kind, value)
+    try:
+        if kind == "bit":
+            return Const(value, BitType()).value
+        if fixed := re.fullmatch(r"fixed\(([0-9]+),([0-9]+),(signed|unsigned)\)", kind):
+            width, frac, sign = fixed.groups()
+            return Const(value, FixedType(int(width), int(frac), sign == "signed")).value
+        if time := re.fullmatch(r"time\(([0-9]+)\)", kind):
+            return Const(value, TimeType(int(time[1]))).value
+    except (ClassicalTypeError, ValueError) as exc:
+        raise GraphError("merge_type", location, kind, value) from exc
+    raise GraphError("merge_type", location, kind, value)
+
+
+def _check_operands(graph: ControlFlowGraph, kinds: dict[str, str]) -> None:
+    """检查所有前驱的常量。未访问的块不消耗测量。"""
+    for block in graph.blocks:
+        for i, name in enumerate(block.parameters):
+            if name in block.parameters[:i]:
+                raise GraphError(
+                    "merge_type", f"blocks.{block.id}.parameters[{i}]", "unique parameter", name
+                )
+        for i, op in enumerate(block.operations):
+            path = f"blocks.{block.id}.operations[{i}]"
+            args: tuple[Any, ...] = op
+            match args:
+                case ("assign", name, value) if not isinstance(value, str):
+                    _code(value, kinds[name], path + "[2]")
+                case ("below", name, limit, _) if not isinstance(limit, str):
+                    _code(limit, kinds[name], path + "[2]")
+
+
+def trace_values(
+    graph: ControlFlowGraph,
+    measurements: Iterable[int],
+    *,
+    declarations: Mapping[str, str] | None = None,
+    entry_values: Mapping[str, int] | None = None,
+) -> Iterator[ValueVisit]:
+    """沿实际路径逐块取值。每次只读取当前块需要的测量。
+
+    Args:
+        graph: 只含经典取值和无写入门操作的图。
+        measurements: 按访问顺序排列的测量位。
+        declarations: 各变量的声明区域。单区域图可省略。
+        entry_values: 首次进入图时的整数存储码。
+
+    Yields:
+        各块的形参值、游标与返回值。无界图由调用者控制观察长度。
+
+    Raises:
+        GraphError: 定义、类型或作用域错误，缺少测量，或操作不受支持。
+    """
+    bindings = check_values(graph, declarations=declarations, entry_values=entry_values)
+    types = dict(graph.types)
+    kinds = {name: types[key] for name, key in graph.variables}
+    _check_operands(graph, kinds)
+    initial = {
+        name: _code(value, kinds[name], f"entry.{name}")
+        for name, value in (entry_values or {}).items()
+    }
+    blocks = {b.id: b for b in graph.blocks}
+    edges: dict[tuple[str, int | None], Edge] = {(e.source, e.label): e for e in graph.edges}
+    dom = _dominators(graph)
+    parents = {
+        key: max(sources - {key}, key=lambda k: len(dom[k]))
+        for key, sources in dom.items()
+        if key != graph.entry
+    }
+    exits: dict[str, dict[str, int]] = {}
+    stream = iter(measurements)
+    cursor = 0
+    block = blocks[graph.entry]
+    incoming: str | None = None
+    passed = {name: initial[name] for name in block.parameters}
+    while True:
+        # 每次访问从最近支配块开始。只用本次入边的参数覆盖该环境。
+        values = (initial if block.id == graph.entry else exits[parents[block.id]]).copy()
+        values.update(passed)
+        for i, op in enumerate(block.operations):
+            path = f"blocks.{block.id}.operations[{i}]"
+            args: tuple[Any, ...] = op
+            match args:
+                case ("measure", _, name):
+                    bit = next(stream, None)
+                    if bit is None:
+                        raise GraphError("undefined_value", f"measurements[{cursor}]", "bit", None)
+                    values[name] = _code(bit, "bit", f"measurements[{cursor}]")
+                    cursor += 1
+                case ("assign", name, source):
+                    values[name] = values[source] if isinstance(source, str) else source
+                case ("increment", source, name):
+                    values[name] = _code(values[source] + 1, kinds[name], path + "[2]")
+                case ("below", source, limit, name):
+                    bound = values[limit] if isinstance(limit, str) else limit
+                    values[name] = int(values[source] < bound)
+                case ("X" | "CZ" | "ShiftPhase" | "Play", *_):
+                    pass
+                case _:
+                    raise GraphError("invalid_operation", path, "value operation", op[0])
+        exits[block.id] = values
+        term: tuple[Any, ...] | None = block.terminator
+        assert term is not None
+        results = tuple(values[k] for k in term[1]) if term[0] == "return" else ()
+        yield ValueVisit(block.id, incoming, tuple(passed.values()), cursor, results)
+        if term[0] == "return":
+            return
+        label = values[term[1]] if term[0] == "branch" else None
+        edge = edges[block.id, label]
+        incoming = edge.id
+        passed = {name: values[arg] for name, arg in bindings[edge.id]}
+        block = blocks[edge.target]

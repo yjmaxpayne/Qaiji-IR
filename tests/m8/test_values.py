@@ -3,12 +3,13 @@
 """检查静态定义、声明区域和入边的参数签名。"""
 
 from dataclasses import replace
+from itertools import islice, product
 
 import pytest
 
 from qaiji.core.program import graph_codec
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Region
-from qaiji.core.program.flow import check_values, reaching_definitions
+from qaiji.core.program.flow import check_values, reaching_definitions, trace_values
 
 _WORD = "fixed(16,0,signed)"
 _TWO = "fixed(16,2,signed)"
@@ -242,9 +243,254 @@ def _check_definitions(data, expected):
                 }
 
 
+def _path(graph, bits, initial=None):
+    raw = graph_codec.dump_graph(graph)
+    stream = iter(map(int, bits))
+    visits = list(islice(trace_values(graph, stream, entry_values=initial), 40))
+    assert graph_codec.dump_graph(graph) == raw
+    return visits, tuple(stream)
+
+
+def _swap():
+    graph = ControlFlowGraph(
+        "S",
+        (Region("r", None, ("S",), ("T",)),),
+        (
+            Block("S", "r", ("x", "y"), (), ("jump",)),
+            Block("T", "r", ("x", "y"), (), ("return", ("x", "y"))),
+        ),
+        (Edge("st", "S", "T", None, ("y", "x")),),
+        _TYPES,
+        (("x", "b"), ("y", "b")),
+        ("b", "b"),
+    )
+    assert graph.edges[0].args == graph.blocks[1].parameters[::-1]
+    visits, _ = _path(graph, "", {"y": 1, "x": 0})
+    assert repr([tuple(v) for v in visits]) == repr(
+        [("S", None, (0, 1), 0, ()), ("T", "st", (1, 0), 0, (1, 0))]
+    )
+
+
+def _nested():
+    base = _branch(
+        start=(_MEASURE, ("assign", "d", 0), ("assign", "q", 1)),
+        params=("p",),
+        finish=(("CZ", 0, 1),),
+    )
+    graph = _last(base, "q")
+    graph = replace(
+        graph,
+        blocks=(
+            *graph.blocks[:4],
+            replace(graph.blocks[4], operations=(("X", 0),)),
+            graph.blocks[5],
+        ),
+        edges=graph.edges[::-1],
+    )
+    assert graph.edges[0].args == ("q",) and graph.edges[1].args == ("d",)
+    for bits, ids, edges, level, count, gates, rest in (
+        ("01", "EFJ", ("E0", "FJ"), 0, 1, ["CZ"], (1,)),
+        ("10", "EILJ", ("E1", "I0", "LJ"), 0, 2, ["CZ"], ()),
+        ("11", "EIHJ", ("E1", "I1", "HJ"), 1, 2, ["X", "CZ"], ()),
+    ):
+        visits, left = _path(graph, bits)
+        actual = (
+            "".join(v.block for v in visits),
+            tuple(v.incoming for v in visits),
+            visits[-1].parameters if visits else (),
+            visits[-1].cursor if visits else None,
+            left,
+        )
+        assert repr(actual) == repr((ids, (None, *edges), (level,), count, rest))
+        blocks = {b.id: b for b in graph.blocks}
+        assert [
+            op[0] for v in visits for op in blocks[v.block].operations if op[0] in ("X", "CZ")
+        ] == gates
+
+
+def _flat():
+    for count in range(1, 8):
+        blocks = [Block("J", "r", (), (), ("return", ()))]
+        edges = []
+        for i in range(count):
+            start, high = f"M{i}", f"X{i}"
+            end = f"M{i + 1}" if i + 1 < count else "J"
+            blocks.extend(
+                (
+                    Block(start, "r", (), (("measure", i, "m"),), ("branch", "m")),
+                    Block(high, "r", (), (("X", i),), ("jump",)),
+                )
+            )
+            edges.extend(
+                (
+                    Edge(f"t{i}", start, high, 1),
+                    Edge(f"f{i}", start, end, 0),
+                    Edge(f"e{i}", high, end, None),
+                )
+            )
+        graph = ControlFlowGraph(
+            "M0",
+            (Region("r", None, ("M0",), ("J",)),),
+            tuple(blocks),
+            tuple(edges),
+            _TYPES,
+            (("m", "b"),),
+        )
+        assert len([b for b in blocks if b.operations and b.operations[0][0] == "measure"]) == count
+        records = product((0, 1), repeat=count) if count < 7 else [(0, 0, 0, 0, 0, 0, 1)]
+        for bits in records:
+            visits, left = _path(graph, bits)
+            expected = [
+                (f"{gate}{i}", i + 1)
+                for i, bit in enumerate(bits)
+                for gate in ("MX" if bit else "M")
+            ]
+            assert repr([(v.block, v.cursor) for v in visits]) == repr([*expected, ("J", count)])
+            assert not left
+
+
+def _rounds():
+    base, _, initial = _loop()
+    e, c, j = base.blocks
+    assert e.parameters == ("round", "bit_snapshot") and j.operations == (("X", 0),)
+    for limit in (1, 2, 3):
+        compare = ("below", "next_round", limit, "more")
+        graph = replace(base, blocks=(e, replace(c, operations=(c.operations[0], compare)), j))
+        for bits in ["0" * i + "1" for i in range(limit)] + ["0" * limit]:
+            visits, left = _path(graph, bits + "1111", initial)
+            actual = [(v.parameters, v.cursor) for v in visits if v.block == "E"]
+            expected = [((0, 1), 1), ((1, 0), 2), ((2, 0), 3)][: len(bits)]
+            assert repr(actual) == repr(expected)
+            path = "EC" * bits.count("0") + ("E" if "1" in bits else "") + "J"
+            assert "".join(v.block for v in visits) == path
+            assert (visits[-1].cursor, left) == (len(bits), (1, 1, 1, 1))
+
+
+def _compound():
+    base, _, initial = _loop()
+    e, c, j = base.blocks
+    graph = replace(
+        base,
+        blocks=(
+            e,
+            c,
+            j,
+            Block("I", "root", (), (("measure", 1, "m"),), ("branch", "m")),
+            Block("F", "root", (), (("assign", "d", 0),), ("jump",)),
+            Block("L", "root", (), (("assign", "d", 0),), ("jump",)),
+            Block("H", "root", (), (("assign", "d", 1), ("X", 0)), ("jump",)),
+            Block("D", "root", ("d",), (("CZ", 0, 1),), ("branch", "d")),
+        ),
+        edges=(
+            Edge("E1", "E", "I", 1),
+            Edge("E0", "E", "F", 0),
+            Edge("I1", "I", "H", 1),
+            Edge("I0", "I", "L", 0),
+            *(Edge(key + "D", key, "D", None, ("d",)) for key in ("F", "H", "L")),
+            Edge("D0", "D", "C", 0),
+            Edge("D1", "D", "J", 1),
+            *base.edges[2:-1],
+            replace(base.edges[-1], args=("next_round", "d")),
+        ),
+        variables=(*base.variables, ("d", "b")),
+    )
+    assert graph.edges[-1].args == ("next_round", "d")
+    visits, left = _path(graph, "101010", initial)
+    assert repr([(v.block, v.cursor) for v in visits]) == repr(
+        [
+            ("E", 1),
+            ("I", 2),
+            ("L", 2),
+            ("D", 2),
+            ("C", 2),
+            ("E", 3),
+            ("I", 4),
+            ("L", 4),
+            ("D", 4),
+            ("C", 4),
+            ("E", 5),
+            ("I", 6),
+            ("L", 6),
+            ("D", 6),
+            ("C", 6),
+            ("J", 6),
+        ]
+    )
+    assert not left
+
+
+def _codes():
+    def check(graph, expected, *, initial=None, bits=(), declarations=None):
+        try:
+            result = list(
+                trace_values(graph, bits, entry_values=initial, declarations=declarations)
+            )
+            actual = result[-1].results if result else None
+        except GraphError as error:
+            actual = (error.code, error.location, error.expected, error.actual)
+        assert repr(actual) == repr(expected)
+
+    check(_linear((("assign", "a", True),)), ("merge_type", _SITE + "[2]", "bit", True))
+    check(
+        _branch(args=(), params=(), left=(("assign", "d", 2),)),
+        ("merge_type", "blocks.F.operations[0][2]", "bit", 2),
+        bits=(1, 1),
+    )
+    check(
+        _linear(params=("a", "a")),
+        ("merge_type", "blocks.E.parameters[1]", "unique parameter", "a"),
+        initial={"a": 0},
+    )
+    check(_scope(), (1,), declarations=_LOCAL)
+    check(_ENTRY, (1,), initial={"a": 1})
+    check(_ENTRY, ("merge_type", "entry.a", "bit", 2), initial={"a": 2})
+    check(_ENTRY, ("merge_type", "entry.a", "bit", 1.0), initial={"a": 1.0})
+    check(_linear((_MEASURE,)), ("merge_type", "measurements[0]", "bit", 2), bits=(2,))
+    check(_linear((_MEASURE,)), ("undefined_value", "measurements[0]", "bit", None))
+    check(
+        _linear((("call", 7, (), 10, "a"),)),
+        ("invalid_operation", _SITE, "value operation", "call"),
+    )
+    check(_linear((_MEASURE, _COPY), result="d"), (1,), bits=(1,))
+    graph = _branch(args=(), params=(), left=(("assign", "d", 1),), finish=(("assign", "p", "d"),))
+    graph = replace(
+        graph,
+        blocks=(*graph.blocks[:-1], replace(graph.blocks[-1], terminator=("return", ("p",)))),
+        result_signature=("b",),
+    )
+    check(graph, (0,), initial={"d": 0}, bits=(0,))
+    for code in (-32768, 32767):
+        check(_linear((("assign", "d", code),), result="d", kind="w"), (code,))
+    check(
+        _linear((("assign", "d", -32769),), result="d", kind="w"),
+        ("merge_type", _SITE + "[2]", _WORD, -32769),
+    )
+    check(
+        _linear((("below", "d", 32768, "a"),), kind="w"),
+        ("merge_type", _SITE + "[2]", _WORD, 32768),
+        initial={"d": 0},
+    )
+    check(_linear((("below", "d", "d", "a"),), kind="w"), (0,), initial={"d": -1})
+    for kind, code, high in (
+        ("time(3)", 8, 7),
+        ("fixed(33,33,unsigned)", -1, 2**33 - 1),
+        ("bogus", 1, None),
+    ):
+        item = replace(_linear(result="d", kind="w"), types=(("b", "bit"), ("w", kind)))
+        check(item, ("merge_type", "entry.d", kind, code), initial={"d": code})
+        if high is not None:
+            check(item, (high,), initial={"d": high})
+
+
 @pytest.mark.parametrize(
     ("valid", "invalid", "diagnostic"),
     [
+        pytest.param(_swap, None, None, id="swap"),
+        pytest.param(_nested, None, None, id="nested"),
+        pytest.param(_flat, None, None, id="flat"),
+        pytest.param(_rounds, None, None, id="rounds"),
+        pytest.param(_compound, None, None, id="compound"),
+        pytest.param(_codes, None, None, id="codes"),
         pytest.param(
             _linear((("assign", "d", 0), ("increment", "d", "d"), _MEASURE), kind="w"),
             _linear((("increment", "d", "d"), _MEASURE), kind="w"),
@@ -444,7 +690,11 @@ def _check_definitions(data, expected):
     ],
 )
 def test_values_01(valid, invalid, diagnostic):
-    """检查形参定义集合或单个条件变化时的诊断。"""
+    """检查静态定义、实际路径与首个错误的诊断。"""
+
+    if callable(valid):
+        valid()
+        return
 
     def run(data):
         graph, declarations, *entries = (
