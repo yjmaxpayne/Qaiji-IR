@@ -955,9 +955,306 @@ def _check_decision(frontend, case):
             assert semantic_id(item) == semantic_id(direct)
 
 
+_FRAME_BAD = {
+    "shift_mod": ("shift_phase", "inv @ shift_phase", "unsupported_statement", "8:1"),
+    "shift_time": ("(r) q", "(r)[5ns] q", "unsupported_statement", "8:1"),
+    "shift_args": ("(r) q", "(r, r) q", "unsupported_statement", "8:1"),
+    "shift_many": ("(r) q", "(r) q[0], q", "unsupported_statement", "8:1"),
+    "shift_name": ("shift_phase", "update", "unsupported_statement", "8:1"),
+    "play_mod": ("play", "inv @ play", "unsupported_statement", "9:1"),
+    "play_time": ("play", "play[5ns]", "unsupported_statement", "9:1"),
+    "play_args": ("play", "play(r)", "unsupported_statement", "9:1"),
+    "play_many": ("play q", "play q[1], q", "unsupported_statement", "9:1"),
+    "play_note": ("play", "@note\nplay", "unsupported_statement", "9:1"),
+    "play_name": ("play", "x", "unsupported_statement", "9:1"),
+    "play_type": ("play", "measure", "unsupported_statement", "9:1"),
+    "frame_extra": ("play q[1];", "play q[1]; x q[1];", "unsupported_statement", "8:1"),
+    "frame_bit": ("shift_phase(r)", "shift_phase(a)", "extern_argument", "8:1"),
+    "frame_float": ("shift_phase(r)", "shift_phase(0.5)", "unsupported_statement", "8:1"),
+    "frame_bare": ("shift_phase(r) q[1];\n", "", "unsupported_statement", "8:1"),
+    "frame_missing": ("play q[1];", "", "unsupported_statement", "8:1"),
+    "frame_other": ("play q[1];", "play q[0];", "unsupported_statement", "9:1"),
+    "frame_no_call": ("r = decode(a);", "", "extern_argument", "8:1"),
+}
+_FRAME_SHIFT = ("ShiftPhase", "d1", ("delta_var", 2))
+_FRAME_PLAY = ("Play", "d1")
+_FRAME_INVALID = {
+    "frame_integer": (("ShiftPhase", 1, ("delta_var", 2)), ("Play", 1)),
+    "play_only": (_FRAME_PLAY,),
+    "frame_api_bool": (("ShiftPhase", "d1", ("delta_var", True)), _FRAME_PLAY),
+    "frame_api_negative": (("ShiftPhase", "d1", ("delta_var", -3)), _FRAME_PLAY),
+    "frame_api_upper": (("ShiftPhase", "d1", ("delta_var", 5)), _FRAME_PLAY),
+    "frame_api_wrong": (("ShiftPhase", "d1", ("delta_var", 1)), _FRAME_PLAY),
+    "frame_api_float": (("ShiftPhase", "d1", ("delta_var", 2.0)), _FRAME_PLAY),
+    "frame_api_other": (_FRAME_SHIFT, ("Play", "d0")),
+    "frame_api_reverse": (_FRAME_PLAY, _FRAME_SHIFT),
+    "frame_api_missing": (_FRAME_SHIFT,),
+    "frame_api_literal": (("ShiftPhase", "d1", "r"), _FRAME_PLAY),
+    "frame_api_name": (("ShiftPhase", "d-1", ("delta_var", 2)), ("Play", "d-1")),
+    "frame_api_tag": (("ShiftPhase", "d1", ("angle", 2)), _FRAME_PLAY),
+}
+_FRAME_CASES = (
+    "frame_first",
+    "frame_arg",
+    "frame_inner",
+    "frame_multi",
+    "bit_result",
+    "frame_sparse",
+    "frame_literal",
+    "frame_source",
+    "frame_api",
+    "frame_api_late",
+    "frame_api_bit",
+    "frame_api_entry",
+    *_FRAME_BAD,
+    *_FRAME_INVALID,
+)
+
+
+def _frame_source(limit, pair):
+    arguments, extra, names, target = (
+        ("bit, bit", "bit z;", "z, a", 2) if pair else ("bit", "", "a", 1)
+    )
+    return (
+        _HEADER
+        + f"extern decode({arguments}) -> int[16];\n"
+        + f"qubit[3] q; bit a; {extra} int[16] r;\n"
+        + f"for int i in [0:{limit - 1}] {{\n"
+        + "a = measure q[0];\n"
+        + ("z = measure q[1];\n" if pair else "")
+        + f"r = decode({names});\n"
+        + f"shift_phase(r) q[{target}];\nplay q[{target}];\n}}"
+    )
+
+
+def _frame_graph(limit, pair, parsed=False):
+    e, f, n, j = ("b0", "b1", "b2", "b3") if parsed else ("E", "F", "N", "J")
+    names = ("e0", "e1", "e2", "e3") if parsed else ("EF", "FN", "NJ", "NE")
+    arguments = ("z", "a") if pair else ("a",)
+    read = (("measure", 0, "a"), ("measure", 1, "z")) if pair else (("measure", 0, "a"),)
+    call = ("ExternCall", "decode", arguments, 2000, "r")
+    shift = ("ShiftPhase", "d2", ("delta_var", 3)) if pair else _FRAME_SHIFT
+    play = ("Play", "d2") if pair else _FRAME_PLAY
+    step = (("increment", "round", "next_round"), ("below", "next_round", limit, "more"))
+    variables = (("round", "word"), ("a", "bit"))
+    if pair:
+        variables += (("z", "bit"),)
+    return ControlFlowGraph(
+        e,
+        (Region("root", None, (e,), (j,)),),
+        (
+            Block(e, "root", ("round",), (*read, call), ("jump",)),
+            Block(f, "root", (), (shift, play), ("jump",)),
+            Block(n, "root", (), step, ("branch", "more")),
+            Block(j, "root", (), (), ("return", ())),
+        ),
+        (
+            Edge(names[0], e, f, None),
+            Edge(names[1], f, n, None),
+            Edge(names[2], n, j, 0),
+            Edge(names[3], n, e, 1, ("next_round",)),
+        ),
+        (("word", "fixed(16,0,signed)"), ("bit", "bit"), ("fixed0", "fixed(16,12,signed)")),
+        (*variables, ("r", "fixed0"), ("next_round", "word"), ("more", "bit")),
+    )
+
+
+def _check_frame_rejection(frontend, case, options):
+    from qaiji.core.classical_expr import BitType
+
+    if case == "bit_result":
+        options["functions"]["decode"] = options["functions"]["decode"]._replace(
+            result_type=BitType()
+        )
+        source = _frame_source(1, False).replace("int[16]", "bit")
+        code, location = "extern_argument", "8:1"
+        with pytest.raises(GraphError) as caught:
+            frontend.parse_graph(source, **options)
+    elif case in _FRAME_BAD:
+        old, new, code, location = _FRAME_BAD[case]
+        source = _frame_source(1, False)
+        assert source.count(old) == 1
+        with pytest.raises(GraphError) as caught:
+            frontend.parse_graph(source.replace(old, new), **options)
+    else:
+        code, location = "extern_argument", "blocks.F.operations"
+        graph = _frame_graph(1, False)
+        e, f, n, j = graph.blocks
+        initial = {"round": 0}
+        if case == "frame_first":
+            graph = replace(
+                graph,
+                entry="F",
+                regions=(Region("root", None, ("F",), ()),),
+                blocks=(f, replace(e, parameters=())),
+                edges=(graph.edges[0], Edge("FE", "F", "E", None)),
+            )
+            initial = {}
+        elif case == "frame_arg":
+            f = replace(f, parameters=("a",))
+            graph = replace(
+                graph,
+                blocks=(e, f, n, j),
+                edges=(replace(graph.edges[0], args=("a",)), *graph.edges[1:]),
+            )
+        elif case == "frame_inner":
+            options["declarations"] = dict.fromkeys(dict(graph.variables), "root")
+            f = replace(f, region="child")
+            graph = replace(
+                graph,
+                regions=(*graph.regions, Region("child", "root", ("F",), ("FN",))),
+                blocks=(e, f, n, j),
+            )
+        elif case == "frame_multi":
+            graph = replace(
+                graph,
+                blocks=(e, f, n),
+                regions=(Region("root", None, ("E",), ()),),
+                edges=(*graph.edges[:2], Edge("NF", "N", "F", 0), graph.edges[3]),
+            )
+        elif case == "frame_api_bit":
+            spec = options["functions"]["decode"]
+            options["functions"]["decode"] = spec._replace(result_type=BitType())
+            graph = replace(
+                graph, variables=(*graph.variables[:2], ("r", "bit"), *graph.variables[3:])
+            )
+        elif case == "frame_api_late":
+            e = replace(e, operations=(*e.operations, ("X", 0)))
+        elif case == "frame_api_entry":
+            e = replace(e, terminator=("branch", "a"))
+            edges = (replace(graph.edges[0], label=1), *graph.edges[1:], Edge("EJ", "E", "J", 0))
+            graph = replace(graph, blocks=(e, f, n, j), edges=edges)
+        else:
+            if case == "frame_api_bool":
+                i, a, r, *tail = graph.variables
+                graph = replace(graph, variables=(i, r, a, *tail))
+            f = replace(f, operations=_FRAME_INVALID[case])
+        if case not in ("frame_first", "frame_multi"):
+            graph = replace(graph, blocks=(e, f, n, j))
+        with pytest.raises(GraphError) as caught:
+            frontend.build_graph(graph, entry_values=initial, **options)
+    assert (caught.value.code, caught.value.location) == (code, location)
+
+
+def _play_frames(graph, sites, limit, pair):
+    from _pulse_fixtures import play
+    from qaiji.core.classical_expr import FixedType
+    from qaiji.core.program.call import CallExecution, CallMeasurements
+    from qaiji.core.program.flow import MeasurementSlots
+    from qaiji.core.pulse import ClassicalSection, ShiftPhase
+    from qaiji.core.pulse._frames import FrameState
+
+    (site,) = sites
+    entry, frame, _, _ = graph.blocks
+    first, second, done, back = graph.edges
+    slot = 2 if pair else 1
+    assert repr((site.position, site.key)) == repr(((entry.id, slot), f"{entry.id}:{slot}"))
+    assert site.call.args == (("z", "a") if pair else ("a",))
+    shift, emit = frame.operations
+    variable = graph.variables[shift[2][1]][0]
+    assert variable == site.call.result == "r"
+    kind = FixedType(17, 17, False)
+    section = ClassicalSection(
+        vars=(("other", kind), ("phase", kind)),
+        ops=(),
+        tracked_frames=(("d0", "other"), (shift[1], "phase")),
+        predicates=(),
+    )
+    assert shift[1] == emit[1] != "d0"
+    instruction = ShiftPhase(frame=shift[1], at_ns=3, source=9, origin="gate", delta_var=variable)
+    target, other = play(frame=emit[1], start_ns=4), play(frame="d0", start_ns=4)
+    for record in itertools.product((0, 1), repeat=limit * slot):
+        state = FrameState(section, {})
+        state.overwrite("d0", 17)
+        inputs = CallMeasurements(MeasurementSlots())
+        run = CallExecution(sites, inputs)
+        stream = iter((*(1, -3, -4090)[:limit], 99))
+        path = []
+        for i in range(limit):
+            if i:
+                run.next_round()
+            handles = {}
+            for _, q, name in entry.operations[:-1]:
+                handles[name] = inputs.measure(
+                    name,
+                    q,
+                    record[i * slot + q],
+                    acquisition=name,
+                    path=tuple(path),
+                    visit=len(path),
+                    valid_time=2,
+                )
+                assert repr(handles[name].generation) == repr(i + 1)
+            event = run.issue(site.position, handles, visit=len(path), at_ns=2)
+            assert repr((event.function_id, event.round_index, event.visit)) == repr(
+                (131, i, 3 * i)
+            )
+            result = run.consume(event, stream)
+            state.shift(instruction, result)
+            assert repr(state.play(target)) == repr((32, 131008, 128)[i])
+            assert repr(state.play(other)) == "17"
+            path.extend((first.id, second.id, back.id if i + 1 < limit else done.id))
+        assert list(stream) == [99]
+
+
+def _check_frame(frontend, case):
+    from qaiji.core.classical_expr import FixedType
+    from qaiji.core.program.call import FunctionSpec
+    from qaiji.core.program.graph_codec import dump_graph, load_graph
+
+    for limit, pair in ((1, False), (2, False), (3, False), (3, True)):
+        order = (1, 0) if pair else (0,)
+        spec = FunctionSpec(131, "版", order, FixedType(16, 12), 2000)
+        options = {"functions": {"decode": spec}, "version": "版"}
+        if case == "frame_sparse":
+            source = (
+                _frame_source(1, False)
+                .replace("qubit[3] q; bit a;", "qubit q; qubit[2] drive; bit[8] a;")
+                .replace("a = measure", "a[7] = measure")
+                .replace("decode(a)", "decode(a[7])")
+                .replace("q[1]", "drive[0]")
+            )
+            graph = frontend.parse_graph(source, **options)
+            assert graph.variables[1:3] == (("a[7]", "bit"), ("r", "fixed0"))
+            assert repr(graph.blocks[1].operations) == repr((_FRAME_SHIFT, _FRAME_PLAY))
+            return
+        if case == "frame_literal":
+            graph = _frame_graph(1, False)
+            e, f, n, j = graph.blocks
+            ops = (("ShiftPhase", 1, 0.25),)
+            graph = replace(graph, blocks=(e, replace(f, operations=ops), n, j))
+            built = frontend.build_graph(graph, entry_values={"round": 0}, **options)
+            assert repr(built.blocks[1].operations) == repr(ops)
+            return
+        if case not in ("frame_source", "frame_api"):
+            _check_frame_rejection(frontend, case, options)
+            return
+        expected = _frame_graph(limit, pair, case == "frame_source")
+        reference = _frame_graph(limit, pair)
+        if case == "frame_source":
+            source = _frame_source(limit, pair)
+            graph = frontend.parse_graph(source, **options)
+            spaced = frontend.parse_graph("\n" + source, **options)
+            assert semantic_id(spaced) == semantic_id(graph)
+        else:
+            original = _frame_graph(limit, pair)
+            graph = frontend.build_graph(original, entry_values={"round": 0}, **options)
+            assert graph is original
+        assert repr(graph.blocks[1].operations) == repr(expected.blocks[1].operations)
+        assert repr(graph.edges) == repr(expected.edges)
+        assert repr(graph) == repr(expected)
+        assert canonical_bytes(graph) == canonical_bytes(reference)
+        assert semantic_id(graph) == semantic_id(reference)
+        assert repr(load_graph(dump_graph(graph))) == repr(expected)
+        sites = frontend.bind_graph_calls(graph, **options)
+        assert repr(sites[0].function) == repr(spec)
+        _play_frames(graph, sites, limit, pair)
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        *_FRAME_CASES,
         *_WHILE_CASES,
         *_DECISIONS,
         *_NESTING,
@@ -1002,7 +1299,9 @@ def test_origin_01(case):
     from qaiji.codec import qasm3
 
     parse = frontend.parse_graph
-    if case in _DECISIONS or case in _NESTING or case == "unused_decoder":
+    if case in _FRAME_CASES:
+        _check_frame(frontend, case)
+    elif case in _DECISIONS or case in _NESTING or case == "unused_decoder":
         _check_decision(frontend, case)
     elif case in _CALL_CASES:
         _check_extern(frontend, case)

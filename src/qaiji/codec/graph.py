@@ -112,6 +112,53 @@ def _check_call_branches(graph: ControlFlowGraph) -> None:
                 )
 
 
+def _check_frames(graph: ControlFlowGraph, sites: tuple[BoundCall, ...]) -> None:
+    """动态帧块从同区前驱的末次定点调用读取返回值。"""
+    predecessors: dict[str, list[Edge]] = {b.id: [] for b in graph.blocks}
+    for edge in graph.edges:
+        predecessors[edge.target].append(edge)
+    blocks = {block.id: block for block in graph.blocks}
+    calls = {bound.position: bound for bound in sites}
+    variables = {name: index for index, (name, _) in enumerate(graph.variables)}
+    for block in graph.blocks:
+        for operation in block.operations:
+            match operation:
+                case ("ShiftPhase", _, float()):
+                    continue
+                case ("ShiftPhase" | "Play", *_):
+                    break
+        else:
+            continue
+
+        # 变量表的索引从零开始。禁止用位值、浮点数或负数作索引。
+        match block.operations, predecessors[block.id]:
+            case (
+                (("ShiftPhase", str(frame), ("delta_var", index)), ("Play", target)),
+                [Edge(source=source, label=None)],
+            ) if (
+                frame == target
+                and re.fullmatch(r"d(?:0|[1-9][0-9]*)", frame)
+                and type(index) is int
+                and not block.parameters
+                and block.id != graph.entry
+            ):
+                previous = blocks[source]
+                site = calls.get((source, len(previous.operations) - 1))
+                if (
+                    site is not None
+                    and isinstance(site.function.result_type, FixedType)
+                    and previous.region == block.region
+                    and variables[site.call.result] == index
+                ):
+                    continue
+        raise GraphError(
+            "extern_argument",
+            f"blocks.{block.id}.operations",
+            "a fixed call result and a matching frame for playback",
+            block.operations,
+        )
+
+
 def build_graph(
     graph: ControlFlowGraph,
     *,
@@ -137,6 +184,7 @@ def build_graph(
     """
     sites = bind_graph_calls(graph, functions=functions, version=version)
     check_values(graph, declarations=declarations, entry_values=entry_values)
+    _check_frames(graph, sites)
     if sites:
         _check_call_branches(graph)
     return graph
@@ -154,6 +202,7 @@ def parse_graph(
     入口形参依次为从零开始的轮号和可选的上轮条件位。首轮不读取上轮的位。
     追踪时按形参名提供初值。
     外部调用可返回一位，用于直接判断或等值判断。含外部调用的图不支持嵌套条件。
+    定点返回值可用作追踪帧的相位增量。修正后须在同一帧播放。
     测量控制的 while 使用一次首测。循环体执行 X 后复测同一位。图返回最后的测量位。
 
     Args:
@@ -219,6 +268,7 @@ class _Reader:
         self.bits: dict[str, int | None] = {}
         self.used: dict[str, set[int]] = {}
         self.blocks: list[Block] = []
+        self.frame_results: dict[str, str] = {}
         self.branch_locations: dict[str, str] = {}
         self.edges: list[Edge] = []
         self.pending: list[Instruction] = []
@@ -252,6 +302,16 @@ class _Reader:
         if self.loop_inputs:
             types = (("word", "fixed(16,0,signed)"), *types)
             variables = (*self.loop_inputs, *variables, *self.loop_outputs)
+        # 位数组只登记显式引用的下标。读完整份源码后才能确定变量表索引。
+        if self.frame_results:
+            indices = {name: i for i, (name, _) in enumerate(variables)}
+            for i, block in enumerate(self.blocks):
+                if block.id in self.frame_results:
+                    target = indices[self.frame_results[block.id]]
+                    shift, play = block.operations
+                    frame = shift[-1]
+                    operation = ("ShiftPhase", frame, ("delta_var", target))
+                    self.blocks[i] = replace(block, operations=(operation, play))
         graph = ControlFlowGraph(
             "b0",
             (Region("root", None, ("b0",), (self.current,)),),
@@ -288,7 +348,8 @@ class _Reader:
     def _statements(
         self, body: Sequence[ast.Statement | ast.Pragma], tail: str | None = None
     ) -> None:
-        for i, node in enumerate(body):
+        statements = enumerate(body)
+        for i, node in statements:
             if isinstance(node, ast.Statement) and node.annotations:
                 raise GraphError(
                     "unsupported_statement", _at(node), "no annotation", node.annotations
@@ -335,6 +396,19 @@ class _Reader:
                         value = self._read_bit(node, rhs)
                     self.pending.append(("assign", destination, value))
                     self.definitions[destination] = object()
+                case ast.QuantumGate(
+                    name=ast.Identifier(name="shift_phase"),
+                    modifiers=[],
+                    arguments=[ast.Identifier(name=result)],
+                    duration=None,
+                    qubits=[q],
+                ):
+                    if i + 2 != len(body):
+                        raise GraphError(
+                            "unsupported_statement", _at(node), "final phase and play", node
+                        )
+                    _, play = next(statements)
+                    self._phase(node, result, self._qubit(node, q), play)
                 case ast.WhileLoop():
                     if self.counter is not None or self.blocks or i + 1 != len(body):
                         raise GraphError(
@@ -356,6 +430,37 @@ class _Reader:
         if tail is not None:
             self._end(("jump",))
             self._connect(self.current, tail, None)
+
+    def _phase(self, node: ast.QuantumGate, result: str, qubit: int, play: ast.QASMNode) -> None:
+        """为追踪帧保留一个独立块。相位修正引用前一块的调用目标。"""
+        name = self.visible.get(result)
+        match self.pending:
+            case [*_, ("ExternCall", _, _, _, target)] if target == name and name in self.fixed:
+                pass
+            case _:
+                raise GraphError(
+                    "extern_argument", _at(node), "preceding fixed call result", result
+                )
+        match play:
+            case ast.QuantumGate(
+                name=ast.Identifier(name="play"),
+                modifiers=[],
+                arguments=[],
+                duration=None,
+                annotations=[],
+                qubits=[q],
+            ) if self._qubit(play, q) == qubit:
+                pass
+            case _:
+                raise GraphError("unsupported_statement", _at(play), "play on the same frame", play)
+        assert name is not None
+        self._end(("jump",))
+        successor = self._new_block()
+        self._connect(self.current, successor, None)
+        self.current = successor
+        self.frame_results[successor] = name
+        frame = f"d{qubit}"
+        self.pending.extend((("ShiftPhase", frame), ("Play", frame)))
 
     def _extern(self, node: ast.ExternDeclaration) -> None:
         name = node.name.name
