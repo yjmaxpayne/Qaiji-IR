@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from types import MappingProxyType as _MappingProxyType
 from typing import Literal
 
 import openqasm3
@@ -17,6 +18,7 @@ from qaiji.core.classical_expr import BitType, FixedType
 from qaiji.core.program.call import BoundCall, FunctionSpec, _check_table, bind_calls
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Instruction, Region
 from qaiji.core.program.flow import _target, check_values
+from qaiji.core.program.graph_codec import SourceLink as _SourceLink
 from qaiji.core.program.graph_codec import load_graph as _load_graph
 
 
@@ -195,12 +197,14 @@ def parse_graph_document(
     data: bytes,
     *,
     declarations: Mapping[str, str] | None = None,
+    entry_values: Mapping[str, int] | None = None,
 ) -> ControlFlowGraph:
     """读取原图文档。按构造入口的规则检查取值。
 
     Args:
         data: 保留原始标识和表序的 qaiji.cfg/1 文档。文档使用 UTF-8 编码。
         declarations: 从变量名到声明区域的映射。单区域图可省略。
+        entry_values: 入口变量的初值。这里只检查变量名。
 
     Returns:
         通过静态检查的原图。此入口不展开循环。
@@ -208,7 +212,42 @@ def parse_graph_document(
     Raises:
         GraphError: 文档、图结构或取值无效。
     """
-    return build_graph(_load_graph(data), declarations=declarations)
+    return build_graph(_load_graph(data), declarations=declarations, entry_values=entry_values)
+
+
+def graph_payload(
+    graph: ControlFlowGraph,
+) -> tuple[tuple[Instruction, ...], Mapping[str, _SourceLink]]:
+    """按原块表和块内顺序收集量子操作和来源。
+
+    Args:
+        graph: 构造入口或图文档入口已检查的原图。
+
+    Returns:
+        L4 操作表和只读的来源表。键是原图文档的指针。
+        操作记录列出入边。终结指令记录列出出边。边按原边表排列。
+        赋值、调用、循环控制和终结指令不占 L4 操作号。
+    """
+    incoming: dict[str, list[str]] = {b.id: [] for b in graph.blocks}
+    outgoing: dict[str, list[str]] = {b.id: [] for b in graph.blocks}
+    for edge in graph.edges:
+        incoming[edge.target].append(edge.id)
+        outgoing[edge.source].append(edge.id)
+
+    operations: list[Instruction] = []
+    links: dict[str, _SourceLink] = {}
+    for i, block in enumerate(graph.blocks):
+        edges = tuple(incoming[block.id])
+        for j, op in enumerate(block.operations):
+            key = f"/blocks/{i}/operations/{j}"
+            number = None
+            if op[0] in ("measure", "X", "CZ", "ShiftPhase", "Play"):
+                number = len(operations)
+                operations.append(op)
+            links[key] = _SourceLink(block.id, key, number, edges)
+        key = f"/blocks/{i}/terminator"
+        links[key] = _SourceLink(block.id, key, None, tuple(outgoing[block.id]))
+    return tuple(operations), _MappingProxyType(links)
 
 
 def parse_graph(

@@ -86,6 +86,7 @@ L3 的内部控制流图位于 ``core/program/``。
 ``core/program/flow.py`` 检查变量取值。它还根据测量结果追踪取值。
 ``codec/graph.py`` 从 OpenQASM 3 子集读取内部图。
 它也能读取原图文档。文档和已有图共用取值检查。
+同一模块的 ``graph_payload`` 从原图生成 L4 操作表和来源表。
 图入口测试见 ``tests/m8/test_origin.py``。
 
 ``src/qaiji/core/_codec.py`` 是 L1、L0、P、T 层与 ``core/loop.py`` 共用的私有模块，提供编码原语与严格 JSON 解析。

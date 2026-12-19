@@ -1552,9 +1552,155 @@ def _check_combined_loops(graph, names):
     assert list(map(repr, actual)) == list(map(repr, combined))
 
 
+def _check_bindings(read, raw, names, frontend, monkeypatch):
+    b, e, a, j = raw.blocks
+    names.update(
+        {
+            "a": "root",
+            "alpha": "root",
+            "zero": "root",
+            "p": "pair",
+            "q": "pair",
+            "s": "pair",
+            "t": "pair",
+            "i": "root",
+            "k": "root",
+        }
+    )
+    args = (("s", "t"), ("zero", "alpha"), ("alpha", "zero"), ("a", "p"), ("q", "p"), ("b", "t"))
+    updated = replace(
+        raw,
+        blocks=(
+            replace(b, parameters=("s", "t")),
+            replace(e, parameters=("alpha", "zero")),
+            replace(a, parameters=("p", "q")),
+            replace(j, parameters=("i", "k")),
+        ),
+        edges=tuple(
+            replace(edge, args=values) for edge, values in zip(raw.edges, args, strict=True)
+        ),
+        variables=tuple((key, "bit") for key in names),
+    )
+    assert a.region == "pair" and a.operations[-1] == ("measure", 0, "a")
+    assert e.operations == (("measure", 1, "位"),)
+    assert updated.edges[1].id == "EA" and args[1] == ("zero", "alpha")
+    initial = {"alpha": 1, "zero": 0}
+    forwarded = []
+    original = frontend.check_values
+
+    def observe(graph, *, declarations=None, entry_values=None):
+        forwarded.append(repr((declarations, entry_values)))
+        return original(graph, declarations=declarations, entry_values=entry_values)
+
+    monkeypatch.setattr(frontend, "check_values", observe)
+    expected = [repr((names, initial))]
+    graph = read(updated, names, entry_values=initial)
+    assert forwarded == expected
+    with pytest.raises(GraphError) as caught:
+        read(updated, names, entry_values={**initial, "bad": 1})
+    assert (caught.value.code, caught.value.location) == ("undefined_value", "entry.bad")
+    visits = trace_values(graph, (0, 1, 1, 0), declarations=names, entry_values=initial)
+    actual = (
+        [(v.block, v.incoming, v.parameters) for v in visits],
+        tuple(e.args for e in graph.edges),
+    )
+    route = [
+        ("E", None, (1, 0)),
+        ("A", "EA", (0, 1)),
+        ("B", "AB", (1, 0)),
+        ("A", "BA", (1, 0)),
+        ("J", "AJ", (0, 1)),
+    ]
+    assert repr(actual) == repr((route, args))
+
+
+def _check_payload(read, raw, names, frontend, source):
+    from dataclasses import asdict
+
+    from qaiji.core.program.graph_codec import SourceLink
+
+    b, e, a, j = raw.blocks
+    names["flag"] = "root"
+    raw = replace(raw, variables=(*raw.variables, ("flag", "bit")))
+    e = replace(e, operations=(*e.operations, ("assign", "flag", 0)))
+    raw = replace(
+        raw, blocks=(b, e, a, j), edges=(replace(raw.edges[0], id="回边"), *raw.edges[1:])
+    )
+    assert [block.id for block in raw.blocks] == list("BEAJ")
+    assert raw.edges[0].target == "A" and raw.edges[0].id == "回边"
+    assert semantic_id(raw) == semantic_id(
+        replace(raw, edges=(replace(raw.edges[0], id="BA"), *raw.edges[1:]))
+    )
+    document = json.loads(json.dumps(asdict(raw)))
+    table, links = frontend.graph_payload(read(raw, names))
+    expected = (
+        ("ShiftPhase", 1, 0.25),
+        ("measure", 0, "b"),
+        ("measure", 1, "位"),
+        ("X", 0),
+        ("measure", 0, "a"),
+        ("CZ", 0, 1),
+    )
+    assert repr(table) == repr(expected)
+    with pytest.raises(TypeError):
+        links["other"] = None
+    # 按原表手列入边和出边。赋值不占量子操作号。
+    positions = [
+        ("B", (0, 1), ("EB", "AB"), ("回边", "BJ")),
+        ("E", (2, None), (), ("EA", "EB")),
+        ("A", (3, 4), ("回边", "EA"), ("AJ", "AB")),
+        ("J", (5,), ("AJ", "BJ"), ()),
+    ]
+    reference = {}
+    for block_index, (name, indices, incoming, outgoing) in enumerate(positions):
+        for i, op in enumerate(indices):
+            key = f"/blocks/{block_index}/operations/{i}"
+            reference[key] = SourceLink(name, key, op, incoming)
+        key = f"/blocks/{block_index}/terminator"
+        reference[key] = SourceLink(name, key, None, outgoing)
+    resolved = []
+    for link in links.values():
+        node = document
+        for part in link.position.split("/")[1:]:
+            node = node[int(part)] if isinstance(node, list) else node[part]
+        resolved.append(node)
+    targets = [
+        list(expected[0]),
+        list(expected[1]),
+        ["branch", "b"],
+        list(expected[2]),
+        ["assign", "flag", 0],
+        ["branch", "位"],
+        ["X", 0],
+        ["measure", 0, "a"],
+        ["branch", "a"],
+        ["CZ", 0, 1],
+        ["return", []],
+    ]
+    assert repr((dict(links), resolved)) == repr((reference, targets))
+
+    if source == "api":
+        from qaiji.core.classical_expr import FixedType
+        from qaiji.core.program.call import FunctionSpec
+
+        spec = FunctionSpec(131, "版", (0,), FixedType(16, 12), 2000)
+        graph = frontend.build_graph(
+            _frame_graph(1, False),
+            entry_values={"round": 0},
+            functions={"decode": spec},
+            version="版",
+        )
+        ops, sites = frontend.graph_payload(graph)
+        frame = (("measure", 0, "a"), ("ShiftPhase", "d1", ("delta_var", 2)), ("Play", "d1"))
+        refs = [site.operation for site in sites.values()]
+        assert repr((ops, refs)) == repr(
+            (frame, [0, None, None, 1, 2, None, None, None, None, None])
+        )
+
+
 @pytest.mark.parametrize("source", ["api", "document"])
-@pytest.mark.parametrize("case", ["paths", "layout", "combined", "scope"])
-def test_origin_02(case, source):
+@pytest.mark.parametrize("case", ["paths", "layout", "combined", "scope", "bindings", "payload"])
+def test_origin_02(case, source, monkeypatch):
     from dataclasses import asdict
 
     from qaiji.codec import graph as frontend
@@ -1568,12 +1714,22 @@ def test_origin_02(case, source):
     assert set(raw.regions[1].entries) == {"A", "B"}
     assert list(raw.regions[1].exits) == plan["region"]["exits"]
 
-    def read(declarations):
+    def read_graph(raw, declarations, **options):
         if source == "api":
-            return frontend.build_graph(raw, declarations=declarations)
+            return frontend.build_graph(raw, declarations=declarations, **options)
         # 不调用产品编码器。保留原始块、边和变量的声明顺序。
         document = json.dumps({"version": "qaiji.cfg/1", **asdict(raw)}, ensure_ascii=False)
-        return frontend.parse_graph_document(document.encode(), declarations=declarations)
+        return frontend.parse_graph_document(
+            document.encode(), declarations=declarations, **options
+        )
+
+    if case == "bindings":
+        return _check_bindings(read_graph, raw, names, frontend, monkeypatch)
+    if case == "payload":
+        return _check_payload(read_graph, raw, names, frontend, source)
+
+    def read(declarations):
+        return read_graph(raw, declarations)
 
     graph = read(names)
     if case == "paths":
