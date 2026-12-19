@@ -208,10 +208,16 @@ def load_wire(
         entries.append((row, cursor))
         cursor += size
 
-    if cursor + 32 != len(data):
-        raise WireError("The slice length is incorrect.", min(len(data), cursor + 32))
-    if not intact:
-        raise WireError("The slice digest is incorrect.", cursor)
+    if cursor + 32 != len(data) or not intact:
+        # 末段之后只能有摘要。即使多余载荷带有新摘要，也从段尾开始比较。
+        expected_digest = sha256(memoryview(data)[:cursor]).digest()
+        offset = cursor
+        for actual, expected_byte in zip(memoryview(data)[cursor:], expected_digest, strict=False):
+            if actual != expected_byte:
+                break
+            offset += 1
+        field = "length" if cursor + 32 != len(data) else "digest"
+        raise WireError(f"The slice {field} is incorrect.", offset)
     return tuple(_read_samples(data, row, start) for row, start in entries)
 
 
