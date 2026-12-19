@@ -9,7 +9,14 @@ import pytest
 
 from qaiji.core.classical_expr import BitType, FixedType, TimeType
 from qaiji.core.program import graph_codec
-from qaiji.core.program.call import ExternCall, FunctionSpec, bind_calls, check_result
+from qaiji.core.program.call import (
+    BoundCall,
+    CallMeasurements,
+    ExternCall,
+    FunctionSpec,
+    bind_calls,
+    check_result,
+)
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Region
 from qaiji.core.program.flow import (
     MeasurementSlots,
@@ -1289,6 +1296,123 @@ def _words():
     ] * 4 + [-32768, 32767] + ["result_range"] * 3
 
 
+class _RequestSlots(MeasurementSlots):
+    def __init__(self):
+        super().__init__()
+        self.reads = []
+
+    def read(self, handle, **kwargs):
+        self.reads.append((handle.slot, kwargs["at_ns"]))
+        return super().read(handle, **kwargs)
+
+
+def _request_inputs(order=(1, 0)):
+    slots = _RequestSlots()
+    inputs = CallMeasurements(slots)
+    values = {
+        name: inputs.measure(
+            name, slot, bit, acquisition=name, path=("X",), visit=5, valid_time=ready
+        )
+        for name, slot, bit, ready in (("a", order[1], 0, 19), ("z", order[0], 1, 11))
+    }
+    assert tuple(values) == ("a", "z") and _CALL[2] == ("z", "a")
+    return slots, inputs, values
+
+
+def _invoke_id(inputs, values, at=20, bound=None):
+    if bound is None:
+        bound = BoundCall(*_bind(_CALL)[0])
+    try:
+        return inputs.request(bound, values, at_ns=at)
+    except GraphError as exc:
+        return exc.code, exc.location
+
+
+def _literal_argument():
+    _, inputs, values = _request_inputs()
+    return _invoke_id(inputs, dict(values, z=1)), ("extern_argument", "K.args[0]")
+
+
+def _assigned_argument():
+    slots, inputs, values = _request_inputs()
+    copied = slots.read(values["a"], acquisition="a", path=("X",), visit=5, at_ns=20)
+    assert type(copied) is int and copied == 0
+    return _invoke_id(inputs, dict(values, a=copied)), ("extern_argument", "K.args[1]")
+
+
+def _foreign_arguments():
+    _, inputs, values = _request_inputs()
+    _, _, other = _request_inputs()
+    assert values["z"] == other["z"] and values["z"] is not other["z"]
+    swapped = {"a": values["z"], "z": values["a"]}
+    return [
+        _invoke_id(inputs, dict(values, z=other["z"])),
+        _invoke_id(inputs, swapped),
+        _invoke_id(inputs, {"z": values["z"]}),
+    ], [("extern_argument", "K.args[0]")] * 2 + [("extern_argument", "K.args[1]")]
+
+
+def _previous_round():
+    slots, inputs, values = _request_inputs()
+    inputs.next_round()
+    result = [_invoke_id(inputs, values)]
+    values["z"] = inputs.measure("z", 1, 0, acquisition="m", path=("Y",), visit=6, valid_time=20)
+    assert slots.read(values["a"], acquisition="a", path=("X",), visit=5, at_ns=20) == 0
+    result.append(_invoke_id(inputs, values))
+    return result, [("extern_argument", "K.args[0]"), ("extern_argument", "K.args[1]")]
+
+
+def _expired_argument():
+    _, inputs, values = _request_inputs()
+    later = inputs.measure("m", 0, 1, acquisition="n", path=("X",), visit=6, valid_time=20)
+    assert later.slot == values["a"].slot and later.generation == 2
+    return _invoke_id(inputs, values), ("stale_result", "slots[0]")
+
+
+def _argument_order():
+    result = []
+    for order in ((0, 1), (1, 2)):
+        _, inputs, values = _request_inputs(order)
+        assert order != _DECODER.measurement_order
+        result.append(_invoke_id(inputs, values))
+    return result, [("extern_argument", "K.args[0]"), ("extern_argument", "K.args[1]")]
+
+
+def _argument_time():
+    _, inputs, values = _request_inputs()
+    assert (values["z"].valid_time, values["a"].valid_time) == (11, 19)
+    return [_invoke_id(inputs, values, t) for t in (18, 19, 20)], [
+        ("result_not_ready", "slots[0]"),
+        129,
+        129,
+    ]
+
+
+def _payload():
+    slots, inputs, values = _request_inputs()
+    ids = [_invoke_id(inputs, values, 88)]
+    values["a"] = inputs.measure("a", 0, 1, acquisition="a", path=("X",), visit=9, valid_time=88)
+    ids.append(_invoke_id(inputs, values, 88))
+    word = FunctionSpec(131, "rev7", (13,), _SIGNED, 0)
+    site = _bind(("call", 131, ("a",), 0, "s"), functions={131: word}, measurements={"a": 13})
+    assert site[0][2] == ExternCall(131, ("a",), "s", 0)
+    inputs.next_round()
+    for bit in (0, 1):
+        handle = inputs.measure(
+            "a", 13, bit, acquisition="乙", path=("L", "J"), visit=41, valid_time=7
+        )
+        ids.append(_invoke_id(inputs, {"a": handle}, 8, BoundCall(*site[0])))
+    value = slots.read(
+        handle, acquisition=handle.acquisition, path=handle.path, visit=handle.visit, at_ns=8
+    )
+    return (ids, slots.reads, tuple(handle), value), (
+        [129, 129, 131, 131],
+        [(1, 88), (0, 88)] * 2 + [(13, 8)] * 3,
+        (13, "乙", ("L", "J"), 41, 2, 7),
+        1,
+    )
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -1299,6 +1423,14 @@ def _words():
         pytest.param(_sites, id="sites"),
         pytest.param(_bits, id="bits"),
         pytest.param(_words, id="words"),
+        pytest.param(_literal_argument, id="literal"),
+        pytest.param(_assigned_argument, id="assigned"),
+        pytest.param(_foreign_arguments, id="foreign"),
+        pytest.param(_previous_round, id="round"),
+        pytest.param(_expired_argument, id="stale"),
+        pytest.param(_argument_order, id="order"),
+        pytest.param(_argument_time, id="early"),
+        pytest.param(_payload, id="payload"),
     ],
 )
 def test_values_03(case):

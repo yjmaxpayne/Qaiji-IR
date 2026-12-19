@@ -7,6 +7,7 @@ from typing import Any, NamedTuple
 
 from qaiji.core.classical_expr import BitType, FixedType
 from qaiji.core.program.cfg import ControlFlowGraph, GraphError
+from qaiji.core.program.flow import MeasurementSlots, ResultHandle
 
 type Position = tuple[str, int]
 
@@ -198,3 +199,72 @@ def bind_calls(
             found.append(BoundCall(position, key, call, spec))
     _require(len(sites) == len(found), "sites", len(found), len(sites))
     return tuple(found)
+
+
+class CallMeasurements:
+    """在一次执行中记录外部调用可用的测量。每轮开始时调用 next_round。"""
+
+    def __init__(self, slots: MeasurementSlots) -> None:
+        self._slots = slots
+        self._current: dict[str, ResultHandle] = {}
+
+    def next_round(self) -> None:
+        """清除上一轮的实参来源。保留槽表的代次。"""
+        self._current.clear()
+
+    def measure(
+        self,
+        name: str,
+        slot: int,
+        bit: int,
+        *,
+        acquisition: str,
+        path: tuple[str, ...],
+        visit: int,
+        valid_time: int,
+    ) -> ResultHandle:
+        """写入测量位。按变量名保存本轮的原句柄。
+
+        Args:
+            name: 该测量写入的变量名。
+            slot: 声明中的测量编号。
+            bit: 测量值。
+            acquisition: 采集标识。
+            path: 到达采集点的原始边序列。
+            visit: 采集点的访问序号。
+            valid_time: 结果开始有效的时刻，单位为 ns。
+        """
+        handle = self._slots.write(
+            slot, bit, acquisition=acquisition, path=path, visit=visit, valid_time=valid_time
+        )
+        self._current[name] = handle
+        return handle
+
+    def request(self, bound: BoundCall, arguments: Mapping[str, object], *, at_ns: int) -> int:
+        """检查实参来源和有效时刻。只返回请求中的函数编号。
+
+        Args:
+            bound: bind_calls 返回的静态调用。
+            arguments: 当前作用域内的变量值。直接测量保留原句柄。赋值只保留整数。
+            at_ns: 发出请求的时刻，单位为 ns。
+
+        Raises:
+            GraphError: 来源或顺序不符、句柄过期或读取过早。
+        """
+        for index, name in enumerate(bound.call.args):
+            location = f"{bound.key}.args[{index}]"
+            handle = self._current.get(name)
+            if handle is None:
+                raise GraphError("extern_argument", location, "current measurement", name)
+            value = arguments.get(name)
+            _require(value is handle, location, handle, value)
+            slot = bound.function.measurement_order[index]
+            _require(handle.slot == slot, location, slot, handle.slot)
+            self._slots.read(
+                handle,
+                acquisition=handle.acquisition,
+                path=handle.path,
+                visit=handle.visit,
+                at_ns=at_ns,
+            )
+        return bound.call.function_id
