@@ -2,8 +2,15 @@ L1 脉冲接口
 ===========
 
 从 ``qaiji.core.pulse`` 显式导入。包根与 ``qaiji.core`` 不导出这些名称。
-本包只依赖标准库、``qaiji.exceptions``、``qaiji.core._codec``、经典表达式模块
-``qaiji.core.classical_expr`` 与 L2 原生调度层 ``qaiji.core.native``。
+公开入口导入的模块直接使用标准库和以下包外模块。
+
+1. ``qaiji.exceptions`` 和 ``qaiji.core._codec`` 提供异常与编解码工具。
+2. ``qaiji.core.classical_expr`` 定义经典表达式。
+3. ``qaiji.core.native`` 及其 ``model`` 模块提供 L2 原生调度类型。
+
+公开入口不导入以下两个私有模块。
+``_frames`` 在执行时从 ``qaiji.core.program.call`` 和 ``qaiji.core.program.cfg`` 导入类型。
+``_external`` 只在类型检查时从 ``qaiji.core.program.call`` 导入 ``BoundCall``。
 
 相关页面：层的角色、规则与边界见 :doc:`/core-concepts/pulse`。L2 输入见 :doc:`native`。
 L0 采样见 :doc:`waveform`。跨层不变量检查 ``check_invariants`` 见 :doc:`program`。

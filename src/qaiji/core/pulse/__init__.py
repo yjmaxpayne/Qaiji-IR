@@ -2,7 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """L1 脉冲层：不可修改的帧、端口与绝对时间指令，帧相位函数，严格编解码与内容身份。
 
-包根 ``qaiji`` 与 ``qaiji.core`` 不导出本包。只依赖标准库与本仓的 L2 原生层。
+包根 ``qaiji`` 与 ``qaiji.core`` 不导出本包。
+公开入口只导入本包的公开模块。这些模块直接使用标准库、
+``qaiji.exceptions``、``qaiji.core._codec``、``qaiji.core.classical_expr``
+和 ``qaiji.core.native`` 及其 ``model`` 模块。
+
+私有模块 ``_frames`` 在执行时从 ``qaiji.core.program.call`` 和
+``qaiji.core.program.cfg`` 导入类型。
+私有模块 ``_external`` 只在类型检查时从 ``qaiji.core.program.call`` 导入 ``BoundCall``。
 """
 
 from .check import FieldSpec, check_field_widths, check_pulse_program
