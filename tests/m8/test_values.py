@@ -513,6 +513,97 @@ def _codes():
             check(item, (high,), initial={"d": high})
 
 
+def _declaration_cases():
+    """每次只修改类型描述。入口和后继块只传值。"""
+    cases = (
+        ("fixed", "fixed(1,0,signed)", "fixed(0,0,signed)"),
+        ("clock", "time(33)", "time(0)"),
+        ("bit-form", "bit", "bit(1)"),
+        ("frac", "fixed(33,34,unsigned)", "fixed(33,-1,unsigned)"),
+        ("sign", "fixed(8,2,signed)", "fixed(8,2,other)"),
+    )
+    for prefix, analyze in (
+        ("bind", check_values),
+        ("defs", reaching_definitions),
+        ("trace", trace_values),
+    ):
+        for name, good, bad in cases:
+            yield pytest.param(
+                partial(_forward_type, analyze, good, bad), None, None, id=f"{prefix}-{name}"
+            )
+        yield pytest.param(partial(_other_types, analyze), None, None, id=f"{prefix}-others")
+
+
+def _declared(analyze, graph, expected, initial=None):
+    try:
+        if analyze is trace_values:
+            actual = list(analyze(graph, (1, 1), entry_values=initial))[-1].results
+        else:
+            actual = analyze(graph, entry_values=initial)
+    except GraphError as exc:
+        actual = exc.code, exc.location, exc.expected, exc.actual
+    if isinstance(actual, dict):
+        actual = dict(sorted(actual.items()))
+    assert repr(actual) == repr(expected)
+
+
+def _forward_type(analyze, good, bad):
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("K",)),),
+        (
+            Block("E", "root", ("m",), (), ("jump",)),
+            Block("K", "root", ("p",), (), ("return", ("p",))),
+        ),
+        (Edge("EK", "E", "K", None, ("m",)),),
+        (("word", good),),
+        (("m", "word"), ("p", "word")),
+        ("word",),
+    )
+    source = frozenset({("E", None, "m")})
+    valid = {
+        check_values: {"EK": (("p", "m"),)},
+        reaching_definitions: {"E": {"m": source}, "K": {"p": source}},
+        trace_values: (0,),
+    }
+    # 静态入口只读名称。即使值 2 越过位值上限，也应当接受合法声明。
+    initial = {"m": 0 if analyze is trace_values else 2}
+    _declared(analyze, graph, valid[analyze], initial)
+    error = (
+        ("merge_type", "entry.m", bad, 0)
+        if analyze is trace_values
+        else ("merge_type", "types.word", "classical type", bad)
+    )
+    _declared(analyze, replace(graph, types=(("word", bad),)), error, initial)
+
+
+def _other_types(analyze):
+    """检查未选分支与未引用类型。常量错误仍先于声明错误。"""
+    graph = _branch(params=(), args=(), types=(("q", "left"),), left=(("call", 7, (), 10, "q"),))
+    graph = replace(graph, types=(*graph.types, ("left", "time(1)"), ("spare", "bit")))
+    valid = {
+        check_values: dict.fromkeys(("E0", "E1", "FJ", "HJ", "I0", "I1", "LJ"), ()),
+        reaching_definitions: {key: {} for key in ("E", "F", "H", "I", "J", "L")},
+        trace_values: (),
+    }
+    _declared(analyze, graph, valid[analyze])
+    for key in ("left", "spare"):
+        kinds = dict(graph.types)
+        kinds[key] = "time(00)"
+        broken = replace(graph, types=tuple(kinds.items()))
+        _declared(analyze, broken, ("merge_type", f"types.{key}", "classical type", "time(00)"))
+    first = replace(graph.blocks[0], operations=(("assign", "a", 3),))
+    _declared(
+        analyze,
+        replace(
+            graph,
+            blocks=(first, *graph.blocks[1:]),
+            types=(*graph.types[:-1], ("spare", "time(00)")),
+        ),
+        ("merge_type", _SITE + "[2]", "bit", 3),
+    )
+
+
 def _static_operand_cases():
     """对两个静态入口分别检查合法图与单项错误。"""
 
@@ -601,6 +692,7 @@ def _static_operand(analyze, valid, invalid, initial, error):
     ("valid", "invalid", "diagnostic"),
     [
         *_static_operand_cases(),
+        *_declaration_cases(),
         pytest.param(_swap, None, None, id="swap"),
         pytest.param(_nested, None, None, id="nested"),
         pytest.param(_flat, None, None, id="flat"),

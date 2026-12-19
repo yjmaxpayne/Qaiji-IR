@@ -71,6 +71,17 @@ def check_values(
     Raises:
         GraphError: 变量缺少定义、越过声明区域或类型不符。
     """
+    bindings = _bindings(graph, declarations, entry_values)
+    _check_types(graph)
+    return bindings
+
+
+def _bindings(
+    graph: ControlFlowGraph,
+    declarations: Mapping[str, str] | None,
+    entry_values: Mapping[str, int] | None,
+) -> dict[str, tuple[tuple[str, str], ...]]:
+    """先检查定义、作用域与常量。入口值由执行路径检查。"""
     parents = {r.id: r.parent for r in graph.regions}
     types = dict(graph.types)
     variables = dict(graph.variables)
@@ -272,21 +283,35 @@ class ValueVisit(NamedTuple):
     results: tuple[int, ...]
 
 
+def _value_type(kind: str) -> BitType | FixedType | TimeType:
+    """解析声明。检查位宽时不构造常量或计算码值范围。"""
+    if kind == "bit":
+        return BitType()
+    if fixed := re.fullmatch(r"fixed\(([0-9]+),([0-9]+),(signed|unsigned)\)", kind):
+        width, frac, sign = fixed.groups()
+        return FixedType(int(width), int(frac), sign == "signed")
+    if time := re.fullmatch(r"time\(([0-9]+)\)", kind):
+        return TimeType(int(time[1]))
+    raise ValueError(kind)
+
+
+def _check_types(graph: ControlFlowGraph) -> None:
+    """检查全部声明，包括只在边上传递的字。"""
+    for key, kind in graph.types:
+        try:
+            _value_type(kind)
+        except (ClassicalTypeError, ValueError) as exc:
+            raise GraphError("merge_type", f"types.{key}", "classical type", kind) from exc
+
+
 def _code(value: object, kind: str, location: str) -> int:
     """用经典常量的范围检查验证存储码。"""
     if type(value) is not int:
         raise GraphError("merge_type", location, kind, value)
     try:
-        if kind == "bit":
-            return Const(value, BitType()).value
-        if fixed := re.fullmatch(r"fixed\(([0-9]+),([0-9]+),(signed|unsigned)\)", kind):
-            width, frac, sign = fixed.groups()
-            return Const(value, FixedType(int(width), int(frac), sign == "signed")).value
-        if time := re.fullmatch(r"time\(([0-9]+)\)", kind):
-            return Const(value, TimeType(int(time[1]))).value
+        return Const(value, _value_type(kind)).value
     except (ClassicalTypeError, ValueError) as exc:
         raise GraphError("merge_type", location, kind, value) from exc
-    raise GraphError("merge_type", location, kind, value)
 
 
 def _check_operands(graph: ControlFlowGraph, kinds: dict[str, str]) -> None:
@@ -331,13 +356,15 @@ def trace_values(
     Raises:
         GraphError: 定义、类型或作用域错误，测量缺失或过期，或操作不受支持。
     """
-    bindings = check_values(graph, declarations=declarations, entry_values=entry_values)
+    bindings = _bindings(graph, declarations, entry_values)
     types = dict(graph.types)
     kinds = {name: types[key] for name, key in graph.variables}
     initial = {
         name: _code(value, kinds[name], f"entry.{name}")
         for name, value in (entry_values or {}).items()
     }
+    # 保留入口码的诊断位置和顺序，再检查其余声明。
+    _check_types(graph)
     blocks = {b.id: b for b in graph.blocks}
     edges: dict[tuple[str, int | None], Edge] = {(e.source, e.label): e for e in graph.edges}
     dom = _dominators(graph)
