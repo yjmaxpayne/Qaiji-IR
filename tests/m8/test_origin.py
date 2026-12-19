@@ -778,10 +778,190 @@ def _check_extern(frontend, case):
         assert site.function == table[("decode", "rotate")[index]]
 
 
+_DECISIONS = {
+    "decode_direct": ("r", "r", 1),
+    "decode_zero": ("r==0", ("eq", "r", 0), 0),
+    "decode_one": ("r==1", ("eq", "r", 1), 1),
+}
+_NESTING = {
+    "decode_inner": (1, "8:3"),
+    "decode_else": (0, "8:3"),
+    "decode_api_inner": (1, "blocks.I.terminator"),
+    "decode_api_else": (0, "blocks.I.terminator"),
+}
+_DECODER = "extern decode(bit) -> bit;\n"
+
+
+def _decision_pair(limit, expr, predicate, nested=None):
+    branch = f"if ({expr}) x q;"
+    call = ("ExternCall", "decode", ("m",), 2000, "r")
+    step = (("increment", "round", "next_round"), ("below", "next_round", limit, "more"))
+    blocks = [
+        Block("E", "root", ("round",), (("measure", 0, "m"), call), ("branch", predicate)),
+        Block("X", "root", (), (("X", 0),), ("jump",)),
+        Block("N", "root", (), step, ("branch", "more")),
+        Block("J", "root", (), (), ("return", ())),
+    ]
+    edges = [
+        Edge("N1", "N", "E", 1, ("next_round",)),
+        Edge("N0", "N", "J", 0),
+        Edge("XN", "X", "N", None),
+        Edge("E0", "E", "N", 0),
+        Edge("E1", "E", "X", 1),
+    ]
+    if nested is not None:
+        prefix = "if (r) " if nested else "if (r) {} else "
+        branch = prefix + "{\n  if (m) x q;\n}"
+        blocks.append(Block("I", "root", (), (), ("branch", "m")))
+        edges[3:] = [
+            Edge("E0", "E", "N" if nested else "I", 0),
+            Edge("E1", "E", "I" if nested else "N", 1),
+            Edge("I0", "I", "N", 0),
+            Edge("I1", "I", "X", 1),
+        ]
+    source = (
+        _HEADER
+        + _DECODER
+        + "qubit q; bit m; bit r;\n"
+        + f"for int i in [0:{limit - 1}] {{\n"
+        + "m = measure q; r = decode(m);\n"
+        + branch
+        + "\n}"
+    )
+    graph = ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        tuple(blocks),
+        tuple(edges),
+        (("word", "fixed(16,0,signed)"), ("bit", "bit")),
+        (("round", "word"), ("m", "bit"), ("r", "bit"), ("next_round", "word"), ("more", "bit")),
+    )
+    return source, graph
+
+
+def _visit_decisions(graph, sites, limit, expected_bit, names, ids):
+    from qaiji.core.program.call import CallExecution, CallMeasurements
+    from qaiji.core.program.flow import MeasurementSlots
+    from qaiji.core.pulse._frames import result_edge
+
+    entry, emit, count, exit_block = names
+    zero, one, jump, done, back = ids
+    blocks = {block.id: block for block in graph.blocks}
+    edges = {edge.id: edge for edge in graph.edges}
+    assert set(blocks) == set(names)
+    assert set(edges) == set(ids)
+    assert repr(edges[back].args) == "('next_round',)"
+    assert [(site.position, site.key) for site in sites] == [((entry, 1), entry + ":1")]
+    assert repr(blocks[entry].parameters) == "('round',)"
+    assert repr(blocks[count].operations) == repr(
+        (("increment", "round", "next_round"), ("below", "next_round", limit, "more"))
+    )
+    assert blocks[count].terminator == ("branch", "more")
+    assert blocks[exit_block].terminator == ("return", ())
+
+    records = tuple(itertools.product((0, 1), repeat=limit))
+    for measured, returned in itertools.product(records, repeat=2):
+        inputs = CallMeasurements(MeasurementSlots())
+        run = CallExecution(sites, inputs)
+        stream = iter((*returned, 9))
+        path = []
+        visits = pulses = 0
+        for index, bit in enumerate(measured):
+            if index:
+                run.next_round()
+            handle = inputs.measure(
+                "m", 0, bit, acquisition="读", path=tuple(path), visit=len(path), valid_time=3
+            )
+            event = run.issue((entry, 1), {"m": handle}, visit=len(path), at_ns=3)
+            assert event.bound.key == entry + ":1"
+            assert repr(event.round_index) == repr(index)
+            assert repr(event.visit) == repr(visits)
+            assert repr(handle.generation) == repr(index + 1)
+            result = run.consume(event, stream)
+            edge = result_edge(result, graph.edges, blocks[entry].terminator[1])
+            active = returned[index] == expected_bit
+            expected = Edge(one if active else zero, entry, emit if active else count, int(active))
+            assert repr(edge) == repr(expected), (measured, returned, index, path)
+            assert repr(result.value) == repr(returned[index])
+            path.append(edge.id)
+            target = blocks[edge.target]
+            pulses += target.operations.count(("X", 0))
+            assert pulses == returned[: index + 1].count(expected_bit)
+            if target.id == emit:
+                assert repr(target.operations) == "(('X', 0),)"
+                assert repr(edges[jump]) == repr(Edge(jump, emit, count, None))
+                path.append(jump)
+            last = index + 1 == limit
+            step = edges[done if last else back]
+            assert (step.source, step.label, step.target) == (
+                count,
+                int(not last),
+                exit_block if last else entry,
+            )
+            path.append(step.id)
+            visits += 2 + int(active)
+        assert list(stream) == [9]
+
+
+def _check_decision(frontend, case):
+    from qaiji.core.classical_expr import BitType
+    from qaiji.core.program.call import FunctionSpec
+
+    spec = FunctionSpec(129, "版", (0,), BitType(), 2000)
+    options = {"functions": {"decode": spec}, "version": "版"}
+    initial = {"round": 0}
+    if case == "unused_decoder":
+        source, expected = _loop_pair(3, nested=True)
+        parsed = frontend.parse_graph(source.replace(_HEADER, _HEADER + _DECODER), **options)
+        assert canonical_bytes(parsed) == canonical_bytes(expected)
+        return
+    if case in _NESTING:
+        arm, location = _NESTING[case]
+        source, graph = _decision_pair(2, "r", "r", arm)
+        with pytest.raises(GraphError) as caught:
+            if case.startswith("decode_api_"):
+                frontend.build_graph(graph, entry_values=initial, **options)
+            else:
+                frontend.parse_graph(source, **options)
+        error = caught.value
+        assert (error.code, error.location) == ("unsupported_combination", location)
+        assert (error.expected, error.actual) == ("single condition with extern", "nested if")
+        return
+    expr, predicate, bit = _DECISIONS[case]
+    for limit in (1, 2, 3):
+        source, graph = _decision_pair(limit, expr, predicate)
+        parsed = frontend.parse_graph(source, **options)
+        built = frontend.build_graph(graph, entry_values=initial, **options)
+        assert built is graph
+        # 规范图以直接判断为基准。等于零时交换条件块的两条边。
+        _, direct = _decision_pair(limit, "r", "r")
+        if bit == 0:
+            direct = replace(
+                direct,
+                edges=tuple(
+                    replace(edge, label=1 - edge.label) if edge.source == "E" else edge
+                    for edge in direct.edges
+                ),
+            )
+        for item, names, ids in (
+            (parsed, ("b0", "b2", "b1", "b3"), ("e2", "e0", "e1", "e3", "e4")),
+            (built, ("E", "X", "N", "J"), ("E0", "E1", "XN", "N0", "N1")),
+        ):
+            assert repr(item.blocks[0].terminator) == repr(("branch", predicate))
+            sites = frontend.bind_graph_calls(item, **options)
+            _visit_decisions(item, sites, limit, bit, names, ids)
+            assert repr(sites[0].function) == repr(spec)
+            assert canonical_bytes(item) == canonical_bytes(direct)
+            assert semantic_id(item) == semantic_id(direct)
+
+
 @pytest.mark.parametrize(
     "case",
     [
         *_WHILE_CASES,
+        *_DECISIONS,
+        *_NESTING,
+        "unused_decoder",
         *_CALL_CASES,
         "legacy",
         "comment",
@@ -822,7 +1002,9 @@ def test_origin_01(case):
     from qaiji.codec import qasm3
 
     parse = frontend.parse_graph
-    if case in _CALL_CASES:
+    if case in _DECISIONS or case in _NESTING or case == "unused_decoder":
+        _check_decision(frontend, case)
+    elif case in _CALL_CASES:
         _check_extern(frontend, case)
     elif case in _WHILE_CASES:
         _check_measured(frontend, case)

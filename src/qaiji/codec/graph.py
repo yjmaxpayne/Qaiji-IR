@@ -74,6 +74,44 @@ def bind_graph_calls(
     )
 
 
+def _check_call_branches(graph: ControlFlowGraph) -> None:
+    """拒收外部调用与嵌套条件的组合。循环计数不构成一层条件。"""
+    successors: dict[str, list[str]] = {b.id: [] for b in graph.blocks}
+    for edge in graph.edges:
+        successors[edge.source].append(edge.target)
+
+    def arm(start: str, stop: str) -> set[str]:
+        # 回访分支块后就进入新一轮。此时不能再沿另一个分支前进。
+        seen = {stop}
+        pending = [start]
+        while pending:
+            key = pending.pop()
+            if key not in seen:
+                seen.add(key)
+                pending.extend(successors[key])
+        return seen
+
+    conditions = []
+    for block in graph.blocks:
+        match block.terminator:
+            case ("branch", condition):
+                counters = [op[-1] for op in block.operations if op[0] == "below"]
+                if condition not in counters:
+                    conditions.append(block.id)
+    for outer in conditions:
+        left, right = successors[outer]
+        # 两臂均可到达的块位于汇合处或其后。
+        separate = arm(left, outer) ^ arm(right, outer)
+        for inner in conditions:
+            if inner in separate:
+                raise GraphError(
+                    "unsupported_combination",
+                    f"blocks.{inner}.terminator",
+                    "single condition with extern",
+                    "nested if",
+                )
+
+
 def build_graph(
     graph: ControlFlowGraph,
     *,
@@ -95,10 +133,12 @@ def build_graph(
         通过静态检查的输入图。
 
     Raises:
-        GraphError: 变量未定义、越域或类型不匹配。
+        GraphError: 变量未定义、越域、类型不匹配，或图内的外部调用与嵌套条件组合。
     """
-    bind_graph_calls(graph, functions=functions, version=version)
+    sites = bind_graph_calls(graph, functions=functions, version=version)
     check_values(graph, declarations=declarations, entry_values=entry_values)
+    if sites:
+        _check_call_branches(graph)
     return graph
 
 
@@ -113,6 +153,7 @@ def parse_graph(
     首个执行语句可用单层 for。循环区间使用整数常量。循环体可用条件 break 收尾。
     入口形参依次为从零开始的轮号和可选的上轮条件位。首轮不读取上轮的位。
     追踪时按形参名提供初值。
+    外部调用可返回一位，用于直接判断或等值判断。含外部调用的图不支持嵌套条件。
     测量控制的 while 使用一次首测。循环体执行 X 后复测同一位。图返回最后的测量位。
 
     Args:
@@ -178,6 +219,7 @@ class _Reader:
         self.bits: dict[str, int | None] = {}
         self.used: dict[str, set[int]] = {}
         self.blocks: list[Block] = []
+        self.branch_locations: dict[str, str] = {}
         self.edges: list[Edge] = []
         self.pending: list[Instruction] = []
         self.current = "b0"
@@ -219,13 +261,19 @@ class _Reader:
             tuple(variables),
             ("bit",) if self.results else (),
         )
-        return build_graph(
-            graph,
-            declarations={name: "root" for name, _ in variables},
-            entry_values=dict.fromkeys(graph.blocks[0].parameters, 0),
-            functions=self.functions,
-            version=self.version,
-        )
+        try:
+            return build_graph(
+                graph,
+                declarations={name: "root" for name, _ in variables},
+                entry_values=dict.fromkeys(graph.blocks[0].parameters, 0),
+                functions=self.functions,
+                version=self.version,
+            )
+        except GraphError as exc:
+            if exc.code != "unsupported_combination":
+                raise
+            location = self.branch_locations[exc.location]
+            raise GraphError(exc.code, location, exc.expected, exc.actual) from exc
 
     def _ordered_names(self) -> list[str]:
         # 按声明和原始下标排列。宽数组只物化显式引用的元素。
@@ -462,12 +510,16 @@ class _Reader:
         self.loop_inputs = ((index, "word"),)
         self.loop_outputs = ((successor, "word"), (more, "bit"))
         args: tuple[str, ...] = (successor,)
-        check = self._new_block()
+        # 调用后的条件若在循环末尾，直接在汇合块计数。保留跳过 X 的原边。
+        share_join = (
+            test is None
+            and not self.pending
+            and any(op[0] == "ExternCall" for block in self.blocks for op in block.operations)
+        )
+        check = self.current if share_join else self._new_block()
         exit_block = self._new_block()
-        if test is None:
-            self._end(("jump",))
-            self._connect(self.current, check, None)
-        else:
+        if test is not None:
+            self.branch_locations[f"blocks.{self.current}.terminator"] = _at(test)
             condition = self._condition(test)
             bit = condition[1] if isinstance(condition, tuple) else condition
             assert isinstance(bit, str)
@@ -476,6 +528,9 @@ class _Reader:
             self._end(("branch", condition))
             self._connect(self.current, check, 0)
             self._connect(self.current, exit_block, 1)
+        elif not share_join:
+            self._end(("jump",))
+            self._connect(self.current, check, None)
         parameters = tuple(key for key, _ in self.loop_inputs)
         self.blocks[0] = replace(self.blocks[0], parameters=parameters)
         self.current = check
@@ -616,6 +671,7 @@ class _Reader:
 
     def _branch(self, node: ast.BranchingStatement, tail: str | None = None) -> None:
         start = self.current
+        self.branch_locations[f"blocks.{start}.terminator"] = _at(node)
         self._end(("branch", self._condition(node)))
         join = tail or self._new_block()
         offset = len(self.edges)
