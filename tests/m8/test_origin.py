@@ -474,9 +474,147 @@ def _check_rounds(frontend, case):
             assert canonical_bytes(item) == canonical_bytes(manual)
 
 
+_WHILE_HEADER = _HEADER + "qubit[3] q; bit m; bit n;\n"
+_FIRST = "m = measure q[0];\n"
+_REPEAT = "while (m) { x q[0]; m = measure q[0]; }"
+_WHILE_ERRORS = {
+    "prelude": ("m = 0; " + _FIRST + _REPEAT, "5:1"),
+    "absent": (_REPEAT, "4:1"),
+    "unmeasured": ("m = 1;\n" + _REPEAT, "5:1"),
+    "other": ("n = measure q[0];\n" + _REPEAT, "5:1"),
+    "trailing": (_FIRST + _REPEAT + " x q[0];", "5:1"),
+    "in_branch": (_FIRST + "if(m) {\n" + _FIRST + _REPEAT + " }", "7:1"),
+    "in_for": ("for int i in [0:1] {\n" + _FIRST + _REPEAT + " }", "6:1"),
+    "no_repeat": (_FIRST + "while(m) x q[0];", "5:1"),
+    "extra": (_FIRST + _REPEAT[:-1] + "m = measure q[0]; }", "5:1"),
+    "target": (_FIRST + "while(m) { x q[0];\nn = measure q[0]; }", "6:1"),
+    "gate": (_FIRST + "while(m) {\ncz q[0], q[1]; m = measure q[0]; }", "6:1"),
+    "marked_x": (_FIRST + "while(m) {\n@skip\nx q[0]; m = measure q[0]; }", "6:1"),
+    "marked_bit": (_FIRST + "while(m) { x q[0];\n@skip\nm = measure q[0]; }", "6:1"),
+    "literal": (_FIRST + "while(m) { x q[0]; m = 0; }", "5:1"),
+}
+
+
+_WHILE_CASES = (
+    *(f"reject_{key}" for key in _WHILE_ERRORS),
+    "until_one",
+    "until_zero",
+    "paths",
+    "static",
+    "continuous",
+    "missing_measure",
+)
+
+
+def _measured_graph():
+    return ControlFlowGraph(
+        "E",
+        (Region("root", None, ("E",), ("J",)),),
+        (
+            Block("E", "root", (), (("measure", 0, "位"),), ("branch", "位")),
+            Block("X", "root", (), (("X", 0), ("measure", 0, "位")), ("branch", "位")),
+            Block("J", "root", (), (), ("return", ("位",))),
+        ),
+        (
+            Edge("E0", "E", "J", 0),
+            Edge("E1", "E", "X", 1),
+            Edge("X0", "X", "J", 0),
+            Edge("X1", "X", "X", 1),
+        ),
+        (("bit", "bit"),),
+        (("位", "bit"),),
+        ("bit",),
+    )
+
+
+def _check_measured(frontend, case):
+    parse = frontend.parse_graph
+    if case.startswith("reject_"):
+        key = case.removeprefix("reject_")
+        body, position = _WHILE_ERRORS[key]
+        with pytest.raises(GraphError) as caught:
+            parse(_WHILE_HEADER + body)
+        error = caught.value
+        code = "undefined_value" if key == "other" else "unsupported_loop"
+        assert (error.code, error.location) == (code, position)
+        assert error.actual != error.expected
+        return
+    if case in ("until_one", "until_zero"):
+        bit = int(case == "until_one")
+        source = _HEADER + "qubit[3] q; bit[4] z; z[2] = measure q[2];\n"
+        graph = parse(source + f"while(z[2] == {bit}) {{ x q[1]; z[2] = measure q[0]; }}")
+        start, repeat, end = graph.blocks
+        assert start.operations == (("measure", 2, "z[2]"),)
+        assert repeat.operations == (("X", 1), ("measure", 0, "z[2]"))
+        assert start.terminator == repeat.terminator == ("branch", ("eq", "z[2]", bit))
+        assert end.terminator == ("return", ("z[2]",))
+        assert graph.result_signature == ("bit",)
+        visits = list(itertools.islice(trace_values(graph, [bit, 1 - bit, bit]), 3))
+        assert [v.block for v in visits] == [start.id, repeat.id, end.id]
+        assert repr(visits[-1].results) == repr((1 - bit,))
+        return
+    source = _HEADER + "qubit q; bit 位; 位 = measure q; while(位) { x q; 位 = measure q; }"
+    manual = _measured_graph()
+    fixture = json.loads((Path(__file__).parent / "fixtures/graphs.json").read_text())["programs"][
+        "S7"
+    ]
+    for item in (parse(source), frontend.build_graph(manual)):
+        if case == "static":
+            assert sum(op[0] == "X" for b in item.blocks for op in b.operations) == 1
+            assert len(item.blocks) == 3 and len(item.edges) == 4
+            assert canonical_bytes(item) == canonical_bytes(manual)
+            continue
+        if case == "missing_measure":
+            visits = trace_values(item, [1])
+            assert next(visits).cursor == 1
+            with pytest.raises(GraphError) as caught:
+                next(visits)
+            assert (caught.value.code, caught.value.location) == (
+                "undefined_value",
+                "measurements[1]",
+            )
+            continue
+        start, repeat, end = item.blocks
+        names = {start.id: "E", repeat.id: "X", end.id: "J"}
+        if case == "continuous":
+            for path in fixture["prefixes"]:
+                visits = list(itertools.islice(trace_values(item, itertools.repeat(1)), len(path)))
+                assert "".join(names[v.block] for v in visits) == path
+                assert [v.cursor for v in visits] == list(range(1, len(path) + 1))
+            continue
+        paths = [*fixture["paths"], ["110", "110", "EXXJ"]]
+        assert [len(p[0]) - 1 for p in paths] == [0, 1, 7, 17, 2]
+        for bits, labels, path in paths:
+            # 独立沿原边读取固定记录。再检查取值器实际选择的边。
+            cursor = item.entry
+            blocks = {b.id: b for b in item.blocks}
+            for index, bit in enumerate(map(int, bits)):
+                current = blocks[cursor]
+                if index == 0:
+                    assert current.operations == (("measure", 0, "位"),)
+                else:
+                    assert current.operations == (("X", 0), ("measure", 0, "位"))
+                assert current.terminator == ("branch", "位")
+                cursor = next(e.target for e in item.edges if e.source == cursor and e.label == bit)
+                assert names[cursor] == path[index + 1]
+            assert blocks[cursor].terminator == ("return", ("位",))
+            stream = iter([*map(int, bits), 1])
+            visits = list(itertools.islice(trace_values(item, stream), len(path)))
+            assert [v.cursor for v in visits] == [*range(1, len(bits) + 1), len(bits)]
+            assert "".join(names[v.block] for v in visits) == path
+            assert visits[-1].results == (0,) and list(stream) == [1]
+            edges = {e.id: e for e in item.edges}
+            actual = [edges[v.incoming] for v in visits[1:]]
+            assert repr([edge.label for edge in actual]) == repr(list(map(int, labels)))
+            assert [names[edge.source] for edge in actual] == list(path[:-1])
+            assert [names[edge.target] for edge in actual] == list(path[1:])
+        assert semantic_id(item) == semantic_id(manual)
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        *_WHILE_CASES,
         "legacy",
         "comment",
         "polarity",
@@ -516,7 +654,9 @@ def test_origin_01(case):
     from qaiji.codec import qasm3
 
     parse = frontend.parse_graph
-    if case in _LOOP_ERRORS or case in (
+    if case in _WHILE_CASES:
+        _check_measured(frontend, case)
+    elif case in _LOOP_ERRORS or case in (
         "rounds",
         "resume",
         "alias",

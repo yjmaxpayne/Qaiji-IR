@@ -1,6 +1,6 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""将位测量、赋值、嵌套条件和有界循环转成控制流图。保留原始谓词和边。"""
+"""将位测量、赋值、嵌套条件和循环转成控制流图。保留原始谓词和边。"""
 
 from __future__ import annotations
 
@@ -41,11 +41,12 @@ def build_graph(
 
 
 def parse_graph(src: str) -> ControlFlowGraph:
-    """读取 OpenQASM 3 子集。支持位测量、位赋值、嵌套条件、有界循环、X 和 CZ。
+    """读取 OpenQASM 3 子集。支持位测量、位赋值、嵌套条件、循环、X 和 CZ。
 
     首个执行语句可用单层 for。循环区间使用整数常量。循环体可用条件 break 收尾。
     入口形参依次为从零开始的轮号和可选的上轮条件位。首轮不读取上轮的位。
     追踪时按形参名提供初值。
+    测量控制的 while 使用一次首测。循环体执行 X 后复测同一位。图返回最后的测量位。
 
     Args:
         src: 含版本头的源码。量子位和位可按字面下标寻址。
@@ -110,6 +111,7 @@ class _Reader:
         # 每次写入和逻辑汇合各有独立标记。两个逻辑汇合可以共用一个图块。
         self.definitions: dict[str, object] = {}
         self.parameters: tuple[str, ...] = ()
+        self.results: tuple[str, ...] = ()
         self.serial = 0
         self.counter: str | None = None
         self.loop_inputs: tuple[tuple[str, str], ...] = ()
@@ -117,7 +119,7 @@ class _Reader:
 
     def read(self, program: ast.Program) -> ControlFlowGraph:
         self._statements(program.statements)
-        self._end(("return", ()))
+        self._end(("return", self.results))
         variables = tuple((key, "bit") for key in self._ordered_names())
         types: tuple[tuple[str, str], ...] = (
             (("bit", "bit"),) if self.bits or self.loop_inputs else ()
@@ -132,6 +134,7 @@ class _Reader:
             tuple(self.edges),
             types,
             tuple(variables),
+            ("bit",) if self.results else (),
         )
         return build_graph(
             graph,
@@ -187,6 +190,15 @@ class _Reader:
                         value = self._read_bit(node, rhs)
                     self.pending.append(("assign", destination, value))
                     self.definitions[destination] = object()
+                case ast.WhileLoop():
+                    if self.counter is not None or self.blocks or i + 1 != len(body):
+                        raise GraphError(
+                            "unsupported_loop",
+                            _at(node),
+                            "one final while after measurement",
+                            "mixed loop",
+                        )
+                    self._measured(node)
                 case ast.ForInLoop():
                     self._counted(node)
                 case ast.BranchingStatement():
@@ -199,6 +211,51 @@ class _Reader:
         if tail is not None:
             self._end(("jump",))
             self._connect(self.current, tail, None)
+
+    def _measured(self, node: ast.WhileLoop) -> None:
+        # 首测和复测各自判定下一条边。返回值引用退出前的最后一次测量。
+        match self.pending:
+            case [("measure", _, str(bit))]:
+                pass
+            case _:
+                raise GraphError(
+                    "unsupported_loop", _at(node), "one initial measurement", self.pending
+                )
+        condition = self._condition(node)
+        match node.block:
+            case [
+                gate,
+                ast.QuantumMeasurementStatement(
+                    measure=ast.QuantumMeasurement(qubit=ref)
+                ) as measurement,
+            ]:
+                pass
+            case _:
+                raise GraphError("unsupported_loop", _at(node), "X then measurement", node.block)
+        for statement in node.block:
+            if statement.annotations:
+                raise GraphError(
+                    "unsupported_loop", _at(statement), "no annotation", statement.annotations
+                )
+        operation = self._gate(gate)
+        if operation[0] != "X":
+            raise GraphError("unsupported_loop", _at(gate), "X", operation[0])
+        target = self._bit(measurement, measurement.target)
+        if target != bit:
+            raise GraphError("unsupported_loop", _at(measurement), bit, target)
+        slot = self._qubit(measurement, ref)
+        repeat = self._new_block()
+        exit_block = self._new_block()
+        self._end(("branch", condition))
+        self._connect(self.current, exit_block, 0)
+        self._connect(self.current, repeat, 1)
+        self.current = repeat
+        self.pending.extend((operation, ("measure", slot, target)))
+        self._end(("branch", condition))
+        self._connect(repeat, exit_block, 0)
+        self._connect(repeat, repeat, 1)
+        self.current = exit_block
+        self.results = (bit,)
 
     def _counted(self, node: ast.ForInLoop) -> None:
         if self.counter is not None or self.blocks or self.pending:
@@ -375,8 +432,8 @@ class _Reader:
                 return ("CZ", control, target)
         raise GraphError("unsupported_statement", _at(node), "X or CZ gate", node)
 
-    def _condition(self, node: ast.BranchingStatement) -> object:
-        expr = node.condition
+    def _condition(self, node: ast.BranchingStatement | ast.WhileLoop) -> object:
+        expr = node.while_condition if isinstance(node, ast.WhileLoop) else node.condition
         if isinstance(expr, ast.BinaryExpression):
             if (
                 expr.op == ast.BinaryOperator["=="]
