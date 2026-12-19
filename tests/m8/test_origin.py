@@ -1406,3 +1406,183 @@ def test_origin_01(case):
         if case in ("syntax", "ending", "lexer"):
             assert error.expected == "OpenQASM 3"
             assert error.actual == {"syntax": "<EOF>", "ending": "%", "lexer": "☃"}[case]
+
+
+def _alternating_graph(case):
+    # 声明次序与规范次序不同。首测、左臂和右臂各写自己的位。
+    blocks = (
+        Block("B", "pair", (), (("ShiftPhase", 1, 0.25), ("measure", 0, "b")), ("branch", "b")),
+        Block("E", "root", (), (("measure", 1, "位"),), ("branch", "位")),
+        Block("A", "pair", (), (("X", 0), ("measure", 0, "a")), ("branch", "a")),
+        Block("J", "root", (), (("CZ", 0, 1),), ("return", ())),
+    )
+    edges = (
+        Edge("BA", "B", "A", 1),
+        Edge("EA", "E", "A", 0),
+        Edge("EB", "E", "B", 1),
+        Edge("AJ", "A", "J", 0),
+        Edge("AB", "A", "B", 1),
+        Edge("BJ", "B", "J", 0),
+    )
+    names = {"位": "root", "a": "pair", "b": "pair"}
+    entry = "E"
+    if case == "combined":
+        entry = "W"
+        names["r"] = "root"
+        blocks += (Block("W", "root", (), (("measure", 2, "r"),), ("branch", "r")),)
+        edges += (Edge("WW", "W", "W", 1), Edge("WE", "W", "E", 0))
+    entries = ("B", "A") if case == "layout" else ("A", "B")
+    graph = ControlFlowGraph(
+        entry,
+        (Region("root", None, (entry,), ("J",)), Region("pair", "root", entries, ("AJ", "BJ"))),
+        blocks,
+        edges,
+        (("bit", "bit"),),
+        tuple((name, "bit") for name in names),
+    )
+    return graph, names
+
+
+def _check_alternating_layout(graph):
+    # 按入口和 0、1 分支手列规范编号。区域出口使用边号。
+    expected = {
+        "version": "qaiji.cfg/1",
+        "entry": 0,
+        "regions": [[None, [0], [3]], [0, [1, 2], [2, 4]]],
+        "types": ["bit"],
+        "variables": [["位", 0], ["a", 0], ["b", 0]],
+        "blocks": [
+            [0, [], [["measure", 1, 0]], ["branch", 0]],
+            [1, [], [["X", 0], ["measure", 0, 1]], ["branch", 1]],
+            [1, [], [["ShiftPhase", 1, "3fd0000000000000"], ["measure", 0, 2]], ["branch", 2]],
+            [0, [], [["CZ", 0, 1]], ["return", []]],
+        ],
+        "edges": [
+            [0, 1, 0, []],
+            [0, 2, 1, []],
+            [1, 3, 0, []],
+            [1, 2, 1, []],
+            [2, 3, 0, []],
+            [2, 1, 1, []],
+        ],
+        "result_signature": [],
+    }
+    actual = (
+        len(graph.blocks),
+        [b.id for b in graph.blocks],
+        [e.id for e in graph.edges],
+        graph.variables,
+        graph.regions,
+        canonical_bytes(graph),
+    )
+    layout = (
+        4,
+        list("BEAJ"),
+        ["BA", "EA", "EB", "AJ", "AB", "BJ"],
+        (("位", "bit"), ("a", "bit"), ("b", "bit")),
+        (Region("root", None, ("E",), ("J",)), Region("pair", "root", ("B", "A"), ("AJ", "BJ"))),
+        json.dumps(expected, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode(),
+    )
+    assert list(map(repr, actual)) == list(map(repr, layout))
+
+
+def _check_alternating_paths(graph, names, plan):
+    operations = {
+        "E": (("measure", 1, "位"),),
+        "A": (("X", 0), ("measure", 0, "a")),
+        "B": (("ShiftPhase", 1, 0.25), ("measure", 0, "b")),
+        "J": (("CZ", 0, 1),),
+    }
+    blocks = {b.id: b for b in graph.blocks}
+    paths = {bits: path for bits, labels, path in plan["paths"]}
+    assert paths == {
+        "00": "EAJ",
+        "10": "EBJ",
+        "0110": "EABAJ",
+        "1110": "EBABJ",
+        "11111110": "EBABABABJ",
+    }
+    assert plan["prefixes"] == ["E" + "BA" * 4, "E" + "BA" * 9]
+    # 固定前缀还包含下一次访问。分别检查窗口终点和完整前缀。
+    samples = [(bits, paths[bits]) for bits in ("10", "00", "1110", "0110", "11111110")]
+    for prefix in plan["prefixes"]:
+        samples.extend(("1" * len(path), path) for path in (prefix[:-1], prefix))
+    for bits, path in samples:
+        stream = itertools.chain(map(int, bits), itertools.repeat(1))
+        visits = trace_values(graph, stream, declarations=names)
+        actual = [
+            (v.incoming, v.block, v.cursor, blocks[v.block].operations, blocks[v.block].terminator)
+            for v in itertools.islice(visits, len(path))
+        ]
+        expected = [
+            (
+                path[i - 1 : i + 1] if i else None,
+                key,
+                min(i + 1, len(bits)),
+                operations[key],
+                ("return", ()) if key == "J" else ("branch", operations[key][-1][2]),
+            )
+            for i, key in enumerate(path)
+        ]
+        assert list(map(repr, actual)) == list(map(repr, expected)), bits
+
+
+def _check_combined_loops(graph, names):
+    stream = itertools.chain(map(int, "1101110"), itertools.repeat(1))
+    visits = trace_values(graph, stream, declarations=names)
+    actual = (
+        [(e.id, e.target) for e in graph.edges],
+        sorted(sorted(component) for component in graph.cyclic_components()),
+        [(v.block, v.incoming, v.cursor) for v in itertools.islice(visits, 8)],
+    )
+    combined = (
+        [(key, key[1]) for key in ("BA", "EA", "EB", "AJ", "AB", "BJ", "WW", "WE")],
+        [["A", "B"], ["W"]],
+        [
+            ("W", None, 1),
+            ("W", "WW", 2),
+            ("W", "WW", 3),
+            ("E", "WE", 4),
+            ("B", "EB", 5),
+            ("A", "BA", 6),
+            ("B", "AB", 7),
+            ("J", "BJ", 7),
+        ],
+    )
+    assert list(map(repr, actual)) == list(map(repr, combined))
+
+
+@pytest.mark.parametrize("source", ["api", "document"])
+@pytest.mark.parametrize("case", ["paths", "layout", "combined", "scope"])
+def test_origin_02(case, source):
+    from dataclasses import asdict
+
+    from qaiji.codec import graph as frontend
+
+    plan = json.loads((Path(__file__).parent / "fixtures/graphs.json").read_text())["programs"][
+        "S8"
+    ]
+    raw, names = _alternating_graph(case)
+    assert [b.id for b in raw.blocks[:4]] == list("BEAJ")
+    assert [e.target for e in raw.edges if e.source == "E"] == plan["region"]["entries"]
+    assert set(raw.regions[1].entries) == {"A", "B"}
+    assert list(raw.regions[1].exits) == plan["region"]["exits"]
+
+    def read(declarations):
+        if source == "api":
+            return frontend.build_graph(raw, declarations=declarations)
+        # 不调用产品编码器。保留原始块、边和变量的声明顺序。
+        document = json.dumps({"version": "qaiji.cfg/1", **asdict(raw)}, ensure_ascii=False)
+        return frontend.parse_graph_document(document.encode(), declarations=declarations)
+
+    graph = read(names)
+    if case == "paths":
+        _check_alternating_paths(graph, names, plan)
+    elif case == "layout":
+        _check_alternating_layout(graph)
+    elif case == "combined":
+        _check_combined_loops(graph, names)
+    else:
+        with pytest.raises(GraphError) as caught:
+            read({"位": "root", "a": "pair"})
+        assert (caught.value.code, caught.value.location) == ("scope_escape", "declarations.b")

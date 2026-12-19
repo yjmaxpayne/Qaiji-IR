@@ -17,6 +17,7 @@ from qaiji.core.classical_expr import BitType, FixedType
 from qaiji.core.program.call import BoundCall, FunctionSpec, _check_table, bind_calls
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Instruction, Region
 from qaiji.core.program.flow import _target, check_values
+from qaiji.core.program.graph_codec import load_graph as _load_graph
 
 
 def bind_graph_calls(
@@ -188,6 +189,26 @@ def build_graph(
     if sites:
         _check_call_branches(graph)
     return graph
+
+
+def parse_graph_document(
+    data: bytes,
+    *,
+    declarations: Mapping[str, str] | None = None,
+) -> ControlFlowGraph:
+    """读取原图文档。按构造入口的规则检查取值。
+
+    Args:
+        data: 保留原始标识和表序的 qaiji.cfg/1 文档。文档使用 UTF-8 编码。
+        declarations: 从变量名到声明区域的映射。单区域图可省略。
+
+    Returns:
+        通过静态检查的原图。此入口不展开循环。
+
+    Raises:
+        GraphError: 文档、图结构或取值无效。
+    """
+    return build_graph(_load_graph(data), declarations=declarations)
 
 
 def parse_graph(
