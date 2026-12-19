@@ -3,10 +3,12 @@
 """检查变量定义、入边传值和测量句柄。"""
 
 from dataclasses import replace
+from hashlib import sha256
 from itertools import islice, product
 
 import pytest
 
+from _pulse_fixtures import lower_to_l1, play, program, schedule, shift
 from qaiji.core.classical_expr import BitType, FixedType, FprocRegister, TimeType
 from qaiji.core.program import graph_codec
 from qaiji.core.program.call import (
@@ -25,7 +27,17 @@ from qaiji.core.program.flow import (
     reaching_definitions,
     trace_values,
 )
-from qaiji.core.pulse import PulseContractError, ReadFproc
+from qaiji.core.pulse import (
+    ClassicalSection,
+    DynamicParam,
+    PulseContractError,
+    ReadFproc,
+    ShiftPhase,
+    check_pulse_program,
+    dump_pulse_program,
+    frame_phase,
+    load_pulse_program,
+)
 from qaiji.core.pulse._external import CallDependency, external_read
 
 _WORD = "fixed(16,0,signed)"
@@ -1774,6 +1786,76 @@ def _pulse_missing_source():
     return None, expected
 
 
+def _phase_program(*items, extra=(), **changes):
+    section = ClassicalSection(
+        vars=(("r", FixedType(17, 17, False)), *extra),
+        ops=(),
+        tracked_frames=(("d0", "r"),),
+        predicates=(),
+    )
+    return program(items, classical=section, schema="qaiji.pulse/0.2", **changes)
+
+
+def _increment(name="r", frame="d0", **changes):
+    return ShiftPhase(frame=frame, at_ns=3, source=9, origin="gate", delta_var=name, **changes)
+
+
+def _phase_play(frame):
+    dynamic = DynamicParam(field="amplitude", var="幅")
+    emitted = play(frame=frame, start_ns=3, dynamic=dynamic)
+    _phase_program(_increment(), emitted, extra=(("幅", FixedType(8, 7, True)),))
+    return emitted.dynamic.var
+
+
+def _old_phase(classical):
+    builder = _phase_program if classical else program
+    item = shift(delta_rad=-0.375, at_ns=3, source=9)
+    return builder(item) if classical else builder((item,))
+
+
+def _old_bytes():
+    # e465e0a 的规范字节。两个版本都含非零增量和来源。
+    return tuple(sha256(dump_pulse_program(_old_phase(v))).hexdigest() for v in (False, True))
+
+
+def _phase_wire(classical=True, both=False):
+    key = b'"delta_rad":"bfd8000000000000"'
+    replacement = (key + b"," if both else b"") + b'"delta_var":"r"'
+    return dump_pulse_program(_old_phase(classical)).replace(key, replacement)
+
+
+def _phase_decode():
+    item = load_pulse_program(_phase_wire()).instructions[0]
+    return item.delta_var, item.delta_rad, item.source
+
+
+def _static_phase():
+    emitted = play(start_ns=5, phase_rad=0.125)
+    ir = _phase_program(shift(delta_rad=-0.375), _increment(), emitted)
+    return frame_phase(ir, emitted)
+
+
+def _phase_schedule():
+    native = schedule("rz(0.7) q[0];")
+    original = lower_to_l1(native)
+    item = replace(original.instructions[0], delta_rad=None, delta_var="r")
+    ir = _phase_program(
+        item, source_schedule_ref=original.source_schedule_ref, end_ns=native.end_ns
+    )
+    return check_pulse_program(ir, native)
+
+
+def _phase_case(name, probe, expected):
+    def run():
+        try:
+            return probe(), expected
+        except PulseContractError as exc:
+            error = exc.diagnostics[0]
+            return (error.code, error.path), expected
+
+    return pytest.param(run, id=name)
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -1781,9 +1863,62 @@ def _pulse_missing_source():
         pytest.param(_pulse_registers, id="register"),
         pytest.param(_pulse_metadata, id="metadata"),
         pytest.param(_pulse_missing_source, id="source"),
+        _phase_case("both", lambda: _increment(delta_rad=0.0), ("DYNAMIC_PARAM", "/delta_var")),
+        _phase_case("neither", lambda: _increment(None), ("DYNAMIC_PARAM", "/delta_var")),
+        _phase_case(
+            "untracked",
+            lambda: _phase_program(_increment(frame="d1")),
+            ("DYNAMIC_PARAM", "/instructions/0/delta_var"),
+        ),
+        _phase_case(
+            "conflict",
+            lambda: _phase_play("d0"),
+            ("dynamic_operand_conflict", "/instructions/1/dynamic"),
+        ),
+        _phase_case(
+            "old-bytes",
+            _old_bytes,
+            (
+                "b90ca33eceefcccac8ab3df2e6db379fdf822ef5670488f47246385614bae824",
+                "7d1f1ce6612b035df986bbc8b474a77818611501394b55a3da51f65ecd43622c",
+            ),
+        ),
+        _phase_case(
+            "variable", lambda: dump_pulse_program(_phase_program(_increment())), _phase_wire()
+        ),
+        _phase_case("text", lambda: _increment(""), ("TEXT", "/delta_var")),
+        _phase_case(
+            "missing",
+            lambda: _phase_program(_increment("z")),
+            ("UNDECLARED_VAR", "/instructions/0/delta_var"),
+        ),
+        _phase_case(
+            "time",
+            lambda: _phase_program(_increment("t"), extra=(("t", TimeType(16)),)),
+            ("CLASSICAL_TYPE", "/instructions/0/delta_var"),
+        ),
+        _phase_case(
+            "legacy", lambda: load_pulse_program(_phase_wire(False)), ("KEYS", "/instructions/0")
+        ),
+        _phase_case(
+            "wire", lambda: load_pulse_program(_phase_wire(both=True)), ("KEYS", "/instructions/0")
+        ),
+        _phase_case("static", _static_phase, -0.25),
+        _phase_case("schedule", _phase_schedule, ("SHIFT_DELTA", "/instructions/0/delta_rad")),
+        _phase_case("separate", lambda: _phase_play("d1"), "幅"),
+        _phase_case(
+            "used",
+            lambda: (
+                _phase_program(_increment("位"), extra=(("位", BitType()),))
+                .instructions[0]
+                .delta_var
+            ),
+            "位",
+        ),
+        _phase_case("decode", _phase_decode, ("r", None, 9)),
     ],
 )
 def test_values_04(case):
-    """检查外部读取的调用依赖、寄存器、时间和目标。"""
+    """检查外部读取、相位增量和动态操作数。"""
     actual, expected = case()
     assert repr(actual) == repr(expected)

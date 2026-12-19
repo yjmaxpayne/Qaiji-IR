@@ -23,6 +23,7 @@ from qaiji.core.classical_expr import (
     Const,
     FprocRegister,
     Not,
+    TimeType,
     Var,
     type_of,
 )
@@ -194,20 +195,32 @@ class Play:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ShiftPhase:
-    """零时长的帧相位增量。``gate`` 来自 L2 的 Z、RZ，``correction`` 来自两比特门。"""
+    """零时长的帧相位增量。
+
+    只指定一项。``delta_rad`` 给出常量弧度。``delta_var`` 引用追踪帧上的增量变量。
+    ``gate`` 来自 L2 的 Z、RZ。``correction`` 来自两比特门。
+    """
 
     frame: str
     at_ns: int
-    delta_rad: float
+    delta_rad: float | None = None
     origin: Literal["gate", "correction"]
     condition_id: str | None = None
     source: int | None = None
+    delta_var: str | None = None
     __hash__: ClassVar[Any] = None
 
     def __post_init__(self) -> None:
         _text(self.frame, "/frame")
         _int(self.at_ns, "/at_ns", 0, "TIME")
-        _set(self, "delta_rad", _real(self.delta_rad, "/delta_rad"))
+        if self.delta_rad is not None:
+            if self.delta_var is not None:
+                _fail("DYNAMIC_PARAM", "/delta_var", "Specify only one phase increment.")
+            _set(self, "delta_rad", _real(self.delta_rad, "/delta_rad"))
+        elif self.delta_var is None:
+            _fail("DYNAMIC_PARAM", "/delta_var", "Specify a phase increment.")
+        else:
+            _text(self.delta_var, "/delta_var")
         _choice(self.origin, _ORIGINS, "/origin", "ORIGIN")
         _optional(self.condition_id, _text, "/condition_id")
         _optional(self.source, lambda value, path: _int(value, path, 0), "/source")
@@ -600,6 +613,29 @@ def _check_instructions(
         previous = key
 
 
+def _check_variable_shifts(
+    items: tuple[Any, ...],
+    types: Mapping[str, ClassicalType],
+    tracked: set[str],
+    used: set[str],
+) -> set[str]:
+    """检查变量增量。返回使用变量增量的帧。"""
+    frames: set[str] = set()
+    names = set(types)
+    for index, item in enumerate(items):
+        if type(item) is not ShiftPhase or item.delta_var is None:
+            continue
+        path = f"/instructions/{index}/delta_var"
+        if item.frame not in tracked:
+            _fail("DYNAMIC_PARAM", path, "A variable increment requires a tracked frame.")
+        _declared(item.delta_var, names, path)
+        if isinstance(types[item.delta_var], TimeType):
+            _fail("CLASSICAL_TYPE", path, "Use a bit or fixed-point phase increment.")
+        used.add(item.delta_var)
+        frames.add(item.frame)
+    return frames
+
+
 def _check_classical(
     section: Any,
     items: tuple[Any, ...],
@@ -609,16 +645,20 @@ def _check_classical(
     """检查经典段与指令、帧、条件、采集事件之间的引用，以及变量是否都被引用。"""
     if section is not None and type(section) is not ClassicalSection:
         _fail("TYPE", "/classical", "Expected ClassicalSection.")
-    names = {name for name, _ in section.vars} if section is not None else set()
+    types = dict(section.vars) if section is not None else {}
+    names = set(types)
     used: set[str] = set()
     tracked = {frame for frame, _ in section.tracked_frames} if section is not None else set()
+    variable_frames = _check_variable_shifts(items, types, tracked, used)
     events = {item.event_id for item in items if type(item) is Acquire}
     for index, item in enumerate(items):
         if type(item) is not Play or item.dynamic is None:
             continue
         path = f"/instructions/{index}/dynamic"
         _declared(item.dynamic.var, names, path + "/var")
-        if item.frame in tracked:
+        if item.frame in variable_frames:
+            _fail("dynamic_operand_conflict", path, "The frame supplies a dynamic phase.")
+        elif item.frame in tracked:
             _fail("DYNAMIC_PARAM", path, "Plays on tracked frames take no dynamic parameter.")
         used.add(item.dynamic.var)
     if section is None:
@@ -661,7 +701,12 @@ def _check_condition_phase(
     )
     sums: dict[tuple[str, str], list[float]] = {}
     for item in items:
-        if type(item) is ShiftPhase and item.condition_id is not None and item.frame not in tracked:
+        if (
+            type(item) is ShiftPhase
+            and item.delta_rad is not None
+            and item.condition_id is not None
+            and item.frame not in tracked
+        ):
             sums.setdefault((item.condition_id, item.frame), []).append(item.delta_rad)
     for index, (cid, _, _) in enumerate(conditions):
         for (condition, frame), deltas in sorted(sums.items()):

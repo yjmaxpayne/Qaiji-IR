@@ -64,7 +64,7 @@ def check_pulse_program(program: PulseProgramIR, schedule: NativeScheduleIR) -> 
     2. ``instructions`` 中的每条记录落在对应 L2 操作的时间内，条件与该操作相同。``Acquire``
        对应其测量事件的操作，其余记录对应 ``source`` 指向的操作。
     3. 来源：``Play`` 只来自 RX90、CZ、MEASURE。``origin="gate"`` 的 ``ShiftPhase`` 只来自
-       Z、RZ，时刻等于操作起点，增量与 −θ 按 ``phases_equal`` 相等（Z 取 θ = π）。
+       Z、RZ，时刻等于操作起点，常量增量与 −θ 按 ``phases_equal`` 相等（Z 取 θ = π）。
        ``origin="correction"`` 的 ``ShiftPhase`` 只来自 CZ，帧在 CZ 的比特上。
     4. 目标：RX90 的 ``Play`` 在本比特的驱动帧上，MEASURE 的在本比特的读出帧上，CZ 的在
        flux 类帧上且帧的比特属于 CZ，或在目标恰为 CZ 比特对的两体驱动帧上。
@@ -329,7 +329,7 @@ def _check_records(
             if item.at_ns != op.start_ns:
                 _mismatch("TIME", path, "Gate ShiftPhase must occur at the operation start.")
             theta = math.pi if op.kind == "Z" else op.params[0]
-            if not phases_equal(item.delta_rad, -theta):
+            if item.delta_rad is None or not phases_equal(item.delta_rad, -theta):
                 _mismatch("SHIFT_DELTA", path + "/delta_rad", "Expected delta_rad = -theta.")
             shifts.setdefault(item.source, set()).add(item.frame)
         elif op.kind != "CZ":

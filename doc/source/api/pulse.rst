@@ -66,7 +66,7 @@ L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多�
 
 ``frame_phase(program, play)`` 返回 ``play`` 的静态相位：帧初相、同一帧上
 ``at_ns <= play.start_ns`` 的 ``ShiftPhase`` 增量与 ``play.phase_rad`` 之和，单位 rad，不取模。
-追踪帧只累加没有 ``condition_id`` 的增量，其他帧累加全部增量。
+追踪帧只累加无条件常量。其他帧累加全部常量。
 ``carrier_phase(program, play, t_ns)`` 返回绝对时刻 ``t_ns`` 的静态载波相位
 ``2π·f·t·1e-9 + 静态相位``。两个函数都不读取运行时的变量。
 在追踪帧上，实际发出的相位是静态相位加 2π 乘以帧变量，按 2π 取模。
@@ -106,7 +106,7 @@ L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多�
    * - ``Play``
      - ``frame``, ``start_ns``, ``duration_ns``, ``envelope``, ``amplitude``, ``phase_rad``, ``condition_id``, ``source``, ``dynamic``
    * - ``ShiftPhase``
-     - ``frame``, ``at_ns``, ``delta_rad``, ``origin``, ``condition_id``, ``source``
+     - ``frame``, ``at_ns``, ``delta_rad``, ``origin``, ``condition_id``, ``source``, ``delta_var``
    * - ``Acquire``
      - ``port``, ``start_ns``, ``duration_ns``, ``event_id``, ``condition_id``
    * - ``PulseProgramIR``
@@ -132,12 +132,22 @@ L1 不能把多次测量合成一个字。所以谓词或赋值按名读取多�
 其他值的诊断码为 ``DYNAMIC_PARAM``。
 ``ShiftPhase.origin`` 取 ``gate``\ （来自 Z 或 RZ）或 ``correction``\ （来自 CZ）。
 
+``ShiftPhase`` 必须指定一个增量。常量用 ``delta_rad``，单位为弧度。
+只有追踪帧能用 ``delta_var`` 引用已声明的位变量或定点变量。
+定点变量的单位为圈。静态 Z 或 RZ 的调度检查要求常量。
+两种格式的常量记录都只写 ``delta_rad``。
+``qaiji.pulse/0.2`` 的变量记录用 ``delta_var`` 替换该字段。
+
 构造时还检查经典段的引用与条件区间的相位：
+
+* 帧使用变量增量时，同帧的 ``Play`` 不得再带动态参数。
+  冲突时，诊断码为 ``dynamic_operand_conflict``。
 
 * ``ReadFproc`` 读取 ``measurement`` 寄存器时，``key`` 须是某条 ``Acquire`` 的 ``event_id``，
   否则诊断码为 ``FPROC_SOURCE``。
-* 每个声明的变量须出现在动态参数、经典操作（目标或表达式）、追踪帧或谓词绑定中，
-  否则诊断码为 ``UNUSED_VAR``。
+* 程序必须引用每个声明的变量。引用可以来自动态参数或变量增量。
+  经典操作、追踪帧和谓词绑定也可引用变量。
+  变量没有引用时，诊断码为 ``UNUSED_VAR``。
 * 每个条件区间内，未追踪帧上条件 ``ShiftPhase`` 的增量之和按 2π 取模须为 0，
   否则诊断码为 ``CONDITION_PHASE``。追踪帧上的条件增量加到帧变量，不受此限。
 
