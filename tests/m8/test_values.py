@@ -7,7 +7,7 @@ from itertools import islice, product
 
 import pytest
 
-from qaiji.core.classical_expr import BitType, FixedType, TimeType
+from qaiji.core.classical_expr import BitType, FixedType, FprocRegister, TimeType
 from qaiji.core.program import graph_codec
 from qaiji.core.program.call import (
     BoundCall,
@@ -25,6 +25,8 @@ from qaiji.core.program.flow import (
     reaching_definitions,
     trace_values,
 )
+from qaiji.core.pulse import PulseContractError, ReadFproc
+from qaiji.core.pulse._external import CallDependency, external_read
 
 _WORD = "fixed(16,0,signed)"
 _TWO = "fixed(16,2,signed)"
@@ -1709,5 +1711,79 @@ def _observed(case):
 )
 def test_values_03(case):
     """检查外部函数声明、静态调用点和返回值。"""
+    actual, expected = case()
+    assert repr(actual) == repr(expected)
+
+
+def _pulse_bindings():
+    word = FunctionSpec(131, "rev7", (0,), _SIGNED, 0)
+    second = ("call", "符号", ("a",), 0, "s")
+    bound = _bind(
+        _CALL,
+        second,
+        functions={129: _DECODER, "符号": word},
+        sites={("E", 3): "译码", ("E", 2): "K"},
+    )
+    bit, fixed = (BoundCall(*b) for b in bound)
+    assert (bit.key, bit.call.function_id, bit.call.result) == ("K", 129, "r")
+    assert (fixed.key, fixed.call.function_id, fixed.call.result) == ("译码", 131, "s")
+    assert bit.position == ("E", 2) and fixed.position == ("E", 3)
+    assert bit.function.latency_bound_ns == 2000 and fixed.function.latency_bound_ns == 0
+    assert bit.function.result_type == BitType() and fixed.function.result_type == FixedType(16, 12)
+    return bit, fixed
+
+
+def _pulse_reads():
+    bit, fixed = _pulse_bindings()
+    return (
+        external_read(bit, source=3, at_ns=1000),
+        external_read(fixed, source=0, at_ns=17),
+    )
+
+
+def _pulse_dependencies():
+    bit, fixed = _pulse_bindings()
+    return [r.dependency for r in _pulse_reads()], [
+        CallDependency(3, bit),
+        CallDependency(0, fixed),
+    ]
+
+
+def _pulse_registers():
+    return [r.operation for r in _pulse_reads()], [
+        ReadFproc(at_ns=1000, dest="r", fproc=FprocRegister("extern", "K"), source=3),
+        ReadFproc(at_ns=17, dest="s", fproc=FprocRegister("extern", "译码"), source=0),
+    ]
+
+
+def _pulse_metadata():
+    return [(r.latency_bound_ns, r.result_type, r.target) for r in _pulse_reads()], [
+        (2000, BitType(), "r"),
+        (0, FixedType(16, 12, True), "s"),
+    ]
+
+
+def _pulse_missing_source():
+    bit, _ = _pulse_bindings()
+    expected = ("INTEGER", "/source")
+    try:
+        external_read(bit, source=None, at_ns=1000)
+    except PulseContractError as exc:
+        diagnostic = exc.diagnostics[0]
+        return (diagnostic.code, diagnostic.path), expected
+    return None, expected
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(_pulse_dependencies, id="dependency"),
+        pytest.param(_pulse_registers, id="register"),
+        pytest.param(_pulse_metadata, id="metadata"),
+        pytest.param(_pulse_missing_source, id="source"),
+    ],
+)
+def test_values_04(case):
+    """检查外部读取的调用依赖、寄存器、时间和目标。"""
     actual, expected = case()
     assert repr(actual) == repr(expected)
