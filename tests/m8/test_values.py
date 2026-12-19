@@ -1654,6 +1654,26 @@ def _round_calls():
     return actual, [first, [0, 1, 9], first, second, [1, 9], first, second, ("解", 2, 5, 1, 3), [9]]
 
 
+def _roll_rejections():
+    for time, expected in (
+        (33, ("extern_argument", "K.args[0]")),
+        (18, ("result_not_ready", "slots[0]")),
+    ):
+        _, run, inputs, args = _live()
+        run.next_round()
+        visit = 1
+        if time == 18:
+            args["m"] = inputs.measure(
+                "m", 0, 1, acquisition="乙", path=("E1",), visit=2, valid_time=19
+            )
+            visit = 3
+        result = _diagnose(run.issue, _L, args, visit=visit, at_ns=time)
+        yield (time, result), (time, expected)
+        if time == 18:
+            retry = run.issue(_L, args, visit=3, at_ns=19)
+            yield retry.function_id, 129
+
+
 def _call_roll():
     _, run, inputs, args = _live()
     run.next_round()
@@ -1705,6 +1725,32 @@ def _replicas():
     ), ([(3, True, True, -7), (0, True, True, -7)], [-3, 5, 6], [("invalid_shape", "core")] * 2)
 
 
+def _rejected_consumptions():
+    for source in ("unstarted", "foreign", "duplicate", "previous"):
+        _, run, inputs, args = _live()
+        one = run.issue(_L, args, visit=3, at_ns=20)
+        stream = iter([1, 0, 4])
+        request = one
+        if source == "unstarted":
+            run = _live()[1]
+        elif source == "foreign":
+            _, other, _, values = _live()
+            request = other.issue(_L, values, visit=3, at_ns=20)
+            assert request == one and request is not one
+        else:
+            yield run.consume(one, stream).value, 1
+            if source == "previous":
+                run.next_round()
+                args["m"] = inputs.measure(
+                    "m", 0, 1, acquisition="乙", path=(), visit=6, valid_time=19
+                )
+                run.issue(_L, args, visit=7, at_ns=20)
+        code = "call_limit" if source in ("unstarted", "duplicate") else "extern_argument"
+        remaining = [1, 0, 4] if source in ("unstarted", "foreign") else [0, 4]
+        result = _diagnose(run.consume, request, stream)
+        yield (source, result, list(stream)), (source, (code, "consume"), remaining)
+
+
 def _once():
     _, run, inputs, args = _live()
     _, other, _, values = _live()
@@ -1753,6 +1799,18 @@ def _compile_calls():
     return actual, [[(("E", 1), "解", 129)]] * 5
 
 
+def _rejected_positions():
+    for bit, pos in ((1, _H), (0, _L)):
+        for site, visit, error in (
+            (pos, True, ("invalid_shape", "visit")),
+            (pos, -1, ("invalid_shape", "visit")),
+            (("E", 0), 0, ("extern_argument", "position")),
+        ):
+            _, run, _, args = _live(bit)
+            result = _diagnose(run.issue, site, args, visit=visit, at_ns=20)
+            yield (site, visit, result), (site, visit, error)
+
+
 def _selected_calls():
     actual = []
     for bit in (1, 0):
@@ -1768,9 +1826,15 @@ def _selected_calls():
     return actual, [*errors, ("E1", _H, 131), *errors, ("E0", _L, 129)]
 
 
-def _observed(case):
+def _observed(case, checks=None):
+    """先逐次比较独立反例，再检查连续操作。保留最早的差异。"""
+
     def compare():
         try:
+            if checks is not None:
+                for actual, expected in checks():
+                    if repr(actual) != repr(expected):
+                        return actual, expected
             return case()
         except GraphError as exc:
             return ("unexpected", exc.code, exc.location), "valid execution"
@@ -1785,12 +1849,12 @@ def _observed(case):
         pytest.param(_observed(_limits), id="limit"),
         pytest.param(_observed(_guard_query), id="guard"),
         pytest.param(_observed(_round_calls), id="rounds"),
-        pytest.param(_observed(_call_roll), id="roll"),
+        pytest.param(_observed(_call_roll, _roll_rejections), id="roll"),
         pytest.param(_observed(_response_range), id="range"),
         pytest.param(_observed(_replicas), id="replicas"),
-        pytest.param(_observed(_once), id="consume"),
+        pytest.param(_observed(_once, _rejected_consumptions), id="consume"),
         pytest.param(_observed(_compile_calls), id="compile"),
-        pytest.param(_observed(_selected_calls), id="arms"),
+        pytest.param(_observed(_selected_calls, _rejected_positions), id="arms"),
         pytest.param(_binding, id="binding"),
         pytest.param(_table, id="table"),
         pytest.param(_args, id="args"),
