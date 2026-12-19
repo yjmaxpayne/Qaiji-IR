@@ -3,6 +3,7 @@
 """检查变量定义、入边传值和测量句柄。"""
 
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 from itertools import islice, product
 
@@ -512,9 +513,94 @@ def _codes():
             check(item, (high,), initial={"d": high})
 
 
+def _static_operand_cases():
+    """对两个静态入口分别检查合法图与单项错误。"""
+
+    def merge(kind, value):
+        return ("merge_type", _SITE + "[2]", kind, value)
+
+    def assign(value, kind="b", dest="a"):
+        return _linear((("assign", dest, value),), result=dest, kind=kind)
+
+    def compare(limit):
+        return _linear((("below", "d", limit, "a"),), kind="w")
+
+    def join(second):
+        return _branch(
+            start=(("assign", "a", 1), ("assign", "d", 0)),
+            params=("q", second),
+            args=("a", "d"),
+        )
+
+    def unused(value):
+        return _branch(
+            start=(("assign", "a", 1),), params=(), args=(), left=(("assign", "d", value),)
+        )
+
+    cases = (
+        ("bit", assign(1), assign(2), {}, merge("bit", 2)),
+        ("bool", assign(1), assign(True), {}, merge("bit", True)),
+        ("low", assign(-32768, "w", "d"), assign(-32769, "w", "d"), {}, merge(_WORD, -32769)),
+        ("high", compare(32767), compare(32768), {"d": 0}, merge(_WORD, 32768)),
+        ("arm", unused(0), unused(2), {}, ("merge_type", "blocks.F.operations[0][2]", "bit", 2)),
+        (
+            "dup",
+            join("p"),
+            join("q"),
+            {},
+            ("merge_type", "blocks.J.parameters[1]", "unique parameter", "q"),
+        ),
+        (
+            "order",
+            assign(0),
+            _linear((("assign", "d", 2),)),
+            {},
+            ("undefined_value", "blocks.E.results[0]", _DEFINED, "a"),
+        ),
+        ("entry", _ENTRY, None, {"a": 2}, None),
+    )
+    for prefix, analyze in (("bind", check_values), ("defs", reaching_definitions)):
+        for name, *data in cases:
+            yield pytest.param(
+                partial(_static_operand, analyze, *data), None, None, id=f"{prefix}-{name}"
+            )
+
+
+def _static_operand(analyze, valid, invalid, initial, error):
+    """检查原始边或原始定义点。静态入口只使用入口值的名称。"""
+
+    def inspect(graph):
+        try:
+            result = analyze(graph, entry_values=initial)
+        except GraphError as exc:
+            return exc.code, exc.location, exc.expected, exc.actual
+        if analyze is check_values:
+            return result.get("FJ", ())
+        return result["J" if graph.edges else "E"]
+
+    expected = () if analyze is check_values else {}
+    if valid is _ENTRY and analyze is reaching_definitions:
+        expected = {"a": frozenset({("E", None, "a")})}
+    if valid.blocks[-1].id == "J" and valid.blocks[-1].parameters:
+        assert valid.edges[-1].args == ("a", "d")
+        assert valid.blocks[-1].parameters == ("q", "p")
+        expected = (
+            (("q", "a"), ("p", "d"))
+            if analyze is check_values
+            else {"q": frozenset({("E", 0, "a")}), "p": frozenset({("E", 1, "d")})}
+        )
+    actual = inspect(valid)
+    assert repr(actual) == repr(expected)
+    if invalid is not None:
+        actual = inspect(invalid)
+        expected = error
+        assert repr(actual) == repr(expected)
+
+
 @pytest.mark.parametrize(
     ("valid", "invalid", "diagnostic"),
     [
+        *_static_operand_cases(),
         pytest.param(_swap, None, None, id="swap"),
         pytest.param(_nested, None, None, id="nested"),
         pytest.param(_flat, None, None, id="flat"),

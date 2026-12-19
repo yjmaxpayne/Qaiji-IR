@@ -186,6 +186,7 @@ def check_values(
 
     for block in graph.blocks:
         check_block(block)
+    _check_operands(graph, {name: types[key] for name, key in graph.variables})
     return bindings
 
 
@@ -333,7 +334,6 @@ def trace_values(
     bindings = check_values(graph, declarations=declarations, entry_values=entry_values)
     types = dict(graph.types)
     kinds = {name: types[key] for name, key in graph.variables}
-    _check_operands(graph, kinds)
     initial = {
         name: _code(value, kinds[name], f"entry.{name}")
         for name, value in (entry_values or {}).items()
