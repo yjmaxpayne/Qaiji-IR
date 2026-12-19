@@ -1,10 +1,12 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""将位测量与条件 X 转成显式分支。保留原始谓词和边。"""
+"""将位测量、赋值和嵌套条件转成控制流图。保留原始谓词和边。"""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Literal
 
 import openqasm3
@@ -39,7 +41,7 @@ def build_graph(
 
 
 def parse_graph(src: str) -> ControlFlowGraph:
-    """读取 OpenQASM 3 的位测量、X 门和条件 X。
+    """读取 OpenQASM 3 子集。支持位测量、位赋值、嵌套条件、X 和 CZ。
 
     Args:
         src: 含版本头的源码。量子位和位可按字面下标寻址。
@@ -75,6 +77,9 @@ def _syntax_error(src: str, exc: Exception) -> GraphError:
             line = src.count("\n", 0, offset) + 1
             column = offset - src.rfind("\n", 0, offset)
             return GraphError("invalid_syntax", f"{line}:{column}", "OpenQASM 3", src[offset])
+    if match := re.match(r"L(\d+):C(\d+): (.*)", str(exc)):
+        location = f"{match[1]}:{int(match[2]) + 1}"
+        return GraphError("invalid_syntax", location, "OpenQASM 3", match[3])
     return GraphError("invalid_syntax", "source", "OpenQASM 3", str(exc))
 
 
@@ -93,8 +98,40 @@ class _Reader:
         self.pending: list[Instruction] = []
         self.current = "b0"
 
+        self.visible: dict[str, str] = {}
+        # 每次写入和逻辑汇合各有独立标记。两个逻辑汇合可以共用一个图块。
+        self.definitions: dict[str, object] = {}
+        self.parameters: tuple[str, ...] = ()
+        self.serial = 0
+
     def read(self, program: ast.Program) -> ControlFlowGraph:
-        for node in program.statements:
+        self._statements(program.statements)
+        self._end(("return", ()))
+        variables = tuple((key, "bit") for key in self._ordered_names())
+        graph = ControlFlowGraph(
+            "b0",
+            (Region("root", None, ("b0",), (self.current,)),),
+            tuple(self.blocks),
+            tuple(self.edges),
+            (("bit", "bit"),) if self.bits else (),
+            tuple(variables),
+        )
+        return build_graph(graph, declarations={name: "root" for name, _ in variables})
+
+    def _ordered_names(self) -> list[str]:
+        # 按声明和原始下标排列。宽数组只物化显式引用的元素。
+        variables = []
+        for key, width in self.bits.items():
+            if width is None:
+                variables.append(key)
+            else:
+                variables.extend(f"{key}[{i}]" for i in sorted(self.used[key]))
+        return variables
+
+    def _statements(
+        self, body: Sequence[ast.Statement | ast.Pragma], tail: str | None = None
+    ) -> None:
+        for i, node in enumerate(body):
             if isinstance(node, ast.Statement) and node.annotations:
                 raise GraphError(
                     "unsupported_statement", _at(node), "no annotation", node.annotations
@@ -111,31 +148,36 @@ class _Reader:
                 case ast.QuantumMeasurementStatement(
                     measure=ast.QuantumMeasurement(qubit=q), target=t
                 ):
-                    self.pending.append(("measure", self._qubit(node, q), self._bit(node, t)))
+                    qubit = self._qubit(node, q)
+                    target = self._bit(node, t)
+                    self.pending.append(("measure", qubit, target))
+                    self.definitions[target] = object()
+                case ast.ClassicalAssignment():
+                    if node.op != ast.AssignmentOperator["="]:
+                        raise GraphError("unsupported_statement", _at(node), "=", node.op.name)
+                    destination = self._bit(node, node.lvalue)
+                    rhs = node.rvalue
+                    if isinstance(rhs, ast.IntegerLiteral):
+                        value: int | str = rhs.value
+                        if value not in (0, 1):
+                            raise GraphError("merge_type", _at(node), "bit", value)
+                    else:
+                        value = self._read_bit(node, rhs)
+                    self.pending.append(("assign", destination, value))
+                    self.definitions[destination] = object()
                 case ast.BranchingStatement():
+                    if tail is not None and i + 1 == len(body):
+                        self._branch(node, tail)
+                        return
                     self._branch(node)
                 case _:
                     self.pending.append(self._gate(node))
-        self._end(("return", ()))
-        # 按声明和原始下标排列。宽数组只物化显式引用的元素。
-        variables = []
-        for key, width in self.bits.items():
-            if width is None:
-                variables.append((key, "bit"))
-            else:
-                variables.extend((f"{key}[{i}]", "bit") for i in sorted(self.used[key]))
-        graph = ControlFlowGraph(
-            "b0",
-            (Region("root", None, ("b0",), (self.current,)),),
-            tuple(self.blocks),
-            tuple(self.edges),
-            (("bit", "bit"),) if self.bits else (),
-            tuple(variables),
-        )
-        return build_graph(graph, declarations={name: "root" for name, _ in variables})
+        if tail is not None:
+            self._end(("jump",))
+            self._connect(self.current, tail, None)
 
     def _declare(self, node: ast.Statement, name: str, size: object) -> None:
-        if name in self.qubits or name in self.bits:
+        if name in self.qubits or name in self.visible:
             raise GraphError("duplicate_id", _at(node), "new name", name)
         if size is None:
             width = 1
@@ -147,8 +189,10 @@ class _Reader:
             offset = sum(width for _, width in self.qubits.values())
             self.qubits[name] = (offset, width)
         else:
-            self.bits[name] = None if size is None else width
-            self.used[name] = set()
+            key = name if name not in self.bits else f"{name}@{len(self.bits)}"
+            self.visible[name] = key
+            self.bits[key] = None if size is None else width
+            self.used[key] = set()
 
     def _reference(self, node: ast.QASMNode, ref: object) -> tuple[str, int | None]:
         match ref:
@@ -178,8 +222,11 @@ class _Reader:
 
     def _bit(self, node: ast.QASMNode, ref: object) -> str:
         name, index = self._reference(node, ref)
-        if name not in self.bits:
+        if name not in self.visible:
+            if name in self.bits:
+                raise GraphError("scope_escape", _at(node), "visible bit", name)
             raise GraphError("undefined_value", _at(node), "bit", name)
+        name = self.visible[name]
         width = self.bits[name]
         if width is None:
             if index is not None:
@@ -190,6 +237,12 @@ class _Reader:
         self.used[name].add(index)
         return f"{name}[{index}]"
 
+    def _read_bit(self, node: ast.QASMNode, ref: object) -> str:
+        name = self._bit(node, ref)
+        if name not in self.definitions:
+            raise GraphError("undefined_value", _at(node), "dominating definition", name)
+        return name
+
     def _gate(self, node: ast.QASMNode) -> Instruction:
         match node:
             case ast.QuantumGate(
@@ -198,10 +251,21 @@ class _Reader:
                 arguments=[],
                 duration=None,
                 qubits=[q],
-                annotations=[],
             ):
                 return ("X", self._qubit(node, q))
-        raise GraphError("unsupported_statement", _at(node), "X gate", node)
+            case ast.QuantumGate(
+                name=ast.Identifier(name="cz"),
+                modifiers=[],
+                arguments=[],
+                duration=None,
+                qubits=[left, right],
+            ):
+                control = self._qubit(node, left)
+                target = self._qubit(node, right)
+                if control == target:
+                    raise GraphError("duplicate_qubit", _at(node), "distinct operands", control)
+                return ("CZ", control, target)
+        raise GraphError("unsupported_statement", _at(node), "X or CZ gate", node)
 
     def _condition(self, node: ast.BranchingStatement) -> object:
         expr = node.condition
@@ -211,31 +275,54 @@ class _Reader:
                 and isinstance(expr.rhs, ast.IntegerLiteral)
                 and expr.rhs.value in (0, 1)
             ):
-                return ("eq", self._bit(node, expr.lhs), expr.rhs.value)
+                return ("eq", self._read_bit(node, expr.lhs), expr.rhs.value)
             raise GraphError("invalid_condition", _at(node), "bit equality", expr)
-        return self._bit(node, expr)
+        return self._read_bit(node, expr)
 
     def _end(self, term: Instruction) -> None:
-        self.blocks.append(Block(self.current, "root", (), tuple(self.pending), term))
+        self.blocks.append(Block(self.current, "root", self.parameters, tuple(self.pending), term))
+        self.parameters = ()
         self.pending.clear()
 
     def _connect(self, start: str, end: str, label: Literal[0, 1] | None) -> None:
         self.edges.append(Edge(f"e{len(self.edges)}", start, end, label))
 
-    def _branch(self, node: ast.BranchingStatement) -> None:
+    def _new_block(self) -> str:
+        self.serial += 1
+        return f"b{self.serial}"
+
+    def _branch(self, node: ast.BranchingStatement, tail: str | None = None) -> None:
         start = self.current
         self._end(("branch", self._condition(node)))
-        join = f"b{len(self.blocks)}"
-        self._arm(start, join, 0, node.else_block)
-        self._arm(start, join, 1, node.if_block)
-        self.current = join
+        join = tail or self._new_block()
+        offset = len(self.edges)
+        yes = self._arm(start, join, 1, node.if_block)
+        no = self._arm(start, join, 0, node.else_block)
+        # 只有两路均有定义的值才可跨越汇合点。尾部嵌套条件共用外层汇合块。
+        merged = yes.keys() & no.keys()
+        changed = {key for key in merged if yes[key] is not no[key]}
+        self.definitions = {key: object() if key in changed else yes[key] for key in merged}
+        if tail is None:
+            self.current = join
+            if changed:
+                self.parameters = tuple(k for k in self._ordered_names() if k in changed)
+                for i in range(offset, len(self.edges)):
+                    edge = self.edges[i]
+                    if edge.target == join:
+                        self.edges[i] = replace(edge, args=self.parameters)
 
-    def _arm(self, start: str, join: str, label: Literal[0, 1], body: list[ast.Statement]) -> None:
+    def _arm(
+        self, start: str, join: str, label: Literal[0, 1], body: list[ast.Statement]
+    ) -> dict[str, object]:
         if not body:
             self._connect(start, join, label)
-            return
-        self.current = f"b{len(self.blocks) + 1}"
+            return self.definitions
+        self.current = self._new_block()
         self._connect(start, self.current, label)
-        self.pending.extend(self._gate(op) for op in body)
-        self._end(("jump",))
-        self._connect(self.current, join, None)
+        visible, definitions = self.visible, self.definitions
+        self.visible = visible.copy()
+        self.definitions = definitions.copy()
+        self._statements(body, join)
+        result = self.definitions
+        self.visible, self.definitions = visible, definitions
+        return result
