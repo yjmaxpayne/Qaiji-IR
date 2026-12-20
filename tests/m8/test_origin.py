@@ -1866,6 +1866,129 @@ def _check_frame(frontend, case):
         _play_frames(graph, sites, limit, pair)
 
 
+_SHADOW_INPUTS = (
+    "initial",
+    "assign",
+    "param",
+    "local",
+    "top",
+    "omitted",
+    "fresh",
+    "stale",
+    "empty",
+)
+
+
+def _shadow_input_graph(kind, initial):
+    measure = ("measure", 2, "m")
+    call = ("ExternCall", "decode", ("m",), 800, "r")
+    if kind in ("fresh", "stale", "empty"):
+        graph = _across_graph("loop" if kind == "fresh" else "stale", measure, call)
+        if kind == "stale":
+            return graph
+        blocks = tuple(replace(b, operations=()) if b.id == "Z" else b for b in graph.blocks)
+        return replace(graph, blocks=blocks)
+
+    graph = _across_graph("snapshot", measure, call)
+    last, yes, entry, no = graph.blocks
+    ops = (("measure", 0, "n"),)
+    if kind == "assign":
+        ops = (("assign", "m", initial), *ops)
+    if kind in ("top", "omitted"):
+        ops = (*ops, measure)
+    entry = replace(entry, parameters=("m",) if kind == "param" else (), operations=ops)
+    if kind == "local":
+        last = replace(last, operations=(measure, call))
+    return replace(graph, blocks=(last, yes, entry, no))
+
+
+def _check_shadow_trace(graph, kind, initial, values):
+    # 用返回 m 的图观察实际读取。回访图用独立测量控制分支。
+    loop = kind in ("fresh", "stale", "empty")
+    blocks = []
+    for block in graph.blocks:
+        if block.id == "A":
+            if loop:
+                block = replace(
+                    block, operations=(("measure", 0, "n"),), terminator=("branch", "n")
+                )
+            else:
+                block = replace(
+                    block, operations=block.operations[:-1], terminator=("return", ("m",))
+                )
+        elif block.id == "end":
+            block = replace(block, terminator=("return", ("m",)))
+        blocks.append(block)
+    mirror = replace(graph, blocks=tuple(blocks), result_signature=("bit",))
+    sample = 1 - initial
+    for bit in (0, 1):
+        if loop:
+            stream = {"fresh": [initial], "stale": [sample], "empty": []}[kind] + [bit]
+            path = ["Z", "B", "A"]
+            result = (sample if kind == "stale" else initial,)
+            if bit:
+                path.extend(("B", "A"))
+                stream.extend([sample, 0] if kind == "fresh" else [0])
+                result = (sample,) if kind == "fresh" else ("undefined_value", "m")
+            if result[0] != "undefined_value":
+                path.append("end")
+        else:
+            path = ["Z", "NY"[bit], "A"]
+            stream = [bit, sample]
+            if kind in ("local", "top", "omitted"):
+                stream.append(sample)
+            result = (initial if kind in ("assign", "param", "initial") else sample,)
+        visited = []
+        try:
+            for visit in trace_values(mirror, stream, entry_values=values):
+                visited.append(visit.block)
+            observed = visit.results
+        except GraphError as error:
+            observed = (error.code, error.location)
+        assert repr((visited, observed)) == repr((path, result))
+
+
+def _check_shadow_input(frontend, case):
+    from collections import UserDict
+
+    from qaiji.core.classical_expr import BitType
+    from qaiji.core.program.call import BoundCall, ExternCall, FunctionSpec
+
+    _, _, kind, mode, bit = case.split("_")
+    initial = int(bit)
+    graph = _shadow_input_graph(kind, initial)
+    values = {} if kind in ("assign", "omitted") else {"n": 1 - initial, "m": initial}
+    _check_shadow_trace(graph, kind, initial, values)
+
+    reads = []
+
+    class EntryValues(UserDict):
+        def __getitem__(self, key):
+            reads.append(key)
+            return super().__getitem__(key)
+
+    spec = FunctionSpec(137, "v", (2,), BitType(), 800)
+    options = {"functions": {"decode": spec}, "version": "v"}
+    if values:
+        options["entry_values"] = EntryValues(values)
+    reader = frontend.build_graph if mode == "build" else frontend.bind_graph_calls
+    if kind in ("local", "top", "omitted", "fresh"):
+        index = int(kind == "local")
+        call = ExternCall(137, ("m",), "r", 800)
+        bound = BoundCall(("A", index), f"A:{index}", call, spec)
+        expected = repr(graph if mode == "build" else (bound,))
+    else:
+        expected = repr(
+            ("extern_argument", "blocks.A.operations[0][2][0]", "current measurement", "m")
+        )
+    try:
+        actual = repr(reader(graph, **options))
+    except GraphError as error:
+        actual = repr((error.code, error.location, error.expected, error.actual))
+    assert reads == []
+    assert actual == expected
+
+
 _ACROSS = (
     "replaced",
     "direct",
@@ -2197,6 +2320,12 @@ def _check_slot_bindings(frontend, case):
             for mode in ("separate", "inplace")
             if kind != "reuse" or mode == "inplace"
         ),
+        *(
+            f"shadow_input_{kind}_{mode}_{bit}"
+            for kind in _SHADOW_INPUTS
+            for mode in ("build", "bind")
+            for bit in (0, 1)
+        ),
     ],
 )
 def test_origin_01(case):
@@ -2206,6 +2335,8 @@ def test_origin_01(case):
     parse = frontend.parse_graph
     if isinstance(case, str) and case.startswith("diagnostic_"):
         _check_diagnostic(frontend, case)
+    elif isinstance(case, str) and case.startswith("shadow_input_"):
+        _check_shadow_input(frontend, case)
     elif isinstance(case, str) and case.startswith("across_"):
         _check_across(frontend, case[7:])
     elif isinstance(case, str) and case.startswith("round_source_"):

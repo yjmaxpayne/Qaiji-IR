@@ -66,7 +66,7 @@ def _round_predecessors(graph: ControlFlowGraph) -> dict[str, list[str]]:
     return parents
 
 
-def _entry_snapshots(graph: ControlFlowGraph) -> dict[str, set[str]]:
+def _entry_snapshots(graph: ControlFlowGraph, entry_names: set[str]) -> dict[str, set[str]]:
     """列出在块入口遮挡同名测量的快照。"""
     blocks = {block.id: block for block in graph.blocks}
     dom = _dominators(graph)
@@ -75,7 +75,8 @@ def _entry_snapshots(graph: ControlFlowGraph) -> dict[str, set[str]]:
     # 读值先查最近支配块的快照。非支配块的测量不能替换该快照。
     for key in sorted(dom, key=lambda k: len(dom[k])):
         parent = max(dom[key] - {key}, key=lambda k: len(dom[k]), default=None)
-        values = set() if parent is None else snapshots[parent].copy()
+        # 首次入图时，未列入块形参的初值也属于入口快照。
+        values = entry_names.copy() if parent is None else snapshots[parent].copy()
         values.update(blocks[key].parameters)
         masked[key] = values.copy()
         snapshots[key] = values
@@ -89,11 +90,13 @@ def _entry_snapshots(graph: ControlFlowGraph) -> dict[str, set[str]]:
     return masked
 
 
-def _call_inputs(graph: ControlFlowGraph) -> dict[tuple[str, int], dict[str, int]]:
+def _call_inputs(
+    graph: ControlFlowGraph, entry_names: set[str]
+) -> dict[tuple[str, int], dict[str, int]]:
     """按本轮前驱求交。仅保留每条路径都指向同一槽的有效测量。"""
     blocks = {block.id: block for block in graph.blocks}
     parents = _round_predecessors(graph)
-    masked = _entry_snapshots(graph)
+    masked = _entry_snapshots(graph, entry_names)
     inputs = {}
     exits: dict[str, dict[str, int]] = {}
     for key in _postorder(parents):
@@ -130,6 +133,7 @@ def _call_inputs(graph: ControlFlowGraph) -> dict[tuple[str, int], dict[str, int
 def bind_graph_calls(
     graph: ControlFlowGraph,
     *,
+    entry_values: Mapping[str, int] | None = None,
     functions: Mapping[str | int, FunctionSpec] | None = None,
     version: str = "",
 ) -> tuple[BoundCall, ...]:
@@ -137,6 +141,7 @@ def bind_graph_calls(
 
     Args:
         graph: 保留原块和操作顺序的图。
+        entry_values: 首次入图的初值。绑定只使用变量名。
         functions: 函数符号或编号到声明的映射。
         version: 调用方要求的函数表版本。
 
@@ -148,7 +153,8 @@ def bind_graph_calls(
     """
     if not any(op[0] in ("ExternCall", "call") for b in graph.blocks for op in b.operations):
         return ()
-    available = _call_inputs(graph)
+    entry_names = set(entry_values) if entry_values is not None else set()
+    available = _call_inputs(graph, entry_names)
     sites = {}
     measurements: dict[tuple[str, int], dict[str, int]] = {}
     for block in graph.blocks:
@@ -382,7 +388,7 @@ def build_graph(
         GraphError: 操作、变量或入边无效，或图内的外部调用与嵌套条件组合。
     """
     _check_operations(graph)
-    sites = bind_graph_calls(graph, functions=functions, version=version)
+    sites = bind_graph_calls(graph, entry_values=entry_values, functions=functions, version=version)
     check_values(graph, declarations=declarations, entry_values=entry_values)
     _check_frames(graph, sites)
     if sites:
