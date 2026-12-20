@@ -18,13 +18,113 @@ from openqasm3.parser import QASM3ParsingError
 from qaiji.core.classical_expr import BitType, FixedType
 from qaiji.core.program.call import BoundCall, FunctionSpec, _bind_sites, _check_table
 from qaiji.core.program.call import bind_calls as bind_calls
-from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Instruction, Region
-from qaiji.core.program.flow import _target, check_values
+from qaiji.core.program.cfg import (
+    Block,
+    ControlFlowGraph,
+    Edge,
+    GraphError,
+    Instruction,
+    Region,
+    _postorder,
+)
+from qaiji.core.program.flow import _dominators, _target, check_values
 from qaiji.core.program.graph_codec import GraphIndex as _GraphIndex
 from qaiji.core.program.graph_codec import SourceLink as _SourceLink
 from qaiji.core.program.graph_codec import load_graph as _load_graph
 from qaiji.core.program.origin import _L4_OPS
 from qaiji.core.program.origin import index_program as _index_program
+
+
+def _round_predecessors(graph: ControlFlowGraph) -> dict[str, list[str]]:
+    """回访祖先块会清空句柄。能开始新一轮的块不保证收到任何测量。"""
+    parents: dict[str, list[str]] = {b.id: [] for b in graph.blocks}
+    children: dict[str, list[str]] = {b.id: [] for b in graph.blocks}
+    for edge in graph.edges:
+        parents[edge.target].append(edge.source)
+        children[edge.source].append(edge.target)
+
+    for cycle in graph.cyclic_components():
+        # 分别从各入口沿环内路径查找首次回访。首次回访只能落在入口或汇合块。
+        # 回访后截短的路径也是一条前缀。只需检查有限的汇合块集合。
+        pending: list[tuple[str, frozenset[str]]] = [
+            (key, frozenset())
+            for key in cycle
+            if key == graph.entry or any(p not in cycle for p in parents[key])
+        ]
+        visited: set[tuple[str, frozenset[str]]] = set()
+        while pending:
+            key, route = pending.pop()
+            if key in route:
+                parents[key] = []
+                continue
+            if (key, route) in visited:
+                continue
+            visited.add((key, route))
+            if key == graph.entry or len(parents[key]) != 1:
+                route = route | {key}
+            pending.extend((child, route) for child in children[key] if child in cycle)
+    return parents
+
+
+def _entry_snapshots(graph: ControlFlowGraph) -> dict[str, set[str]]:
+    """列出在块入口遮挡同名测量的快照。"""
+    blocks = {block.id: block for block in graph.blocks}
+    dom = _dominators(graph)
+    snapshots: dict[str, set[str]] = {}
+    masked = {}
+    # 读值先查最近支配块的快照。非支配块的测量不能替换该快照。
+    for key in sorted(dom, key=lambda k: len(dom[k])):
+        parent = max(dom[key] - {key}, key=lambda k: len(dom[k]), default=None)
+        values = set() if parent is None else snapshots[parent].copy()
+        values.update(blocks[key].parameters)
+        masked[key] = values.copy()
+        snapshots[key] = values
+        for op in blocks[key].operations:
+            target = _target(op)
+            if target is not None and isinstance(name := op[target], str):
+                if op[0] == "measure":
+                    values.discard(name)
+                else:
+                    values.add(name)
+    return masked
+
+
+def _call_inputs(graph: ControlFlowGraph) -> dict[tuple[str, int], dict[str, int]]:
+    """按本轮前驱求交。仅保留每条路径都指向同一槽的有效测量。"""
+    blocks = {block.id: block for block in graph.blocks}
+    parents = _round_predecessors(graph)
+    masked = _entry_snapshots(graph)
+    inputs = {}
+    exits: dict[str, dict[str, int]] = {}
+    for key in _postorder(parents):
+        block = blocks[key]
+        sources = parents[key]
+        current = exits[sources[0]].copy() if sources else {}
+        for source in sources[1:]:
+            current = {
+                name: slot for name, slot in current.items() if exits[source].get(name) == slot
+            }
+        for masked_name in masked[key]:
+            current.pop(masked_name, None)
+        latest = {slot: name for name, slot in current.items()}
+        for i, op in enumerate(block.operations):
+            if op[0] in ("ExternCall", "call"):
+                inputs[key, i] = current.copy()
+            target = _target(op)
+            if target is None:
+                continue
+            name = op[target]
+            if isinstance(name, str):
+                current.pop(name, None)
+                if len(op) == 3 and op[0] == "measure" and type(op[1]) is int:
+                    slot = op[1]
+                    previous = latest.get(slot)
+                    if previous is not None and current.get(previous) == slot:
+                        del current[previous]
+                    current[name] = slot
+                    latest[slot] = name
+        exits[key] = current
+    return inputs
 
 
 def bind_graph_calls(
@@ -33,7 +133,7 @@ def bind_graph_calls(
     functions: Mapping[str | int, FunctionSpec] | None = None,
     version: str = "",
 ) -> tuple[BoundCall, ...]:
-    """绑定图内的静态调用。每个实参都必须来自本块内仍有效的测量。
+    """绑定图内的静态调用。每个实参都必须来自本轮仍有效的测量。
 
     Args:
         graph: 保留原块和操作顺序的图。
@@ -48,13 +148,13 @@ def bind_graph_calls(
     """
     if not any(op[0] in ("ExternCall", "call") for b in graph.blocks for op in b.operations):
         return ()
+    available = _call_inputs(graph)
     sites = {}
     measurements: dict[tuple[str, int], dict[str, int]] = {}
     for block in graph.blocks:
-        current: dict[str, int] = {}
-        latest: dict[int, str] = {}
         for i, op in enumerate(block.operations):
             if op[0] in ("ExternCall", "call"):
+                current = available[block.id, i]
                 sites[block.id, i] = f"{block.id}:{i}"
                 measurements[block.id, i] = slots = {}
                 if len(op) == 5 and isinstance(op[2], tuple):
@@ -63,19 +163,6 @@ def bind_graph_calls(
                         if type(arg) is not str or arg not in current:
                             raise GraphError("extern_argument", pos, "current measurement", arg)
                         slots[arg] = current[arg]
-            target = _target(op)
-            if target is None:
-                continue
-            name = op[target]
-            if isinstance(name, str):
-                current.pop(name, None)
-                if len(op) == 3 and op[0] == "measure" and type(op[1]) is int:
-                    slot = op[1]
-                    previous = latest.get(slot)
-                    if previous is not None and current.get(previous) == slot:
-                        del current[previous]
-                    current[name] = slot
-                    latest[slot] = name
     return _bind_sites(
         graph,
         functions or {},

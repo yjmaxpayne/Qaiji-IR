@@ -1251,6 +1251,172 @@ def _check_frame(frontend, case):
         _play_frames(graph, sites, limit, pair)
 
 
+_ACROSS = (
+    "replaced",
+    "direct",
+    "chain",
+    "parameter",
+    "assign",
+    "result",
+    "lost",
+    "wrong",
+    "join",
+    "refresh",
+    "left",
+    "right",
+    "diff",
+    "snapshot",
+    "loop",
+    "stale",
+    "multi",
+    "a",
+    "b",
+    "document",
+    "parse",
+    "program",
+    "parse_loss",
+    "program_loss",
+)
+
+
+def _across_graph(kind, measure, call):
+    jump = ("jump",)
+    entry = Block("Z", "root", (), (measure,), jump)
+    last = Block("A", "root", (), (call,), ("return", ()))
+    blocks = (last, entry)
+    edges = (Edge("go", "Z", "A", None),)
+    if kind == "replaced":
+        blocks = (last, replace(entry, operations=(("assign", "m", 0), measure)))
+    elif kind == "parameter":
+        blocks = (replace(last, parameters=("m",)), entry)
+        edges = (replace(edges[0], args=("m",)),)
+    elif kind in ("chain", "assign", "result", "lost"):
+        op = {
+            "chain": call,
+            "assign": ("assign", "m", 1),
+            "result": (*call[:-1], "m"),
+            "lost": ("measure", 2, "n"),
+        }[kind]
+        blocks = (last, Block("B", "root", (), (("X", 0), op), jump), entry)
+        edges = (Edge("za", "Z", "B", None), Edge("ba", "B", "A", None))
+    elif kind in ("loop", "stale"):
+        operations = (measure,) if kind == "loop" else ()
+        blocks = (
+            replace(last, terminator=("branch", "r")),
+            Block("B", "root", (), operations, jump),
+            entry,
+            Block("end", "root", (), (), ("return", ())),
+        )
+        edges = (
+            Edge("head", "Z", "B", None),
+            Edge("body", "B", "A", None),
+            Edge("next", "A", "B", 1),
+            Edge("done", "A", "end", 0),
+        )
+    elif kind in ("multi", "a", "b"):
+        blocks = (
+            Block("B", "root", (), (call,) if kind == "b" else (measure, call), ("branch", "r")),
+            Block("A", "root", (), (call,) if kind == "a" else (measure, call), jump),
+            replace(entry, terminator=("branch", "m")),
+            Block("end", "root", (), (), ("return", ())),
+        )
+        edges = (
+            Edge("one", "Z", "A", 1),
+            Edge("zero", "Z", "B", 0),
+            Edge("ab", "A", "B", None),
+            Edge("ba", "B", "A", 1),
+            Edge("exit", "B", "end", 0),
+        )
+    elif kind in ("join", "refresh", "left", "right", "diff", "snapshot"):
+        yes = {"refresh": (measure,), "left": (("measure", 2, "n"),)}.get(kind, (("X", 0),))
+        no = {"right": (("assign", "m", 1),), "diff": (("measure", 1, "m"),)}.get(kind, ())
+        if kind == "snapshot":
+            entry = replace(entry, operations=(("assign", "m", 1), ("measure", 0, "n")))
+            yes = no = (measure,)
+        blocks = (
+            last,
+            Block("Y", "root", (), yes, jump),
+            replace(entry, terminator=("branch", "n" if kind == "snapshot" else "m")),
+            Block("N", "root", (), no, jump),
+        )
+        edges = (
+            Edge("yes", "Z", "Y", 1),
+            Edge("no", "Z", "N", 0),
+            Edge("ya", "Y", "A", None),
+            Edge("na", "N", "A", None),
+        )
+    exit_block = next(b.id for b in blocks if b.terminator == ("return", ()))
+    return ControlFlowGraph(
+        "Z",
+        (Region("root", None, ("Z",), (exit_block,)),),
+        blocks,
+        edges,
+        (("bit", "bit"),),
+        tuple((name, "bit") for name in "rmn"),
+    )
+
+
+def _check_across(frontend, kind):
+    from qaiji.core.classical_expr import BitType
+    from qaiji.core.program.call import BoundCall, ExternCall, FunctionSpec
+    from qaiji.core.program.graph_codec import dump_graph
+
+    measure = ("measure", 2, "m")
+    call = ("ExternCall", "decode", ("m",), 800, "r")
+    spec = FunctionSpec(137, "v", (1,) if kind == "wrong" else (2,), BitType(), 800)
+    options = {"functions": {"decode": spec}, "version": "v"}
+    reader, data, block = frontend.build_graph, _across_graph(kind, measure, call), "A"
+    if kind == "document":
+        with pytest.raises(GraphError) as caught:
+            frontend.parse_graph_document(dump_graph(data))
+        assert (caught.value.code, caught.value.location) == ("extern_argument", "version")
+        return
+    if kind.startswith(("parse", "program")):
+        reader = frontend.parse_graph if kind.startswith("parse") else frontend.parse_program
+        op = "n = measure q[2];" if kind.endswith("loss") else "x q[1];"
+        data = (
+            _HEADER + _DECODER + "qubit[3] q; bit m; bit r; bit n;\n"
+            f"m = measure q[2]; if (m) {{ {op} }} r = decode(m);"
+        )
+        block = "b1"
+    elif kind == "b":
+        block = "B"
+    if kind not in (
+        "direct",
+        "replaced",
+        "chain",
+        "join",
+        "refresh",
+        "loop",
+        "multi",
+        "parse",
+        "program",
+    ):
+        with pytest.raises(GraphError) as caught:
+            reader(data, **options)
+        err = caught.value
+        expected = ("", (1,), (2,)) if kind == "wrong" else ("[0]", "current measurement", "m")
+        path = f"blocks.{block}.operations[0][2]" + expected[0]
+        assert err.code == "extern_argument"
+        assert repr((err.location, err.expected, err.actual)) == repr((path, *expected[1:]))
+        return
+
+    value = reader(data, **options)
+    graph = value.graph if kind == "program" else value
+    if isinstance(data, str):
+        assert repr(next(b.operations for b in graph.blocks if b.id == block)) == repr((call,))
+        incoming = [(e.source, e.label) for e in graph.edges if e.target == block]
+        assert repr(incoming) == repr([("b2", None), ("b0", 0)])
+    else:
+        assert repr(graph) == repr(data)
+    positions = {"chain": (("A", 0), ("B", 1)), "multi": (("B", 1), ("A", 1))}.get(
+        kind, ((block, 0),)
+    )
+    bound = ExternCall(137, ("m",), "r", 800)
+    expected = tuple(BoundCall((key, i), f"{key}:{i}", bound, spec) for key, i in positions)
+    assert repr(frontend.bind_graph_calls(graph, **options)) == repr(expected)
+
+
 _SLOT_CASES = (
     "slot_change",
     "slot_alias",
@@ -1394,6 +1560,7 @@ def _check_slot_bindings(frontend, case):
         "loop_nested",
         "late_alias",
         *_SLOT_CASES,
+        *("across_" + kind for kind in _ACROSS),
     ],
 )
 def test_origin_01(case):
@@ -1401,7 +1568,9 @@ def test_origin_01(case):
     from qaiji.codec import qasm3
 
     parse = frontend.parse_graph
-    if case in _SLOT_CASES:
+    if isinstance(case, str) and case.startswith("across_"):
+        _check_across(frontend, case[7:])
+    elif case in _SLOT_CASES:
         _check_slot_bindings(frontend, case)
     elif case in _FRAME_CASES:
         _check_frame(frontend, case)

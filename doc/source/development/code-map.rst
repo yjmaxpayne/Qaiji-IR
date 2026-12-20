@@ -86,7 +86,8 @@ L3 的内部控制流图位于 ``core/program/``。
 ``core/program/flow.py`` 检查变量取值。它还根据测量结果追踪取值。
 ``codec/graph.py`` 从 OpenQASM 3 子集读取内部图。
 它也能读取原图文档。文档和已有图共用操作和取值检查。
-``bind_graph_calls`` 按原块和操作下标记录每次调用的测量槽。
+``bind_graph_calls`` 检查每条到达路径上的本轮测量。
+它按原块和操作下标记录每次调用的测量槽。
 ``core/program/call.py`` 按调用点检查实参顺序和函数声明。
 ``codec/graph.py`` 的 ``parse_program`` 提取条件头、循环头、break 和操作的字节位置。
 它分别记录外部声明、每条调用语句、帧修正和播放的位置。
