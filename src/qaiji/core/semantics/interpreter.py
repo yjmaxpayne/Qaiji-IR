@@ -1,10 +1,11 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""按实际原边解释测量、赋值与条件门。"""
+"""按实际原边解释测量、赋值、条件门与动态帧。"""
 
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
+from qaiji.core.classical_expr import FixedType
 from qaiji.core.program.call import (
     BoundCall,
     CallExecution,
@@ -41,6 +42,8 @@ class Visit(NamedTuple):
     generations: tuple[int, ...] = ()
     calls: tuple[tuple[CallResult, tuple[int, ...]], ...] = ()
     return_cursor: int = 0
+    frames: tuple[tuple[str, int], ...] = ()
+    plays: tuple[tuple[str, int], ...] = ()
 
 
 def _calls(
@@ -67,6 +70,28 @@ def _calls(
     )
 
 
+_PERIOD = 1 << 17
+
+
+def _phase_delta(graph: ControlFlowGraph, variable: object, previous: Visit) -> int:
+    """按原变量表读取前驱块末次调用的有符号转数。半字按最近偶数舍入。"""
+    if type(variable) is not int or not 0 <= variable < len(graph.variables):
+        raise GraphError("extern_argument", "delta_var", "variable index", variable)
+    name = graph.variables[variable][0]
+    if not previous.calls:
+        raise GraphError("extern_argument", "delta_var", "previous call", name)
+    result, _ = previous.calls[-1]
+    bound = result.request.bound
+    kind = bound.function.result_type
+    if bound.call.result != name or not isinstance(kind, FixedType):
+        raise GraphError("extern_argument", "delta_var", "fixed call result", name)
+    scale = 1 << kind.frac_bits
+    whole, rest = divmod(result.value * _PERIOD, scale)
+    if 2 * rest > scale or (2 * rest == scale and whole % 2):
+        whole += 1
+    return whole % _PERIOD
+
+
 def evaluate(
     graph: ControlFlowGraph,
     measurements: Iterable[int],
@@ -76,20 +101,22 @@ def evaluate(
     functions: Mapping[str | int, FunctionSpec] | None = None,
     version: str = "",
     returns: Iterable[int] = (),
+    initial_frames: Mapping[str, int] | None = None,
 ) -> tuple[Visit, ...]:
     """沿当前路径取测量值。计数循环按原边回到入口。
 
     Args:
-        graph: 单区域条件图或计数循环图。
+        graph: 通过前端检查的单区域条件图或计数循环图。
         measurements: 按执行顺序提供的测量位。
         window: 观察步数。有界图执行到返回。
         entry_values: 首次进入图时提供的整数存储码。
-        functions: 位型调用使用的函数表。
+        functions: 位型和定点调用使用的函数表。
         version: 本次执行要求的函数表版本。
-        returns: 按动态调用顺序提供的返回位。
+        returns: 按动态调用顺序提供的整数存储码。
+        initial_frames: 各逻辑帧的初始相位字。未指定的目标帧从零开始。
 
     Returns:
-        按执行顺序排列的访问记录。
+        按执行顺序排列的访问记录。frames 保存块末相位字。plays 保存每次播放时的帧名和相位字。
 
     Raises:
         GraphError: 输入不合法、记录不足或图含不支持的操作。
@@ -110,6 +137,7 @@ def evaluate(
     }
     exits: dict[str, dict[str, int]] = {}
     visits: list[Visit] = []
+    frames = dict(initial_frames or {})
     stream = iter(measurements)
     cursor = 0
     replies = iter(returns)
@@ -147,6 +175,7 @@ def evaluate(
         generations = []
         increments = set()
         gates = []
+        plays = []
         for index, operation in enumerate(block.operations):
             op: tuple[Any, ...] = operation
             match op:
@@ -197,13 +226,20 @@ def evaluate(
                     bound = read(limit) if isinstance(limit, str) else limit
                     values[name] = int(read(source) < bound)
                     handles.pop(name, None)
+                case ("ShiftPhase", str(frame), ("delta_var", variable)) if visits:
+                    delta = _phase_delta(graph, variable, visits[-1])
+                    frames[frame] = (frames.get(frame, 0) + delta) % _PERIOD
+                    gates.append(op)
+                case ("Play", str(frame)) if frame in frames:
+                    plays.append((frame, frames[frame]))
+                    gates.append(op)
                 case ("X" | "CZ", *_):
                     gates.append(operation)
                 case _:
                     raise GraphError(
                         "invalid_operation",
                         f"blocks.{block.id}.operations[{index}]",
-                        "measure, ExternCall, assign, increment, below, X or CZ",
+                        "measure, ExternCall, assign, increment, below, ShiftPhase, Play, X or CZ",
                         op[0],
                     )
         exits[block.id] = values
@@ -225,6 +261,8 @@ def evaluate(
                 tuple(generations),
                 tuple(events),
                 return_cursor,
+                tuple(frames.items()),
+                tuple(plays),
             )
         )
         if results is not None:

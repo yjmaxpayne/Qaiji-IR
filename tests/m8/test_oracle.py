@@ -22,12 +22,42 @@ from pathlib import Path
 
 package = sys.modules["qaiji"] = types.ModuleType("qaiji")
 package.__path__ = [sys.argv[1]]
+from qaiji.core.program.call import FunctionSpec
+from qaiji.core.classical_expr import BitType, FixedType
 from qaiji.core.program.graph_codec import load_graph
 from qaiji.core.program.flow import check_values
 from qaiji.core.program.cfg import GraphError
 import qaiji.core.semantics
 
 document, record, window = json.load(sys.stdin)
+if document is None:
+    # 位型修正单独用返回记录查表。图的动态帧只接收定点字。
+    from qaiji.core.program.call import BoundCall, CallResult, ExternCall, Invocation
+    from qaiji.core.pulse import ClassicalSection, Envelope, Play, ShiftPhase
+    from qaiji.core.pulse._frames import FrameState
+    fid, version, order, bound, rows, results = record
+    def declaration(v):
+        return FunctionSpec(fid, v, tuple(order), BitType(), bound)
+    tables = {declaration(v): (a, b) for v, a, b in rows}
+    call = ExternCall(fid, ("a",), "r", bound)
+    site = BoundCall(("E", 1), "E:1", call, declaration(version))
+    section = ClassicalSection(vars=(("phase", FixedType(17, 17, False)),), ops=(),
+                               tracked_frames=(("d1", "phase"),), predicates=())
+    shift = ShiftPhase(frame="d1", at_ns=3, source=9, origin="gate", delta_var="r")
+    play = Play(frame="d1", start_ns=4, duration_ns=2, envelope=Envelope(shape="constant"),
+                amplitude=1.0, phase_rad=0.0, source=9)
+    assert {name.partition(".")[0] for name in sys.modules} <= sys.stdlib_module_names | {"qaiji", "__main__"}
+    opened = []
+    sys.addaudithook(lambda event, args: opened.append(args[0]) if event == "open" else None)
+    words = []
+    for value in results:
+        state = FrameState(section, tables)
+        state.shift(shift, CallResult(Invocation(site, 0, 0, fid), value))
+        words.append(state.play(play))
+    assert not opened, opened
+    print(json.dumps(words))
+    sys.exit()
+
 bits, initial = record["measurements"], record["entry_values"]
 graph = load_graph(document.encode())
 check_values(graph, entry_values=initial)
@@ -45,12 +75,12 @@ def replies():
         order.append(f"r{value}")
         yield value
 
-from qaiji.core.program.call import FunctionSpec
 if "decode" in record:
-    from qaiji.core.classical_expr import BitType
     fid, version, slots, kind, bound = record["decode"]
-    assert kind == "bit"
-    spec = FunctionSpec(fid, version, tuple(slots), BitType(), bound)
+    result_type = BitType() if kind == "bit" else FixedType(*kind)
+    if "frames" in record:
+        options["initial_frames"] = record["frames"]
+    spec = FunctionSpec(fid, version, tuple(slots), result_type, bound)
     options.update(functions={"decode": spec}, version=version, returns=replies())
 
 def describe(visit):
@@ -61,7 +91,12 @@ def describe(visit):
         assert all(copy is result for copy in copies)
         events.append([req.bound.key, req.visit, req.round_index, req.function_id,
                        args, result.value, [copy.value for copy in copies]])
-    return [*visit[:-2], events, visit.return_cursor]
+    row = [*visit[:10], events, visit.return_cursor]
+    if "frames" in record:
+        row.extend([dict(visit.frames), visit.plays])
+    else:
+        assert not visit.frames and not visit.plays
+    return row
 
 files = []
 def audit(event, args):
@@ -310,10 +345,125 @@ def _call_case(path: str):
     return encoded, record, order, visits
 
 
-@pytest.mark.parametrize("path", [*_EXPECTED, *_ROUNDS, "copy:01", "stale:01", *_CALLS])
+# 每轮列出测量、返回、播放相位字和继续位。无关帧 d0 保持 17。
+_FRAMES = {
+    "default": ((16, 12), None, "m1r-1", [([1], -1, 131040, 0)]),
+    "frame": ((16, 12), 0, "m0r1m1r-2", [([0], 1, 32, 1), ([1], -2, 131040, 0)]),
+    "ties": ((20, 18), 0, "m1r1m0r3m1r-3", [([1], 1, 0, 1), ([0], 3, 2, 1), ([1], -3, 0, 0)]),
+    "pair": (
+        (20, 19),
+        131071,
+        "m1m0r3m0m1r1m1m1r-3",
+        [([1, 0], 3, 0, 1), ([0, 1], 1, 0, 1), ([1, 1], -3, 131071, 0)],
+    ),
+}
+
+
+def _frame_case(path: str):
+    from tests.m8.test_origin import _frame_graph
+
+    kind, start, order, rounds = _FRAMES[path]
+    pair = path == "pair"
+    raw = _frame_graph(len(rounds), pair)
+    result_name = "r"
+    if path == "default":
+        result_name = "correction"
+        entry, *tail = raw.blocks
+        measure, call = entry.operations
+        entry = replace(entry, operations=(measure, (*call[:-1], result_name)))
+        variables = tuple((result_name if k == "r" else k, t) for k, t in raw.variables)
+        raw = replace(raw, blocks=(entry, *tail), variables=variables)
+    width, fraction = kind
+    types = (*raw.types[:2], ("fixed0", f"fixed({width},{fraction},signed)"))
+    encoded = dump_graph(replace(raw, types=types))
+    assert (
+        sha256(encoded).hexdigest()
+        == {
+            "default": "cb496689880de45688baa9ac63f74b4a187817ca8f9629bb74484a623ed7693d",
+            "frame": "8cd4e548050652d0c370980c7d4ecba3ac3abe3c108d7b0e2386ce05e3bb25dd",
+            "ties": "87e834263fa31623d85bd6683ddef1e0b84a22c83aac1519e2454a450cbd1574",
+            "pair": "ec5269cfcb788ccefc1b44d5e904ca7982226a96dcd2555f7ab08bb2c80b707a",
+        }[path]
+    )
+    frame = "d2" if pair else "d1"
+    initial = {"d0": 17} if start is None else {"d0": 17, frame: start}
+    record = {
+        "entry_values": {"round": 0},
+        "frames": initial,
+        "measurements": [bit for bits, *_ in rounds for bit in bits] + [int(not pair)],
+        "returns": [row[1] for row in rounds] + [55],
+        "decode": [131, "版", [1, 0] if pair else [0], kind, 2000],
+    }
+    visits = []
+    frames = initial
+    for i, (bits, result, word, more) in enumerate(rounds):
+        step = i + 1
+        ordinal = 3 * i
+        cursor = 2 * step if pair else step
+        values = {"round": i, "a": bits[0], result_name: result}
+        if pair:
+            values["z"] = bits[1]
+        call = ["E:2" if pair else "E:1", ordinal, i, 131, bits[::-1], result, [result, result]]
+        measured = [[q, b] for q, b in enumerate(bits)]
+        visits.append(
+            [
+                ordinal,
+                "E",
+                "NE" if i else None,
+                [i],
+                values,
+                measured,
+                cursor,
+                [],
+                None,
+                [step] * len(bits),
+                [call],
+                step,
+                frames,
+                [],
+            ]
+        )
+        frames = {"d0": 17, frame: word}
+        gates = [["ShiftPhase", frame, ["delta_var", 3 if pair else 2]], ["Play", frame]]
+        visits.append(
+            [
+                ordinal + 1,
+                "F",
+                "EF",
+                [],
+                values,
+                [],
+                cursor,
+                gates,
+                None,
+                [],
+                [],
+                step,
+                frames,
+                [[frame, word]],
+            ]
+        )
+        checked = dict(values, next_round=step, more=more)
+        visits.append(
+            [ordinal + 2, "N", "FN", [], checked, [], cursor, [], None, [], [], step, frames, []]
+        )
+    visits.append(
+        [len(visits), "J", "NJ", [], checked, [], cursor, [], [], [], [], step, frames, []]
+    )
+    return encoded, record, order, visits
+
+
+@pytest.mark.parametrize(
+    "path", [*_EXPECTED, *_ROUNDS, "copy:01", "stale:01", *_CALLS, *_FRAMES, "table"]
+)
 def test_oracle_01(path: str, tmp_path: Path) -> None:
-    """按原边检查两级条件、计数循环与位调用。未选路径不得消费尾位。"""
-    if path in _CALLS:
+    """按原边检查两级条件、计数循环、调用与帧。未选路径不得消费尾位。"""
+    if path == "table":
+        graph = None
+        inputs = [129, "版", [0], 2000, [["旧", 7, 11], ["版", 3, 9]], [1, 0]]
+    elif path in _FRAMES:
+        graph, inputs, bits, expected_visits = _frame_case(path)
+    elif path in _CALLS:
         graph, inputs, bits, expected_visits = _call_case(path)
     elif path in _EXPECTED:
         graph = dump_graph(_nested_branch())
@@ -332,19 +482,22 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
         bits = list(map(int, digits))
         record = [*bits, 1]
         initial, expected_visits = _counter_expected(path)
-    if path not in _CALLS:
+    if path in _EXPECTED or ":" in path:
         inputs = {"measurements": record, "entry_values": initial}
         expected_visits = [[*row, [], 0] for row in expected_visits]
     root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
     child = subprocess.run(
         [sys.executable, "-I", "-B", "-S", "-c", _WORKER, str(root)],
         cwd=tmp_path,
-        input=json.dumps([graph.decode(), inputs, 7]),
+        input=json.dumps([graph.decode() if graph else None, inputs, 7]),
         text=True,
         capture_output=True,
         check=False,
     )
     assert child.returncode == 0, child.stderr
+    if path == "table":
+        assert json.dumps(json.loads(child.stdout)) == "[9, 3]"
+        return
     modules, files, visits, reads = json.loads(child.stdout)
     assert modules == []
     assert files == []
@@ -357,7 +510,7 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
         assert reads == bits
         return
     assert isinstance(visits, list), visits
-    if path in _CALLS:
+    if path in _CALLS or path in _FRAMES:
         assert visits[0][11] == 1
     assert len(visits) == len(expected_visits), (expected_visits, visits)
     for expected, actual in zip(expected_visits, visits, strict=True):
@@ -369,5 +522,8 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
         assert actual[3:5] == expected[3:5], location
         assert actual[7] == expected[7], location
         assert actual[9] == expected[9], location
+        if path in _FRAMES:
+            assert actual[13] == expected[13], location
+            assert actual[12] == expected[12], location
         assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), location
     assert reads == bits
