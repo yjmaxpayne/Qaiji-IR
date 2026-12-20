@@ -2528,6 +2528,10 @@ def _counted_records(case):
         "valid",
         "tie",
         "nan",
+        "flat_single",
+        "flat_double",
+        "flat_same",
+        "flat_added",
     ],
 )
 def test_origin_03(case):
@@ -2536,6 +2540,24 @@ def test_origin_03(case):
     from qaiji.codec.graph import build_graph
     from qaiji.core.program.graph_codec import SourceLink
 
+    if case in ("flat_single", "flat_double"):
+        from qaiji.codec import parse_qasm3
+        from qaiji.core.semantics import annotate_circuit, build_semantic_summary
+
+        circuit = parse_qasm3(_FLAT if case == "flat_single" else _FLAT + " x q;").circuit
+        summary = build_semantic_summary(circuit=circuit, annotations=annotate_circuit(circuit))
+        expected_ops = [["gate", "X", [0], []]] * (1 if case == "flat_single" else 2)
+        assert summary["operations"] == expected_ops
+        return
+    if case in ("flat_same", "flat_added"):
+        from qaiji.codec import parse_qasm3
+        from qaiji.core.semantics import check_preservation
+
+        original = parse_qasm3(_FLAT).circuit
+        transformed = parse_qasm3(_FLAT if case == "flat_same" else _FLAT + " x q;").circuit
+        expected_status = "passed" if case == "flat_same" else "unsupported"
+        assert check_preservation(original, transformed).status == expected_status
+        return
     if case in _SITE_CASES:
         for observed_site, expected_site in _site_records(case):
             assert repr(observed_site) == repr(expected_site)
