@@ -1173,6 +1173,131 @@ def _check_counter(frontend, kind):
     )
 
 
+# 每项列出使轮号重置的返回位。空集表示两条路径均保留轮号。
+_ROUND_SOURCES = {
+    "header": (0, 1),
+    "local": (),
+    "passed": (),
+    "true": (1,),
+    "false": (0,),
+    "both": (0, 1),
+    "chain": (),
+    "chain_reset": (1,),
+    "middle": (0, 1),
+    "second": (),
+    "second_bad": (0, 1),
+    "mixed": (1,),
+}
+
+
+def _round_graph(kind, mode):
+    _, raw = _decision_pair(2, "r", "r")
+    if mode == "inplace":
+        raw = _counter_case(raw, "in_place")
+    blocks = {b.id: b for b in raw.blocks}
+    edges = {e.id: e for e in raw.edges}
+    initial = {"round": 0}
+    extra = []
+    reset = ("assign", "round", 0)
+    if kind == "header":
+        blocks["E"] = replace(blocks["E"], operations=(reset, *blocks["E"].operations))
+    if kind in ("local", "chain_reset"):
+        blocks["X"] = replace(blocks["X"], operations=(*blocks["X"].operations, reset))
+
+    def transfer(key, *values):
+        edges[key] = replace(edges[key], args=values)
+
+    if kind in ("passed", "true", "false", "both"):
+        extra.append(("zero", "word"))
+        blocks["E"] = replace(
+            blocks["E"], operations=(("assign", "zero", 0), *blocks["E"].operations)
+        )
+        blocks["N"] = replace(blocks["N"], parameters=("round",))
+        transfer("XN", "zero" if kind in ("true", "both") else "round")
+        transfer("E0", "zero" if kind in ("false", "both") else "round")
+    elif kind in ("second", "second_bad", "mixed"):
+        extra.extend((("seed", "word"), ("spare", "word")))
+        initial["seed"] = 0
+        blocks["E"] = replace(blocks["E"], parameters=("round", "seed"))
+        transfer("N1", *edges["N1"].args, "seed")
+        blocks["N"] = replace(blocks["N"], parameters=("spare", "round"))
+        for key in ("XN", "E0"):
+            swap = kind == "second_bad" or (kind == "mixed" and key == "XN")
+            values = ("round", "seed") if swap else ("seed", "round")
+            transfer(key, *values)
+    elif kind in ("chain", "chain_reset", "middle"):
+        blocks["M"] = Block("M", "root", (), (reset,), ("jump",))
+        edges["MN"] = Edge("MN", "M", "N", None)
+        for key in ("XN", "E0"):
+            edges[key] = replace(edges[key], target="M")
+        if kind != "middle":
+            extra.append(("temp", "word"))
+            blocks["M"] = replace(blocks["M"], parameters=("temp",), operations=())
+            blocks["N"] = replace(blocks["N"], parameters=("round",))
+            transfer("XN", "round")
+            transfer("E0", "round")
+            transfer("MN", "temp")
+    return replace(
+        raw,
+        blocks=tuple(blocks.values()),
+        edges=tuple(edges.values()),
+        variables=(*raw.variables, *extra),
+    ), initial
+
+
+def _check_round_source(frontend, case):
+    from qaiji.core.classical_expr import BitType
+    from qaiji.core.program.call import FunctionSpec
+    from qaiji.core.program.flow import check_values
+
+    kind, mode = case.removeprefix("round_source_").rsplit("_", 1)
+    graph, initial = _round_graph(kind, mode)
+    check_values(graph, entry_values=initial)
+    resets = _ROUND_SOURCES[kind]
+    header = graph.blocks[0]
+    assert header.operations[-1] == ("ExternCall", "decode", ("m",), 2000, "r")
+    assert graph.edges[0].args[0] == ("round" if mode == "inplace" else "next_round")
+    for bit in (0, 1):
+        operations = (*header.operations[:-1], ("assign", "r", bit))
+        mirror = replace(graph, blocks=(replace(header, operations=operations), *graph.blocks[1:]))
+        visits = trace_values(mirror, itertools.repeat(0), entry_values=initial)
+        path = (
+            "E"
+            + ("X" if bit else "")
+            + ("M" if kind.startswith("chain") or kind == "middle" else "")
+            + "N"
+        )
+        expected = path * 3 if bit in resets else path * 2 + "J"
+        rounds = (0, 1, 1) if bit in resets else (0, 1)
+        observed = list(itertools.islice(visits, len(path) * 3))
+        assert (
+            "".join(v.block for v in observed),
+            tuple(v.parameters[0] for v in observed if v.block == "E"),
+        ) == (expected, rounds)
+
+    options = dict(
+        functions={"decode": FunctionSpec(129, "版", (0,), BitType(), 2000)},
+        version="版",
+        entry_values=initial,
+    )
+    if not resets:
+        original = repr(graph)
+        built = frontend.build_graph(graph, **options)
+        assert repr(built) == original
+        return
+    with pytest.raises(GraphError) as caught:
+        frontend.build_graph(graph, **options)
+    error = caught.value
+    assert repr((error.code, error.location, error.expected, error.actual)) == repr(
+        (
+            "unsupported_combination",
+            "blocks.E.terminator",
+            "single condition with extern",
+            "nested if",
+        )
+    )
+
+
 def _visit_decisions(graph, sites, limit, expected_bit, names, ids):
     from qaiji.core.program.call import CallExecution, CallMeasurements
     from qaiji.core.program.flow import MeasurementSlots
@@ -1903,6 +2028,11 @@ def _check_slot_bindings(frontend, case):
             for mode in ("graph", "program")
             for kind in (*_VERSION_INPUTS, "limit", "bound", "branch")
         ),
+        *(
+            f"round_source_{kind}_{mode}"
+            for kind in _ROUND_SOURCES
+            for mode in ("separate", "inplace")
+        ),
         "header_build_api",
         "header_document_api",
     ],
@@ -1916,6 +2046,8 @@ def test_origin_01(case):
         _check_diagnostic(frontend, case)
     elif isinstance(case, str) and case.startswith("across_"):
         _check_across(frontend, case[7:])
+    elif isinstance(case, str) and case.startswith("round_source_"):
+        _check_round_source(frontend, case)
     elif isinstance(case, str) and case.startswith("counter_"):
         _check_counter(frontend, case[8:])
     elif isinstance(case, str) and case.startswith("header_"):

@@ -175,8 +175,10 @@ def bind_graph_calls(
 def _check_call_branches(graph: ControlFlowGraph) -> None:
     """拒收外部调用与嵌套条件的组合。循环计数不构成一层条件。"""
     successors: dict[str, list[str]] = {b.id: [] for b in graph.blocks}
+    incoming: dict[str, list[Edge]] = {b.id: [] for b in graph.blocks}
     for edge in graph.edges:
         successors[edge.source].append(edge.target)
+        incoming[edge.target].append(edge)
 
     def arm(start: str, stop: str) -> set[str]:
         # 回访分支块后就进入新一轮。此时不能再沿另一个分支前进。
@@ -194,6 +196,36 @@ def _check_call_branches(graph: ControlFlowGraph) -> None:
         (edge.source, edge.label): edge for edge in graph.edges
     }
     dominators = _dominators(graph)
+
+    def inherits_round(start: str, header: str, current: str) -> bool:
+        """从计数块入口逆查轮号。每条传值路径都须来自循环头的轮号形参。"""
+        pending = [(start, current)]
+        seen: set[tuple[str, str]] = set()
+        while pending:
+            key, variable = pending.pop()
+            if (key, variable) in seen:
+                continue
+            seen.add((key, variable))
+            if key == header:
+                if variable != current:
+                    return False
+                continue
+
+            # 形参取实际入边的实参。其他变量取最近支配块的出口快照。
+            parameters = blocks[key].parameters
+            if variable in parameters:
+                column = parameters.index(variable)
+                sources = [(edge.source, edge.args[column]) for edge in incoming[key]]
+            else:
+                parent = max(dominators[key] - {key}, key=lambda k: len(dominators[k]))
+                sources = [(parent, variable)]
+            for source, argument in sources:
+                for op in blocks[source].operations:
+                    target = _target(op)
+                    if target is not None and op[target] == argument:
+                        return False
+                pending.append((source, argument))
+        return True
 
     def is_counter(block: Block, condition: object) -> bool:
         # check_values 已检查谓词和边。比较为真时走的边须返回支配块。
@@ -218,7 +250,9 @@ def _check_call_branches(graph: ControlFlowGraph) -> None:
                         if first.get(current, updated) < updated:
                             return False
                         parameters = blocks[back.target].parameters
-                        return (current, step) in zip(parameters, back.args, strict=True)
+                        if (current, step) not in zip(parameters, back.args, strict=True):
+                            return False
+                        return inherits_round(block.id, back.target, current)
         return False
 
     conditions = []
