@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass as _dataclass
 from dataclasses import replace
 from types import MappingProxyType as _MappingProxyType
 from typing import Literal
@@ -18,9 +19,11 @@ from qaiji.core.classical_expr import BitType, FixedType
 from qaiji.core.program.call import BoundCall, FunctionSpec, _check_table, bind_calls
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Instruction, Region
 from qaiji.core.program.flow import _target, check_values
+from qaiji.core.program.graph_codec import GraphIndex as _GraphIndex
 from qaiji.core.program.graph_codec import SourceLink as _SourceLink
 from qaiji.core.program.graph_codec import load_graph as _load_graph
 from qaiji.core.program.origin import _L4_OPS
+from qaiji.core.program.origin import index_program as _index_program
 
 
 def bind_graph_calls(
@@ -251,6 +254,121 @@ def graph_payload(
     return tuple(operations), _MappingProxyType(links)
 
 
+@_dataclass(frozen=True, slots=True)
+class _SourceProgram:
+    graph: ControlFlowGraph
+    operations: tuple[Instruction, ...]
+    links: Mapping[str, _SourceLink]
+    index: _GraphIndex
+
+
+class _Positions:
+    """将解析器的行列换算为原始字节区间。"""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.lines = [0]
+        self.offsets = [0]
+        for i, char in enumerate(text):
+            if char == "\n":
+                self.lines.append(i + 1)
+            self.offsets.append(self.offsets[-1] + len(char.encode()))
+
+    def interval(self, node: ast.Statement) -> tuple[int, int]:
+        span = node.span
+        assert span is not None
+        start = self.lines[span.start_line - 1] + span.start_column
+        end = self.lines[span.end_line - 1] + span.end_column + 1
+        if isinstance(node, ast.BranchingStatement):
+            # 只记条件头。跳过注释中的括号。无花括号时停在条件的右括号。
+            if node.if_block:
+                child = node.if_block[0].span
+                assert child is not None
+                end = self.lines[child.start_line - 1] + child.start_column
+            for token in re.finditer(r"//[^\n]*|/\*.*?\*/|[){]", self.text[start:end], re.DOTALL):
+                if token[0] == ")":
+                    end = start + token.end()
+                if token[0] == "{":
+                    end = start + token.end()
+                    break
+        return self.offsets[start], self.offsets[end]
+
+
+def _source_keys(keys: tuple[str, ...] | None, count: int) -> tuple[str, ...]:
+    if keys is None:
+        return tuple(str(i) for i in range(count))
+    if type(keys) is not tuple:
+        raise GraphError("invalid_shape", "keys", "tuple", keys)
+    if len(keys) != count:
+        raise GraphError("source_count", "keys", count, len(keys))
+    seen = set()
+    for i, key in enumerate(keys):
+        if type(key) is not str:
+            raise GraphError("invalid_shape", f"keys[{i}]", "str", key)
+        if key in seen:
+            raise GraphError("duplicate_key", f"keys[{i}]", "unique", key)
+        seen.add(key)
+    return keys
+
+
+def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourceProgram:
+    """读取无循环和外部调用的源码。返回原图、L4 操作表、来源表和索引。
+
+    Args:
+        src: 含版本头的 OpenQASM 3 源码。
+        keys: 按词法顺序指定的唯一来源键。省略时使用从零开始的十进制字符串。
+
+    Returns:
+        来源表按词法顺序记录测量、条件头、赋值和门。位置为半开字节区间。
+        条件头记录假边和真边。门记录直接到达该块的条件边。
+
+    Raises:
+        GraphError: 源码、来源键或关联无效。
+    """
+    tree = _parse_source(src)
+    for node in tree.statements:
+        if isinstance(node, (ast.ForInLoop, ast.WhileLoop, ast.ExternDeclaration)):
+            raise GraphError(
+                "unsupported_statement",
+                _at(node),
+                "measure, if, assign or gate",
+                type(node).__name__,
+            )
+    reader = _Reader({}, "")
+    graph = reader.read(tree)
+    names = _source_keys(keys, len(reader.sources))
+    positions = _Positions(src)
+    pending = {b.id: iter(b.operations) for b in graph.blocks}
+    incoming: dict[str, list[Edge]] = {b.id: [] for b in graph.blocks}
+    outgoing: dict[str, dict[int, str]] = {b.id: {} for b in graph.blocks}
+    for edge in graph.edges:
+        incoming[edge.target].append(edge)
+        if edge.label is not None:
+            outgoing[edge.source][edge.label] = edge.id
+
+    operations: list[Instruction] = []
+    links: dict[str, _SourceLink] = {}
+    for key, (block, statement) in zip(names, reader.sources, strict=True):
+        number = None
+        edges: tuple[str, ...] = ()
+        if isinstance(statement, ast.BranchingStatement):
+            edges = (outgoing[block][0], outgoing[block][1])
+        else:
+            op = next(pending[block])
+            if op[0] in _L4_OPS:
+                number = len(operations)
+                operations.append(op)
+            if isinstance(statement, ast.QuantumGate):
+                # 两臂都到达的汇合门不依赖某一条条件边。
+                match incoming[block]:
+                    case [Edge(id=edge_id, label=0 | 1)]:
+                        edges = (edge_id,)
+        links[key] = _SourceLink(block, positions.interval(statement), number, edges)
+    table = tuple(operations)
+    index = _index_program(graph, src.encode(), table, links)
+    return _SourceProgram(graph, table, _MappingProxyType(links), index)
+
+
 def parse_graph(
     src: str,
     *,
@@ -278,13 +396,17 @@ def parse_graph(
     Raises:
         GraphError: 语法、版本、声明、操作或取值无效。
     """
+    return _Reader(functions or {}, version).read(_parse_source(src))
+
+
+def _parse_source(src: str) -> ast.Program:
     try:
         program = openqasm3.parse(src, ignore_version=True)
     except (QASM3ParsingError, ValueError, RecursionError) as exc:
         raise _syntax_error(src, exc) from exc
     if program.version not in ("3", "3.0"):
         raise GraphError("unsupported_version", "1:1", "3 or 3.0", program.version)
-    return _Reader(functions or {}, version).read(program)
+    return program
 
 
 def _syntax_error(src: str, exc: Exception) -> GraphError:
@@ -321,6 +443,7 @@ class _Reader:
     def __init__(self, functions: Mapping[str | int, FunctionSpec], version: str) -> None:
         self.functions = functions
         self.version = version
+        self.sources: list[tuple[str, ast.Statement]] = []
         self.externs: set[str] = set()
         self.words: dict[str, int] = {}
         self.fixed: dict[str, str] = {}
@@ -415,6 +538,16 @@ class _Reader:
                 raise GraphError(
                     "unsupported_statement", _at(node), "no annotation", node.annotations
                 )
+            if isinstance(
+                node,
+                (
+                    ast.QuantumMeasurementStatement,
+                    ast.ClassicalAssignment,
+                    ast.QuantumGate,
+                    ast.BranchingStatement,
+                ),
+            ):
+                self.sources.append((self.current, node))
             match node:
                 case ast.Include(filename="stdgates.inc"):
                     continue

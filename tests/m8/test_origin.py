@@ -1929,6 +1929,105 @@ def _nested_origin(case):
     return _origin_result(graph, data, operations, links), expected
 
 
+_SOURCE_KEYS = ("E", "outer", "I", "inner", "H", "X", "L", "F", "J")
+_KEY_ERRORS = {
+    "few_keys": (("x",), ("source_count", "keys", 2, 1)),
+    "extra_keys": (("x", "y", "z"), ("source_count", "keys", 2, 3)),
+    "same_key": (("x", "x"), ("duplicate_key", "keys[1]", "unique", "x")),
+    "key_type": (("x", 12), ("invalid_shape", "keys[1]", "str", 12)),
+    "container": ("xy", ("invalid_shape", "keys", "tuple", "xy")),
+}
+_HEADERS = {
+    "compact": "if(a == 0)",
+    "multiline": "if (a /* { */ == 0)\n  /* } { */ {",
+    "same_line": "if (a == 0) /* λ */ {",
+    "line_comment": "if (a == 0) // {\n{",
+}
+
+
+def _source_example(case, parse):
+    from qaiji.core.program.graph_codec import SourceLink
+
+    if case in _KEY_ERRORS:
+        keys, expected = _KEY_ERRORS[case]
+        try:
+            parse(_FLAT + " x q;", keys=keys)
+        except GraphError as error:
+            return (error.code, error.location, error.expected, error.actual), expected
+        return None, expected
+    if case == "join":
+        text = _HEADER + "qubit[2] q; bit a; a = measure q[1]; if(a) { x q[0]; } cz q[0], q[1];"
+        program = parse(text)
+        assert sum(e.target == "b1" for e in program.graph.edges) == 2
+        return tuple(x.edges for x in program.links.values()), ((), ("e2", "e0"), ("e0",), ())
+    if case in _HEADERS:
+        header = _HEADERS[case]
+        prefix = _HEADER + "qubit q; bit a; a = measure q;\n"
+        text = prefix + header + " x q;" + (" }" if header.endswith("{") else "")
+        program = parse(text)
+        start = len(prefix.encode())
+        stop = start + len(header.encode())
+        expected = (
+            ("0", "1", "2"),
+            SourceLink("b0", (start, stop), None, ("e2", "e0")),
+            SourceLink("b2", (stop + 1, stop + 5), 1, ("e0",)),
+            (1, 0),
+        )
+        links = list(program.links.values())
+        return (
+            tuple(program.links),
+            links[1],
+            links[2],
+            list(program.index.origins.values())[1][-1],
+        ), expected
+
+    bundle = json.loads((Path(__file__).parent / "fixtures/graphs.json").read_text())
+    first, second = bundle["sources"]
+    assert first["text"].replace("    x q", "      x q") == second["text"]
+    assert "λ" in first["text"] and first["text"].count("d = 0;") == 2
+    if case == "identities":
+        before, after, padded, renamed = (
+            parse(text, keys=keys).index
+            for text, keys in (
+                (first["text"], _SOURCE_KEYS),
+                (second["text"], _SOURCE_KEYS),
+                (first["text"] + "  ", _SOURCE_KEYS),
+                (first["text"], (*_SOURCE_KEYS[:5], "门", *_SOURCE_KEYS[6:])),
+            )
+        )
+        return (
+            before.semantic_id == after.semantic_id,
+            before.origins == padded.origins,
+            before.origin_id != padded.origin_id,
+            before.file_digest == renamed.file_digest,
+            before.origin_id != renamed.origin_id,
+        ), (True,) * 5
+
+    source = first if case == "lexical" else second
+    raw = source["text"].encode()
+    assert raw.index(b"x q") == (160 if case == "lexical" else 162)
+    graph_input = parse(source["text"], keys=_SOURCE_KEYS)
+    index = graph_input.index
+    blocks = ("b0", "b0", "b2", "b2", "b3", "b3", "b4", "b5", "b1")
+    edges = {"outer": ("e5", "e0"), "inner": ("e3", "e1"), "X": ("e1",)}
+    links, origins = {}, {}
+    for key, block in zip(_SOURCE_KEYS, blocks, strict=True):
+        start, end, number, op, ids = source["origins"][key]
+        assert raw[start:end] == bundle["tokens"][key].encode()
+        links[key] = SourceLink(block, (start, end), op, edges.get(key, ()))
+        origins[key] = start, end, number, op, tuple(ids)
+    operations = (("measure", 1, "a"), ("measure", 0, "b"), ("X", 0), ("CZ", 0, 1))
+    return (
+        graph_input.graph.entry,
+        graph_input.operations,
+        dict(graph_input.links),
+        dict(index.origins),
+        index.file_digest,
+        index.semantic_id,
+        index.origin_id,
+    ), ("b0", operations, links, origins, source["file"], source["semantic"], source["origin"])
+
+
 _INVALID_SPANS = {
     "bounds": (3, -1),
     "both": (3, -1),
@@ -1946,6 +2045,12 @@ _INVALID_SPANS = {
 @pytest.mark.parametrize(
     "case",
     [
+        "lexical",
+        "indented",
+        "identities",
+        "join",
+        *_HEADERS,
+        *_KEY_ERRORS,
         *_INVALID_SPANS,
         "negative",
         "limit",
@@ -1970,6 +2075,12 @@ def test_origin_03(case):
     from qaiji.codec.graph import build_graph
     from qaiji.core.program.graph_codec import SourceLink
 
+    if case in ("lexical", "indented", "identities", "join", *_HEADERS, *_KEY_ERRORS):
+        from qaiji.codec.graph import parse_program
+
+        actual, wanted = _source_example(case, parse_program)
+        assert repr(actual) == repr(wanted)
+        return
     if case in ("swap", "missing", "block", *_DOCUMENT_ORIGINS):
         observed, expected = _nested_origin(case)
     else:
