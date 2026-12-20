@@ -19,13 +19,14 @@ from qaiji.core.program.graph_codec import dump_graph
 # 绕开根包的解析器依赖。子进程只接收图、输入记录和观察窗。
 _WORKER = """
 import json, sys, types
+from hashlib import sha256
 from pathlib import Path
 
 package = sys.modules["qaiji"] = types.ModuleType("qaiji")
 package.__path__ = [sys.argv[1]]
 from qaiji.core.program.call import FunctionSpec
 from qaiji.core.classical_expr import BitType, FixedType
-from qaiji.core.program.graph_codec import load_graph
+from qaiji.core.program.graph_codec import dump_graph, load_graph
 from qaiji.core.program.flow import check_values
 from qaiji.core.program.cfg import GraphError
 import qaiji.core.semantics
@@ -120,6 +121,8 @@ try:
         from qaiji.core.semantics.interpreter import observe
         result = observe(graph, stream(), window, **options)
         visits = [result.status, [describe(v) for v in result.visits], result.next_edge, result.request]
+        if sys.argv[-1] == "prefix":
+            visits.append(sha256(dump_graph(graph)).hexdigest())
     else:
         visits = evaluate(graph, stream(), window, entry_values=initial, **options) if initial or options else evaluate(graph, stream(), window)
         visits = [describe(v) for v in visits]
@@ -740,13 +743,13 @@ _BOUNDARIES = (
 )
 
 
-def _boundary_graph(source, frame, bits, status):
+def _boundary_graph(source, frame, measurements):
     if frame is None:
         graph, record, _ = _single_entry(source, [0], "0")
     else:
         graph, names = _pair_graph(source, frame)
         record = {"entry_values": {}, "declarations": names, "frames": {"d0": 17, "d1": 0}}
-    record["measurements"] = bits if status == "missing_input" else [*bits, 0]
+    record["measurements"] = measurements
     return graph, record
 
 
@@ -841,6 +844,82 @@ def _boundary_expected(source, frame, bits, status, request):
     return [[], [], [status, rows, back if status == "observed_prefix" else None, request], reads]
 
 
+def _run_graph(document, record, window, mode, tmp_path):
+    root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-S",
+            "-c",
+            _WORKER,
+            str(root),
+            *mode,
+        ],
+        cwd=tmp_path,
+        input=json.dumps([document.decode(), record, window]),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    return json.loads(child.stdout)
+
+
+def _check_prefixes(source, frame, bits, window, tmp_path):
+    # 两个窗口读取同一份原图和同一条流。入口测量单计。
+    graph, record = _boundary_graph(source, frame, bits)
+    document = dump_graph(graph)
+    digest = sha256(document).hexdigest()
+    short, long = [
+        _run_graph(document, record, limit, ["prefix"], tmp_path) for limit in (7, window)
+    ]
+    short_digest = short[2].pop()
+    long_digest = long[2].pop()
+    assert short_digest == digest
+    assert long_digest == digest
+    expected = _boundary_expected(source, frame, bits[:8], "observed_prefix", None)
+    assert json.dumps(short, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+    # 长窗第八步的入边必须是短窗尚未执行的下一条原边。
+    rows = long[2][1]
+    assert short[2][2] == rows[8][2]
+    for left, right in zip(short[2][1], rows[:8], strict=True):
+        assert json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+    if frame is None:
+        path = "1" + "3" * 17
+        visits = _measured_expected(source, bits, path)[2][:-1]
+        edge = "e3" if source == "while" else "X1"
+    else:
+        # 每次访问 B 增加 5。末边 BA 只指向下一块。
+        path = (
+            ("EB", 5),
+            ("BA", 5),
+            ("AB", 10),
+            ("BA", 10),
+            ("AB", 15),
+            ("BA", 15),
+            ("AB", 20),
+            ("BA", 20),
+            ("AB", 25),
+            ("BA", 25),
+            ("AB", 30),
+            ("BA", 30),
+            ("AB", 35),
+            ("BA", 35),
+            ("AB", 40),
+            ("BA", 40),
+            ("AB", 45),
+            ("BA", 45),
+        )
+        visits = _pair_expected(frame, bits, path)[2][:-1]
+        edge = "BA"
+    expected = [[], [], ["observed_prefix", visits, edge, None], "m1" * 18]
+    assert json.dumps(long, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
 @pytest.mark.parametrize(
     "source,stream,window,path,frame,boundary",
     [
@@ -863,14 +942,23 @@ def _boundary_expected(source, frame, bits, status, request):
         for name, stream, status, request in _BOUNDARIES
         for frame, sources in ((None, ("while", "API")), ("d1", ("API", "document")))
         for source in sources
+    ]
+    + [
+        pytest.param(source, "1" * 18, 17, "prefix", frame, None, id=f"prefix-{frame}-{source}")
+        for frame, sources in ((None, ("while", "API")), ("d1", ("API", "document")))
+        for source in sources
     ],
 )
 def test_oracle_02(source, stream, window, path, frame, boundary, tmp_path):
     """按原边检查退出、测量请求与截止。流末的额外位用于检查预取。"""
     bits = list(map(int, stream))
+    if path == "prefix":
+        _check_prefixes(source, frame, bits, window, tmp_path)
+        return
     if boundary:
         status, request = boundary
-        graph, record = _boundary_graph(source, frame, bits, status)
+        measurements = bits if status == "missing_input" else [*bits, 0]
+        graph, record = _boundary_graph(source, frame, measurements)
         expected = _boundary_expected(source, frame, bits, status, request)
     elif frame is None:
         graph, record, expected = _single_entry(source, bits, path)
@@ -883,24 +971,6 @@ def test_oracle_02(source, stream, window, path, frame, boundary, tmp_path):
             "frames": {"d0": 17, "d1": 0},
         }
         expected = _pair_expected(frame, bits, path)
-    root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
-    child = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            "-S",
-            "-c",
-            _WORKER,
-            str(root),
-            *(["observe"] if boundary else []),
-        ],
-        cwd=tmp_path,
-        input=json.dumps([dump_graph(graph).decode(), record, window]),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert child.returncode == 0, child.stderr
-    observed = json.loads(child.stdout)
+    mode = ["observe"] if boundary else []
+    observed = _run_graph(dump_graph(graph), record, window, mode, tmp_path)
     assert json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True)
