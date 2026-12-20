@@ -574,7 +574,8 @@ def _parse_source(src: str) -> ast.Program:
     except (QASM3ParsingError, ValueError, RecursionError) as exc:
         raise _syntax_error(src, exc) from exc
     if program.version not in ("3", "3.0"):
-        raise GraphError("unsupported_version", "1:1", "3 or 3.0", program.version)
+        location = _at(program) if program.version is not None else "1:1"
+        raise GraphError("unsupported_version", location, "3 or 3.0", program.version)
     return program
 
 
@@ -633,7 +634,7 @@ class _Reader:
         self.blocks: list[Block] = []
         self.frame_results: dict[str, str] = {}
         self.branch_locations: dict[str, str] = {}
-        self.call_locations: dict[str, str] = {}
+        self.operation_locations: dict[str, str] = {}
         self.declaration_locations: dict[str, str] = {}
         self.word_locations: dict[str, str] = {}
         self.edges: list[Edge] = []
@@ -701,9 +702,9 @@ class _Reader:
                 version=self.version,
             )
         except GraphError as exc:
-            call_path = exc.location.partition("]")[0] + "]"
-            if call_path in self.call_locations:
-                raise _SourceError(exc, self.call_locations[call_path]) from exc
+            path = exc.location.partition("]")[0] + "]"
+            if path in self.operation_locations:
+                raise _SourceError(exc, self.operation_locations[path]) from exc
             if exc.code != "unsupported_combination":
                 raise
             location = self.branch_locations[exc.location]
@@ -907,7 +908,7 @@ class _Reader:
                 raise GraphError("extern_argument", _at(node), "measurement name", arg)
             args.append(self._read_bit(node, arg))
         path = f"blocks.{self.current}.operations[{len(self.pending)}]"
-        self.call_locations[path] = _at(node)
+        self.operation_locations[path] = _at(node)
         self.pending.append(("ExternCall", name, tuple(args), spec.latency_bound_ns, target))
         self.definitions[target] = object()
 
@@ -1041,6 +1042,8 @@ class _Reader:
         self.blocks[0] = replace(self.blocks[0], parameters=parameters)
         self.current = check
         self.pending.extend((("increment", index, successor), ("below", successor, count, more)))
+        # below 的轮数来自循环头。保持图内路径，另记原始行列。
+        self.operation_locations[f"blocks.{check}.operations[{len(self.pending) - 1}]"] = _at(node)
         self._end(("branch", more))
         self._connect(check, exit_block, 0)
         self.edges.append(Edge(f"e{len(self.edges)}", check, "b0", 1, args))

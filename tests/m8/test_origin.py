@@ -611,6 +611,76 @@ def _check_measured(frontend, case):
         assert semantic_id(item) == semantic_id(manual)
 
 
+_VERSION_INPUTS = {
+    "first": ("", "1:1"),
+    "moved": ("\n// comment\n  ", "3:3"),
+    "fake": ("// OPENQASM 2.0;\n/*π*/  ", "2:8"),
+    "absent": ("\n  ", "1:1"),
+}
+
+
+def _check_header(frontend, case):
+    from qaiji.core.program.graph_codec import dump_graph
+
+    _, mode, kind = case.split("_")
+    read = frontend.parse_graph if mode == "graph" else frontend.parse_program
+    options = {}
+    position = None
+    if kind in _VERSION_INPUTS:
+        prefix, path = _VERSION_INPUTS[kind]
+        code, expected, actual = "unsupported_version", "3 or 3.0", "2.0"
+        if kind == "absent":
+            actual = None
+            data = prefix + "qubit q; x q;"
+            assert "OPENQASM" not in data
+        else:
+            data = prefix + "OPENQASM 2.0;\nqubit q; x q;"
+            line, column = map(int, path.split(":"))
+            assert data.splitlines()[line - 1][column - 1 :] == "OPENQASM 2.0;"
+    else:
+        code, expected, actual = "merge_type", "fixed(16,0,signed)", 32768
+        path = "blocks.b1.operations[1][2]"
+        head = "OPENQASM 3;\nqubit q; bit a;\n"
+        if kind == "api":
+            _, graph = _loop_pair(32768)
+            assert graph.blocks[-2].operations[1] == ("below", "next_round", 32768, "more")
+            path = "blocks.C.operations[1][2]"
+            options = {"entry_values": {"round": 0, "bit_snapshot": 0}}
+            if mode == "build":
+                read, data = frontend.build_graph, graph
+            else:
+                read, data = frontend.parse_graph_document, dump_graph(graph)
+        elif kind == "limit":
+            data = head + "  for int i in [0:32766] { a = measure q; }"
+            result = read(data)
+            graph = result if mode == "graph" else result.graph
+            assert len(graph.blocks) == 3
+            comparison = graph.blocks[1].operations[1]
+            assert repr(comparison) == repr(("below", "next_round", 32767, "more"))
+            return
+        elif kind == "branch":
+            data = head + "\n/*π*/  for int i in [1:32768] { a = measure q;\nif(a) x q; }"
+            position, path = "4:8", "blocks.b3.operations[1][2]"
+        else:
+            assert kind == "bound"
+            data = head + "  for int i in [0:32767] { a = measure q; }"
+            position = "3:3"
+        if position:
+            line, column = map(int, position.split(":"))
+            assert data.splitlines()[line - 1][column - 1 :].startswith("for int i")
+
+    with pytest.raises(GraphError) as caught:
+        read(data, **options)
+    error = caught.value
+    fields = (error.code, error.location, error.expected, error.actual)
+    assert repr(fields) == repr((code, path, expected, actual))
+    assert getattr(error, "source_location", None) == position
+    message = f"{code} at {path}. Expected {expected!r}. Got {actual!r}."
+    if position:
+        message += f" Source {position}."
+    assert str(error) == message
+
+
 _DIAGNOSTICS = (
     "assign",
     "slot",
@@ -1828,6 +1898,13 @@ def _check_slot_bindings(frontend, case):
         *(f"diagnostic_{mode}_{kind}" for mode in ("graph", "program") for kind in _DIAGNOSTICS),
         "diagnostic_graph_api",
         *("counter_" + kind for kind in _COUNTERS),
+        *(
+            f"header_{mode}_{kind}"
+            for mode in ("graph", "program")
+            for kind in (*_VERSION_INPUTS, "limit", "bound", "branch")
+        ),
+        "header_build_api",
+        "header_document_api",
     ],
 )
 def test_origin_01(case):
@@ -1841,6 +1918,8 @@ def test_origin_01(case):
         _check_across(frontend, case[7:])
     elif isinstance(case, str) and case.startswith("counter_"):
         _check_counter(frontend, case[8:])
+    elif isinstance(case, str) and case.startswith("header_"):
+        _check_header(frontend, case)
     elif case in _SLOT_CASES:
         _check_slot_bindings(frontend, case)
     elif case in _FRAME_CASES:

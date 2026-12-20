@@ -169,6 +169,13 @@ for 循环头对应计数块。来源记录依次列出退出边和回边。
 空范围会触发 ``invalid_range``。诊断包含 for 的位置和实际轮数。
 嵌套 for 会触发 ``unsupported_loop``。诊断指向内层循环。
 
+两个源码入口都按原文定位版本头和循环头。
+版本不受支持时，``unsupported_version`` 的 ``location`` 指向 ``OPENQASM``。
+缺少版本头时，位置仍为 ``1:1``。
+合成的循环计数使用 16 位有符号整数。最大轮数为 32767。
+轮数超过 32767 时，``merge_type`` 的 ``location`` 保留图内比较操作的参数路径。
+``source_location`` 和消息另给出 ``for`` 的行列。行和列都从 1 开始。
+
 对原图、原始字节、L4 操作表和来源表调用
 ``core.program.origin.index_program(graph, source, operations, links)``。
 源码的每条记录都使用非空半开字节区间。
