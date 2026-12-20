@@ -5,8 +5,9 @@
 import json
 import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
+from math import tau
 from pathlib import Path
 
 import pytest
@@ -60,7 +61,7 @@ if document is None:
 
 bits, initial = record["measurements"], record["entry_values"]
 graph = load_graph(document.encode())
-check_values(graph, entry_values=initial)
+check_values(graph, entry_values=initial, declarations=record.get("declarations"))
 reads = []
 def stream():
     for bit in bits:
@@ -69,6 +70,8 @@ def stream():
         yield bit
 
 options = {}
+if "declarations" in record:
+    options.update(declarations=record["declarations"], initial_frames=record["frames"])
 order = []
 def replies():
     for value in record["returns"]:
@@ -111,7 +114,7 @@ assert Path(sys.modules[evaluate.__module__].__file__) == source
 files = [name for name in files if name != str(source) and
          name != sys.modules[evaluate.__module__].__cached__]
 try:
-    visits = evaluate(graph, stream(), window, entry_values=initial, **options) if initial else evaluate(graph, stream(), window)
+    visits = evaluate(graph, stream(), window, entry_values=initial, **options) if initial or options else evaluate(graph, stream(), window)
     visits = [describe(v) for v in visits]
 except GraphError as error:
     visits = {"code": error.code, "location": error.location}
@@ -625,12 +628,83 @@ def _measured_expected(source, bits, path):
     return [[], [], rows, bits]
 
 
-@pytest.mark.parametrize("source", ["while", "API"])
-@pytest.mark.parametrize(
-    "stream,window,path", _MEASURED_PATHS, ids=["zero", "one", "repeat", "seven", "seventeen"]
+# 手列每次访问的原边和相位字。各行从入口测量写到汇合。
+_PAIR_PATHS = (
+    ("00", 7, (("EA", 0), ("AJ", 0))),
+    ("10", 17, (("EB", 5), ("BJ", 5))),
+    ("0110", 17, (("EA", 0), ("AB", 5), ("BA", 5), ("AJ", 5))),
+    ("1110", 7, (("EB", 5), ("BA", 5), ("AB", 10), ("BJ", 10))),
 )
-def test_oracle_02(source, stream, window, path, tmp_path):
-    """按原边检查两个入口的测后退出。流末追加一位检查预取。"""
+
+
+def _pair_expected(frame, bits, path):
+    initial = {"位": bits[0]}
+    frames = {"d0": 17, "d1": 0}
+    rows = [[0, "E", None, [], initial, [[1, bits[0]]], 1, [], None, [1], [], 0, frames, []]]
+    for i, (edge, phase) in enumerate(path[:-1], 1):
+        block = edge[1]
+        gate = ["X", 0] if block == "A" else ["ShiftPhase", frame, 5 * tau / 131072]
+        values = {**initial, block.lower(): bits[i]}
+        rows.append(
+            [
+                i,
+                block,
+                edge,
+                [],
+                values,
+                [[0, bits[i]]],
+                i + 1,
+                [gate],
+                None,
+                [i],
+                [],
+                0,
+                {**frames, "d1": phase},
+                [],
+            ]
+        )
+    size = len(bits)
+    edge, phase = path[-1]
+    rows.append(
+        [
+            size,
+            "J",
+            edge,
+            [],
+            initial,
+            [],
+            size,
+            [["CZ", 0, 1]],
+            [],
+            [],
+            [],
+            0,
+            {**frames, "d1": phase},
+            [],
+        ]
+    )
+    return [[], [], rows, "".join(f"m{bit}" for bit in bits)]
+
+
+def _pair_graph(source, frame):
+    from tests.m8.test_origin import _alternating_graph
+
+    from qaiji.codec.graph import build_graph, parse_graph_document
+
+    raw, names = _alternating_graph("paths")
+    b, *rest = raw.blocks
+    b = replace(b, operations=(("ShiftPhase", frame, 5 * tau / 131072), ("measure", 0, "b")))
+    raw = replace(raw, blocks=(b, *rest))
+    if source == "API":
+        graph = build_graph(raw, declarations=names)
+    else:
+        data = json.dumps({"version": "qaiji.cfg/1", **asdict(raw)}, ensure_ascii=False)
+        graph = parse_graph_document(data.encode(), declarations=names)
+    assert dump_graph(graph) == dump_graph(raw)
+    return graph, names
+
+
+def _single_entry(source, bits, path):
     from tests.m8.test_origin import _HEADER, _measured_graph
 
     from qaiji.codec.graph import build_graph, parse_graph
@@ -644,9 +718,42 @@ def test_oracle_02(source, stream, window, path, tmp_path):
     else:
         graph = build_graph(manual)
     assert canonical_bytes(graph) == canonical_bytes(manual)
-    bits = list(map(int, stream))
     expected = _measured_expected(source, bits, path)
     record = {"measurements": [*bits, 0], "entry_values": {}}
+
+    return graph, record, expected
+
+
+@pytest.mark.parametrize(
+    "source,stream,window,path,frame",
+    [
+        pytest.param(source, stream, window, path, None, id=f"{name}-{source}")
+        for (stream, window, path), name in zip(
+            _MEASURED_PATHS, ("zero", "one", "repeat", "seven", "seventeen"), strict=True
+        )
+        for source in ("while", "API")
+    ]
+    + [
+        pytest.param(source, stream, window, path, frame, id=f"{stream}-{frame}-{source}")
+        for stream, window, path in _PAIR_PATHS
+        for frame in (1, "d1")
+        for source in ("API", "document")
+    ],
+)
+def test_oracle_02(source, stream, window, path, frame, tmp_path):
+    """按原边检查测后退出。流末追加一位检查预取。"""
+    bits = list(map(int, stream))
+    if frame is None:
+        graph, record, expected = _single_entry(source, bits, path)
+    else:
+        graph, names = _pair_graph(source, frame)
+        record = {
+            "measurements": [*bits, 1],
+            "entry_values": {},
+            "declarations": names,
+            "frames": {"d0": 17, "d1": 0},
+        }
+        expected = _pair_expected(frame, bits, path)
     root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
     child = subprocess.run(
         [sys.executable, "-I", "-B", "-S", "-c", _WORKER, str(root)],

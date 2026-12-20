@@ -3,6 +3,7 @@
 """按实际原边解释测量、赋值、条件门与动态帧。"""
 
 from collections.abc import Iterable, Mapping
+from math import tau
 from typing import Any, NamedTuple
 
 from qaiji.core.classical_expr import FixedType
@@ -98,6 +99,7 @@ def evaluate(
     window: int,
     *,
     entry_values: Mapping[str, int] | None = None,
+    declarations: Mapping[str, str] | None = None,
     functions: Mapping[str | int, FunctionSpec] | None = None,
     version: str = "",
     returns: Iterable[int] = (),
@@ -106,10 +108,11 @@ def evaluate(
     """沿当前路径取测量值。计数循环按原边回到入口。
 
     Args:
-        graph: 通过前端检查的单区域条件图、计数循环图或测量循环图。
+        graph: 通过前端检查的条件图、计数循环图或测量循环图。
         measurements: 按执行顺序提供的测量位。
         window: 测量循环的体访问上限。入口测量另计。有界图执行到返回。
         entry_values: 首次进入图时提供的整数存储码。
+        declarations: 图中各变量的声明区域。单区域图可省略。
         functions: 位型和定点调用使用的函数表。
         version: 本次执行要求的函数表版本。
         returns: 按动态调用顺序提供的整数存储码。
@@ -123,7 +126,7 @@ def evaluate(
     """
     if type(window) is not int or window < 1:
         raise GraphError("invalid_window", "window", "positive integer", window)
-    bindings = check_values(graph, entry_values=entry_values)
+    bindings = check_values(graph, entry_values=entry_values, declarations=declarations)
     types = dict(graph.types)
     kinds = {name: types[key] for name, key in graph.variables}
     initial = {
@@ -141,6 +144,14 @@ def evaluate(
         if edge.source == edge.target
         and edge.label is not None
         and any(op[0] == "measure" for op in blocks[edge.source].operations)
+    }
+    # 双入口环按测量块计步。出口继承支配块的环境。
+    paired = {
+        source: region.entries
+        for region in graph.regions
+        if len(region.entries) == 2
+        for source in region.entries
+        if any(op[0] == "measure" for op in blocks[source].operations)
     }
     steps = 0
     loop_exit = None
@@ -237,6 +248,11 @@ def evaluate(
                     bound = read(limit) if isinstance(limit, str) else limit
                     values[name] = int(read(source) < bound)
                     handles.pop(name, None)
+                case ("ShiftPhase", target, float(radians)):
+                    key = f"d{target}" if isinstance(target, int) else target
+                    delta = round(radians / tau * _PERIOD)
+                    frames[key] = (frames.get(key, 0) + delta) % _PERIOD
+                    gates.append(op)
                 case ("ShiftPhase", str(frame), ("delta_var", variable)) if visits:
                     delta = _phase_delta(graph, variable, visits[-1])
                     frames[frame] = (frames.get(frame, 0) + delta) % _PERIOD
@@ -291,6 +307,10 @@ def evaluate(
             if edge.target != block.id:
                 loop_exit = block.id
             elif steps >= window:
+                return tuple(visits)
+        elif block.id in paired:
+            steps += 1
+            if edge.target in paired[block.id] and steps >= window:
                 return tuple(visits)
         elif edge.target in exits:
             # 只允许将递增值传回对应的入口形参。新一轮不继承旧块的局部值。
