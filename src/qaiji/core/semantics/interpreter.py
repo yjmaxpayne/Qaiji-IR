@@ -4,7 +4,7 @@
 
 from collections.abc import Iterable, Mapping
 from math import tau
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from qaiji.core.classical_expr import FixedType
 from qaiji.core.program.call import (
@@ -25,7 +25,7 @@ from qaiji.core.program.flow import (
     check_values,
 )
 
-__all__ = ["Visit", "evaluate"]
+__all__ = ["Observation", "Visit", "evaluate", "observe"]
 
 
 class Visit(NamedTuple):
@@ -93,6 +93,15 @@ def _phase_delta(graph: ControlFlowGraph, variable: object, previous: Visit) -> 
     return whole % _PERIOD
 
 
+class Observation(NamedTuple):
+    """记录测量路径的终态。缺测时保留当前块已执行的操作。"""
+
+    status: Literal["returned", "observed_prefix", "missing_input"]
+    visits: tuple[Visit, ...]
+    next_edge: str | None
+    request: str | None
+
+
 def evaluate(
     graph: ControlFlowGraph,
     measurements: Iterable[int],
@@ -105,6 +114,35 @@ def evaluate(
     returns: Iterable[int] = (),
     initial_frames: Mapping[str, int] | None = None,
 ) -> tuple[Visit, ...]:
+    """按 observe 的参数求值。只返回访问记录。缺测时抛出 GraphError。"""
+    result = observe(
+        graph,
+        measurements,
+        window,
+        entry_values=entry_values,
+        declarations=declarations,
+        functions=functions,
+        version=version,
+        returns=returns,
+        initial_frames=initial_frames,
+    )
+    if result.request is not None:
+        raise GraphError("missing_input", result.request, "bit", None)
+    return result.visits
+
+
+def observe(
+    graph: ControlFlowGraph,
+    measurements: Iterable[int],
+    window: int,
+    *,
+    entry_values: Mapping[str, int] | None = None,
+    declarations: Mapping[str, str] | None = None,
+    functions: Mapping[str | int, FunctionSpec] | None = None,
+    version: str = "",
+    returns: Iterable[int] = (),
+    initial_frames: Mapping[str, int] | None = None,
+) -> Observation:
     """沿当前路径取测量值。计数循环按原边回到入口。
 
     Args:
@@ -119,10 +157,13 @@ def evaluate(
         initial_frames: 各逻辑帧的初始相位字。未指定的目标帧从零开始。
 
     Returns:
-        按执行顺序排列的访问记录。frames 保存块末相位字。plays 保存每次播放时的帧名和相位字。
+        正常退出时返回 returned。截止时返回 observed_prefix。
+        next_edge 保存截止时选中的原边。此时尚未访问目标块。
+        缺测时返回 missing_input。request 保存未满足的请求位置。
+        visits 的末项保留请求前的状态。
 
     Raises:
-        GraphError: 输入不合法、记录不足或图含不支持的操作。
+        GraphError: 输入不合法、调用返回记录不足或图含不支持的操作。
     """
     if type(window) is not int or window < 1:
         raise GraphError("invalid_window", "window", "positive integer", window)
@@ -192,6 +233,7 @@ def evaluate(
         handles = references[parent].copy() if parent is not None else {}
         for parameter in passed:
             handles.pop(parameter, None)
+        missing = None
         events = []
         measured = []
         generations = []
@@ -204,7 +246,8 @@ def evaluate(
                 case ("measure", slot, name):
                     raw = next(stream, None)
                     if raw is None:
-                        raise GraphError("missing_input", f"measurements[{cursor}]", "bit", None)
+                        missing = f"measurements[{cursor}]"
+                        break
                     bit = _code(raw, "bit", f"measurements[{cursor}]")
                     values[name] = bit
                     measured.append((slot, bit))
@@ -273,7 +316,11 @@ def evaluate(
         references[block.id] = handles
         term: tuple[Any, ...] | None = block.terminator
         assert term is not None
-        results = tuple(read(name) for name in term[1]) if term[0] == "return" else None
+        results = (
+            tuple(read(name) for name in term[1])
+            if missing is None and term[0] == "return"
+            else None
+        )
         visits.append(
             Visit(
                 len(visits),
@@ -292,8 +339,10 @@ def evaluate(
                 tuple(plays),
             )
         )
+        if missing is not None:
+            return Observation("missing_input", tuple(visits), None, missing)
         if results is not None:
-            return tuple(visits)
+            return Observation("returned", tuple(visits), None, None)
         label = None
         if term[0] == "branch":
             name, target = _branch_predicate(term[1], f"blocks.{block.id}.terminator[1]", values)
@@ -307,11 +356,11 @@ def evaluate(
             if edge.target != block.id:
                 loop_exit = block.id
             elif steps >= window:
-                return tuple(visits)
+                return Observation("observed_prefix", tuple(visits), edge.id, None)
         elif block.id in paired:
             steps += 1
             if edge.target in paired[block.id] and steps >= window:
-                return tuple(visits)
+                return Observation("observed_prefix", tuple(visits), edge.id, None)
         elif edge.target in exits:
             # 只允许将递增值传回对应的入口形参。新一轮不继承旧块的局部值。
             if edge.target != graph.entry or increments.isdisjoint(edge.args):

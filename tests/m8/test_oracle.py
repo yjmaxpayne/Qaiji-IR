@@ -68,6 +68,8 @@ def stream():
         order.append(f"m{bit}")
         reads.append(bit)
         yield bit
+    if len(sys.argv) > 2:
+        order.append("?")
 
 options = {}
 if "declarations" in record:
@@ -114,13 +116,18 @@ assert Path(sys.modules[evaluate.__module__].__file__) == source
 files = [name for name in files if name != str(source) and
          name != sys.modules[evaluate.__module__].__cached__]
 try:
-    visits = evaluate(graph, stream(), window, entry_values=initial, **options) if initial or options else evaluate(graph, stream(), window)
-    visits = [describe(v) for v in visits]
+    if len(sys.argv) > 2:
+        from qaiji.core.semantics.interpreter import observe
+        result = observe(graph, stream(), window, **options)
+        visits = [result.status, [describe(v) for v in result.visits], result.next_edge, result.request]
+    else:
+        visits = evaluate(graph, stream(), window, entry_values=initial, **options) if initial or options else evaluate(graph, stream(), window)
+        visits = [describe(v) for v in visits]
 except GraphError as error:
     visits = {"code": error.code, "location": error.location}
 roots = {name.partition(".")[0] for name in sys.modules}
 extra = sorted(roots - sys.stdlib_module_names - {"qaiji", "__main__"})
-print(json.dumps([extra, files, visits, "".join(order) if options else reads]))
+print(json.dumps([extra, files, visits, "".join(order) if options or len(sys.argv) > 2 else reads]))
 """
 
 _CZ = [["CZ", 0, 1]]
@@ -724,26 +731,148 @@ def _single_entry(source, bits, path):
     return graph, record, expected
 
 
+_BOUNDARIES = (
+    ("exit", "11111110", "returned", None),
+    ("last", "1111111", "missing_input", "measurements[7]"),
+    ("continue", "11111111", "observed_prefix", None),
+    ("first", "1", "missing_input", "measurements[1]"),
+    ("empty", "", "missing_input", "measurements[0]"),
+)
+
+
+def _boundary_graph(source, frame, bits, status):
+    if frame is None:
+        graph, record, _ = _single_entry(source, [0], "0")
+    else:
+        graph, names = _pair_graph(source, frame)
+        record = {"entry_values": {}, "declarations": names, "frames": {"d0": 17, "d1": 0}}
+    record["measurements"] = bits if status == "missing_input" else [*bits, 0]
+    return graph, record
+
+
+def _boundary_expected(source, frame, bits, status, request):
+    # 末次测量为零时走到返回。持续样例的末边只用于下一次访问。
+    end = status == "returned"
+    pending = status == "missing_input"
+    if frame is None:
+        entry, body, first, back = (
+            ("b0", "b1", "e1", "e3") if source == "while" else ("E", "X", "E1", "X1")
+        )
+        if end:
+            rows = _measured_expected(source, bits, "13333332")[2]
+        else:
+            rows = []
+            for i, bit in enumerate(bits):
+                edge = None if not i else first if i == 1 else back
+                rows.append(
+                    [
+                        i,
+                        body if i else entry,
+                        edge,
+                        [],
+                        {"位": bit},
+                        [[0, bit]],
+                        i + 1,
+                        [["X", 0]] if i else [],
+                        None,
+                        [i + 1],
+                        [],
+                        0,
+                    ]
+                )
+            if pending:
+                i = len(bits)
+                edge = {0: None, 1: first, 7: back}[i]
+                rows.append(
+                    [
+                        i,
+                        body if i else entry,
+                        edge,
+                        [],
+                        {"位": 1} if i else {},
+                        [],
+                        i,
+                        [["X", 0]] if i else [],
+                        None,
+                        [],
+                        [],
+                        0,
+                    ]
+                )
+    else:
+        path = (
+            ("EB", 5),
+            ("BA", 5),
+            ("AB", 10),
+            ("BA", 10),
+            ("AB", 15),
+            ("BA", 15),
+            ("AB", 20),
+            ("BJ", 20),
+        )
+        back = "BA"
+        if end:
+            rows = _pair_expected(frame, bits, path)[2]
+        else:
+            rows = _pair_expected(frame, [1] * 8, path)[2][: len(bits)]
+            if pending:
+                i = len(bits)
+                edge, phase = {0: (None, 0), 1: path[0], 7: path[6]}[i]
+                gates = [["ShiftPhase", frame, 5 * tau / 131072]] if i else []
+                rows.append(
+                    [
+                        i,
+                        "B" if i else "E",
+                        edge,
+                        [],
+                        {"位": 1} if i else {},
+                        [],
+                        i,
+                        gates,
+                        None,
+                        [],
+                        [],
+                        0,
+                        {"d0": 17, "d1": phase},
+                        [],
+                    ]
+                )
+    reads = "".join(f"m{bit}" for bit in bits) + ("?" if pending else "")
+    return [[], [], [status, rows, back if status == "observed_prefix" else None, request], reads]
+
+
 @pytest.mark.parametrize(
-    "source,stream,window,path,frame",
+    "source,stream,window,path,frame,boundary",
     [
-        pytest.param(source, stream, window, path, None, id=f"{name}-{source}")
+        pytest.param(source, stream, window, path, None, None, id=f"{name}-{source}")
         for (stream, window, path), name in zip(
             _MEASURED_PATHS, ("zero", "one", "repeat", "seven", "seventeen"), strict=True
         )
         for source in ("while", "API")
     ]
     + [
-        pytest.param(source, stream, window, path, frame, id=f"{stream}-{frame}-{source}")
+        pytest.param(source, stream, window, path, frame, None, id=f"{stream}-{frame}-{source}")
         for stream, window, path in _PAIR_PATHS
         for frame in (1, "d1")
         for source in ("API", "document")
+    ]
+    + [
+        pytest.param(
+            source, stream, 7, None, frame, (status, request), id=f"{name}-{frame}-{source}"
+        )
+        for name, stream, status, request in _BOUNDARIES
+        for frame, sources in ((None, ("while", "API")), ("d1", ("API", "document")))
+        for source in sources
     ],
 )
-def test_oracle_02(source, stream, window, path, frame, tmp_path):
-    """按原边检查测后退出。流末追加一位检查预取。"""
+def test_oracle_02(source, stream, window, path, frame, boundary, tmp_path):
+    """按原边检查退出、测量请求与截止。流末的额外位用于检查预取。"""
     bits = list(map(int, stream))
-    if frame is None:
+    if boundary:
+        status, request = boundary
+        graph, record = _boundary_graph(source, frame, bits, status)
+        expected = _boundary_expected(source, frame, bits, status, request)
+    elif frame is None:
         graph, record, expected = _single_entry(source, bits, path)
     else:
         graph, names = _pair_graph(source, frame)
@@ -756,7 +885,16 @@ def test_oracle_02(source, stream, window, path, frame, tmp_path):
         expected = _pair_expected(frame, bits, path)
     root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
     child = subprocess.run(
-        [sys.executable, "-I", "-B", "-S", "-c", _WORKER, str(root)],
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-S",
+            "-c",
+            _WORKER,
+            str(root),
+            *(["observe"] if boundary else []),
+        ],
         cwd=tmp_path,
         input=json.dumps([dump_graph(graph).decode(), record, window]),
         text=True,
