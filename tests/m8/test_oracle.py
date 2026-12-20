@@ -974,3 +974,150 @@ def test_oracle_02(source, stream, window, path, frame, boundary, tmp_path):
     mode = ["observe"] if boundary else []
     observed = _run_graph(dump_graph(graph), record, window, mode, tmp_path)
     assert json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+_COMPILE_FIELDS = (
+    "semantic",
+    "origin",
+    "device",
+    "plugins",
+    "compile",
+    "PassTrace.steps",
+    "plan",
+    "PassTrace",
+)
+_EXECUTION_FIELDS = (
+    "batch",
+    "plan_sha256",
+    "backend",
+    "build_fingerprint",
+    "input_sha256",
+    "window",
+    "terminal_state",
+)
+_MISSING = {
+    **{f"C01.{name}": f"compilation.{name}" for name in _COMPILE_FIELDS},
+    **{f"C02.{name}": f"execution.{name}" for name in _EXECUTION_FIELDS},
+}
+_INVALID = {
+    "digest": ("digest", None),
+    "schema": ("schema", "qaiji.t.trace_log/1.0"),
+    "plan_match": ("execution.plan_sha256", "8" * 64),
+    "step_type": ("compilation.PassTrace.steps", "b" * 64),
+    "step_sha": ("compilation.PassTrace.steps", ["b" * 64, "z" * 64]),
+    "short": ("compilation.device", "3" * 63),
+    "extra": ("execution.unexpected", "x"),
+    "batch_empty": ("execution.batch", ""),
+    "backend_type": ("execution.backend", 1),
+    "window_zero": ("execution.window", 0),
+    "window_bool": ("execution.window", True),
+    "terminal": ("execution.terminal_state", "success"),
+}
+_ACTUAL_STEPS = ("b" * 64, "a" * 64)
+_PLANNED_STEPS = ("a" * 64, "b" * 64)
+
+
+def _trace_record(batch="会话甲", backend="rtl", window=17, terminal="observed_prefix"):
+    return {
+        "schema": "qaiji.trace/2",
+        "compilation": {
+            "semantic": "1" * 64,
+            "origin": "2" * 64,
+            "device": "3" * 64,
+            "plugins": "4" * 64,
+            "compile": "5" * 64,
+            "PassTrace": {"steps": list(_ACTUAL_STEPS)},
+            "plan": "6" * 64,
+        },
+        "execution": {
+            "batch": batch,
+            "plan_sha256": "6" * 64,
+            "backend": backend,
+            "build_fingerprint": "build-9\n甲",
+            "input_sha256": "7" * 64,
+            "window": window,
+            "terminal_state": terminal,
+        },
+    }
+
+
+def _identity_digest(record):
+    text = json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return sha256(text.replace(r"\n", r"\u000a").encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        *_MISSING,
+        *_INVALID,
+        "C09",
+        "C10",
+        "C11",
+        "C12",
+        "returned",
+        "missing_input",
+        "observed_prefix",
+    ],
+)
+def test_oracle_03(case):
+    """从实调步骤读取编译身份。按执行批次和后端区分记录。"""
+    from qaiji.core.trace._identity import partition, read_identity
+    from qaiji.core.trace.model import TraceInputError
+
+    if case in _MISSING or case in _INVALID:
+        record = _trace_record()
+        path, bad = _INVALID[case] if case in _INVALID else (_MISSING[case], None)
+        if case != "digest":
+            *parts, field = path.split(".")
+            row = record
+            for part in parts:
+                row = row[part]
+            if case in _MISSING:
+                del row[field]
+            else:
+                row[field] = bad
+        digest = "0" * 64 if case == "digest" else _identity_digest(record)
+        with pytest.raises(TraceInputError) as error:
+            read_identity(record, digest)
+        assert str(error.value).split()[0] == path
+        return
+
+    def read(**changes):
+        record = _trace_record(**changes)
+        return read_identity(record, _identity_digest(record))
+
+    if case == "C09":
+        assert read().compilation == read(batch="会话乙").compilation
+    elif case == "C10":
+        assert _ACTUAL_STEPS != _PLANNED_STEPS
+        assert read().compilation.steps == _ACTUAL_STEPS
+    elif case in ("C11", "C12"):
+        first = read()
+        key = ("会话甲", "vppu") if case == "C11" else ("会话乙", "rtl")
+        second = read(batch=key[0], backend=key[1])
+        groups = partition([first, second])
+        assert len(groups) == 2
+        assert groups == {("会话甲", "rtl"): [first], key: [second]}
+    else:
+        window = {"returned": 1, "missing_input": 2**65, "observed_prefix": 17}[case]
+        result = read(window=window, terminal=case)
+        assert tuple(result.compilation) == (
+            "1" * 64,
+            "2" * 64,
+            "3" * 64,
+            "4" * 64,
+            "5" * 64,
+            _ACTUAL_STEPS,
+            "6" * 64,
+        )
+        assert type(result.execution.window) is int
+        assert tuple(result.execution) == (
+            "会话甲",
+            "6" * 64,
+            "rtl",
+            "build-9\n甲",
+            "7" * 64,
+            window,
+            case,
+        )
