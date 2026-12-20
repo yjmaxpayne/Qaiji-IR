@@ -197,8 +197,9 @@ def _check_call_branches(graph: ControlFlowGraph) -> None:
     }
     dominators = _dominators(graph)
 
-    def inherits_round(start: str, header: str, current: str) -> bool:
-        """从计数块入口逆查轮号。每条传值路径都须来自循环头的轮号形参。"""
+    def round_origins(start: str, header: str, current: str) -> set[int]:
+        """逆查轮号在循环头的形参位置。若某条路径中断，返回空集。"""
+        origins: set[int] = set()
         pending = [(start, current)]
         seen: set[tuple[str, str]] = set()
         while pending:
@@ -206,13 +207,14 @@ def _check_call_branches(graph: ControlFlowGraph) -> None:
             if (key, variable) in seen:
                 continue
             seen.add((key, variable))
+            parameters = blocks[key].parameters
             if key == header:
-                if variable != current:
-                    return False
+                if variable not in parameters:
+                    return set()
+                origins.add(parameters.index(variable))
                 continue
 
             # 形参取实际入边的实参。其他变量取最近支配块的出口快照。
-            parameters = blocks[key].parameters
             if variable in parameters:
                 column = parameters.index(variable)
                 sources = [(edge.source, edge.args[column]) for edge in incoming[key]]
@@ -223,9 +225,9 @@ def _check_call_branches(graph: ControlFlowGraph) -> None:
                 for op in blocks[source].operations:
                     target = _target(op)
                     if target is not None and op[target] == argument:
-                        return False
+                        return set()
                 pending.append((source, argument))
-        return True
+        return origins
 
     def is_counter(block: Block, condition: object) -> bool:
         # check_values 已检查谓词和边。比较为真时走的边须返回支配块。
@@ -249,10 +251,12 @@ def _check_call_branches(graph: ControlFlowGraph) -> None:
                         # 允许原地递增。此前若已重写轮号，就不能认作入口形参。
                         if first.get(current, updated) < updated:
                             return False
-                        parameters = blocks[back.target].parameters
-                        if (current, step) not in zip(parameters, back.args, strict=True):
+                        # 回边可以把结果传给多个形参。各路径必须读取同一个形参。
+                        destinations = {i for i, arg in enumerate(back.args) if arg == step}
+                        if not destinations:
                             return False
-                        return inherits_round(block.id, back.target, current)
+                        origins = round_origins(block.id, back.target, current)
+                        return len(origins) == 1 and origins <= destinations
         return False
 
     conditions = []

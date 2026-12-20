@@ -1298,6 +1298,162 @@ def _check_round_source(frontend, case):
     )
 
 
+# 局部变量可以改名。不同路径必须从同一列取得轮号。
+_ALIAS_CASES = (
+    "same",
+    "alias",
+    "reuse",
+    "flip",
+    "flip_bad",
+    "flip_mixed",
+    "chain",
+    "reset",
+    "head",
+    "wrong",
+    "left",
+    "right",
+    "split",
+    "split_reverse",
+)
+
+
+def _alias_graph(kind, mode):
+    base = {
+        "flip": "second",
+        "flip_bad": "second_bad",
+        "flip_mixed": "mixed",
+        "chain": "chain",
+        "reset": "chain_reset",
+    }.get(kind, "passed")
+    graph, initial = _round_graph(base, "separate" if kind == "reuse" else mode)
+    blocks = {b.id: b for b in graph.blocks}
+    edges = {e.id: e for e in graph.edges}
+    extra = []
+    names = {}
+    if kind.startswith("flip"):
+        names = {"round": "spare", "spare": "round"}
+    elif kind == "reuse":
+        names = {"round": "next_round"}
+    elif kind != "same":
+        names = {"round": "local_round"}
+        extra.append(("local_round", "word"))
+
+    count = blocks["N"]
+    blocks["N"] = replace(
+        count,
+        parameters=tuple(names.get(v, v) for v in count.parameters),
+        operations=tuple(tuple(names.get(v, v) for v in op) for op in count.operations),
+    )
+    back = edges["N1"]
+    edges["N1"] = replace(back, args=tuple(names.get(v, v) for v in back.args))
+    step = edges["N1"].args[0]
+    head = blocks["E"]
+    if kind == "head":
+        blocks["E"] = replace(head, operations=(("assign", "round", 0), *head.operations))
+    elif kind == "wrong":
+        extra.append(("other", "word"))
+        initial["other"] = 9
+        blocks["E"] = replace(head, parameters=("other", "round"))
+        edges["N1"] = replace(back, args=(step, "round"))
+    elif kind in ("left", "right", "split", "split_reverse"):
+        extra.append(("seed", "word"))
+        initial = {"round": 7, "seed": 0} if kind == "right" else {"round": 0, "seed": 7}
+        blocks["E"] = replace(head, parameters=("round", "seed"))
+        edges["N1"] = replace(back, args=(step, step))
+        if kind != "left":
+            edges["XN"] = replace(edges["XN"], args=("seed",))
+        if kind == "right":
+            edges["E0"] = replace(edges["E0"], args=("seed",))
+        if kind == "split_reverse":
+            edges = {key: edges[key] for key in ("N1", "N0", "E0", "XN", "E1")}
+    return replace(
+        graph,
+        blocks=tuple(blocks.values()),
+        edges=tuple(edges.values()),
+        variables=(*graph.variables, *extra),
+    ), initial
+
+
+def _alias_path(kind, bit):
+    rounds = [((0,), (0,)), ((1,), (1,))]
+    prefix = False
+    if kind == "flip_bad" or (kind == "flip_mixed" and bit):
+        rounds = [((0, 0), (0, 0)), ((1, 0), (1, 0)), ((1, 0), (1, 0))]
+        prefix = True
+    elif kind.startswith("flip"):
+        rounds = [((0, 0), (0, 0)), ((1, 0), (0, 1))]
+    elif kind == "wrong":
+        rounds = [((9, 0), (0,)), ((1, 0), (0,)), ((1, 0), (0,))]
+        prefix = True
+    elif kind == "head" or (kind == "reset" and bit):
+        rounds = [((0,), (0,)), ((1,), (0,)), ((1,), (0,))]
+        prefix = True
+    elif kind.startswith("split") and bit:
+        rounds = [((0, 7), (7,))]
+    elif kind == "left" or kind.startswith("split"):
+        rounds = [((0, 7), (0,)), ((1, 1), (1,))]
+    elif kind == "right":
+        rounds = [((7, 0), (0,)), ((1, 1), (1,))]
+
+    path = []
+    for i, (entry, counter) in enumerate(rounds):
+        path.append(("E", "N1" if i else None, entry))
+        if bit:
+            path.append(("X", "E1", ()))
+        incoming = "XN" if bit else "E0"
+        if kind in ("chain", "reset"):
+            path.append(("M", incoming, counter))
+            incoming = "MN"
+        path.append(("N", incoming, counter))
+    if not prefix:
+        path.append(("J", "N0", ()))
+    return path, prefix, len(rounds)
+
+
+def _check_round_alias(frontend, case):
+    from qaiji.core.classical_expr import BitType
+    from qaiji.core.program.call import FunctionSpec
+    from qaiji.core.program.flow import check_values
+
+    kind, mode = case.removeprefix("round_alias_").rsplit("_", 1)
+    graph, initial = _alias_graph(kind, mode)
+    check_values(graph, entry_values=initial)
+    header = graph.blocks[0]
+    assert header.operations[-1] == ("ExternCall", "decode", ("m",), 2000, "r")
+    for bit in (0, 1):
+        expected, prefix, rounds = _alias_path(kind, bit)
+        operations = (*header.operations[:-1], ("assign", "r", bit))
+        mirror = replace(graph, blocks=(replace(header, operations=operations), *graph.blocks[1:]))
+        visits = trace_values(mirror, itertools.repeat(0), entry_values=initial)
+        observed = list(itertools.islice(visits, len(expected) if prefix else 12))
+        assert [(v.block, v.incoming, v.parameters) for v in observed] == expected
+        by_id = {b.id: b for b in mirror.blocks}
+        pulses = sum(by_id[v.block].operations.count(("X", 0)) for v in observed)
+        assert pulses == rounds * (bit + (mode == "inplace" and kind != "reuse"))
+
+    options = dict(
+        functions={"decode": FunctionSpec(129, "版", (0,), BitType(), 2000)},
+        version="版",
+        entry_values=initial,
+    )
+    if kind in ("same", "alias", "reuse", "flip", "chain", "left", "right"):
+        original = repr(graph)
+        built = frontend.build_graph(graph, **options)
+        assert repr(built) == original
+        return
+    with pytest.raises(GraphError) as caught:
+        frontend.build_graph(graph, **options)
+    error = caught.value
+    assert repr((error.code, error.location, error.expected, error.actual)) == repr(
+        (
+            "unsupported_combination",
+            "blocks.E.terminator",
+            "single condition with extern",
+            "nested if",
+        )
+    )
+
+
 def _visit_decisions(graph, sites, limit, expected_bit, names, ids):
     from qaiji.core.program.call import CallExecution, CallMeasurements
     from qaiji.core.program.flow import MeasurementSlots
@@ -2035,6 +2191,12 @@ def _check_slot_bindings(frontend, case):
         ),
         "header_build_api",
         "header_document_api",
+        *(
+            f"round_alias_{kind}_{mode}"
+            for kind in _ALIAS_CASES
+            for mode in ("separate", "inplace")
+            if kind != "reuse" or mode == "inplace"
+        ),
     ],
 )
 def test_origin_01(case):
@@ -2048,6 +2210,8 @@ def test_origin_01(case):
         _check_across(frontend, case[7:])
     elif isinstance(case, str) and case.startswith("round_source_"):
         _check_round_source(frontend, case)
+    elif isinstance(case, str) and case.startswith("round_alias_"):
+        _check_round_alias(frontend, case)
     elif isinstance(case, str) and case.startswith("counter_"):
         _check_counter(frontend, case[8:])
     elif isinstance(case, str) and case.startswith("header_"):
