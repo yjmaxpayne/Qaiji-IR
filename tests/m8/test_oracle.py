@@ -1046,9 +1046,289 @@ def _identity_digest(record):
     return sha256(text.replace(r"\n", r"\u000a").encode()).hexdigest()
 
 
+_VISIT_FIELDS = "batch ordinal original_block incoming_edge round values frames slot_generation"
+_RETURN_FIELDS = (
+    "call_site visit function_id result_type value request_cycle return_cycle bound source"
+)
+_SHIFT_FIELDS = "call core pc qclk latency_cycles shift_cycles sync_epoch"
+_EVENT_MISSING = {
+    f"{prefix}.{key}": f"{group}.{key}"
+    for prefix, group, names in (
+        ("C03", "visit", _VISIT_FIELDS),
+        ("C04", "extern_return", _RETURN_FIELDS),
+        ("C05", "clock_shift", _SHIFT_FIELDS),
+    )
+    for key in names.split()
+}
+_EVENT_BAD = {
+    "core14": ("clock_shift.core", 14, "clock_shift.core"),
+    "underflow": ("extern_return.return_cycle", 2**31 + 1003, "clock_shift.shift_cycles"),
+    "shift_float": ("clock_shift.shift_cycles", -1.0, "clock_shift.shift_cycles"),
+    "delay_float": ("clock_shift.latency_cycles", 1001.0, "clock_shift.latency_cycles"),
+    "id_float": ("extern_return.function_id", 131.0, "extern_return.function_id"),
+    "full_wrap": ("extern_return.return_cycle", 2 + 2**32, "extern_return.return_cycle"),
+    "visit.batch.0": ("visit.batch", "乙", "visit.batch"),
+    "visit.ordinal.0": ("visit.ordinal", -1, "visit.ordinal"),
+    "visit.ordinal.1": ("visit.ordinal", True, "visit.ordinal"),
+    "visit.round.0": ("visit.round", -1, "visit.round"),
+    "visit.round.1": ("visit.round", False, "visit.round"),
+    "visit.original_block.0": ("visit.original_block", "", "visit.original_block"),
+    "visit.incoming_edge.0": ("visit.incoming_edge", 7, "visit.incoming_edge"),
+    "visit.values.0": ("visit.values", [], "visit.values"),
+    "visit.values.1": ("visit.values", {"x": False}, "visit.values"),
+    "visit.values.2": ("visit.values", {"": 0}, "visit.values"),
+    "visit.frames.0": ("visit.frames", [], "visit.frames"),
+    "visit.frames.1": ("visit.frames", {"d": -1}, "visit.frames"),
+    "visit.frames.2": ("visit.frames", {"d": 131072}, "visit.frames"),
+    "visit.frames.3": ("visit.frames", {"d": True}, "visit.frames"),
+    "visit.slot_generation.0": ("visit.slot_generation", {}, "visit.slot_generation"),
+    "visit.slot_generation.1": ("visit.slot_generation", [-1], "visit.slot_generation"),
+    "visit.slot_generation.2": ("visit.slot_generation", [True], "visit.slot_generation"),
+    "extern_return.call_site.0": ("extern_return.call_site", "", "extern_return.call_site"),
+    "extern_return.visit.0": ("extern_return.visit", ["甲", 2], "extern_return.visit"),
+    "extern_return.visit.1": ("extern_return.visit", ["乙", 3], "extern_return.visit"),
+    "extern_return.visit.2": ("extern_return.visit", ["甲", 3.0], "extern_return.visit"),
+    "extern_return.function_id.0": ("extern_return.function_id", 127, "extern_return.function_id"),
+    "extern_return.function_id.1": ("extern_return.function_id", 255, "extern_return.function_id"),
+    "extern_return.function_id.2": ("extern_return.function_id", True, "extern_return.function_id"),
+    "extern_return.result_type.0": (
+        "extern_return.result_type",
+        "word",
+        "extern_return.result_type",
+    ),
+    "extern_return.result_type.1": (
+        "extern_return.result_type",
+        "fixed(33,1,signed)",
+        "extern_return.result_type",
+    ),
+    "extern_return.result_type.2": (
+        "extern_return.result_type",
+        "fixed(3,3,signed)",
+        "extern_return.result_type",
+    ),
+    "extern_return.result_type.3": ("extern_return.result_type", 1, "extern_return.result_type"),
+    "extern_return.value.0": ("extern_return.value", -32769, "extern_return.value"),
+    "extern_return.value.1": ("extern_return.value", 32768, "extern_return.value"),
+    "extern_return.value.2": ("extern_return.value", True, "extern_return.value"),
+    "extern_return.request_cycle.0": (
+        "extern_return.request_cycle",
+        -1,
+        "extern_return.request_cycle",
+    ),
+    "extern_return.request_cycle.1": (
+        "extern_return.request_cycle",
+        True,
+        "extern_return.request_cycle",
+    ),
+    "extern_return.return_cycle.0": ("extern_return.return_cycle", 1, "extern_return.return_cycle"),
+    "extern_return.return_cycle.1": (
+        "extern_return.return_cycle",
+        False,
+        "extern_return.return_cycle",
+    ),
+    "extern_return.bound.0": ("extern_return.bound", -1, "extern_return.bound"),
+    "extern_return.bound.1": ("extern_return.bound", True, "extern_return.bound"),
+    "extern_return.source.0": ("extern_return.source", "", "extern_return.source"),
+    "clock_shift.call.0": ("clock_shift.call", ["甲", 2, "E:1"], "clock_shift.call"),
+    "clock_shift.call.1": ("clock_shift.call", ["甲", 3, "F:1"], "clock_shift.call"),
+    "clock_shift.call.2": ("clock_shift.call", ["乙", 3, "E:1"], "clock_shift.call"),
+    "clock_shift.call.3": ("clock_shift.call", ["甲", 3.0, "E:1"], "clock_shift.call"),
+    "clock_shift.core.0": ("clock_shift.core", -1, "clock_shift.core"),
+    "clock_shift.core.1": ("clock_shift.core", True, "clock_shift.core"),
+    "clock_shift.pc.0": ("clock_shift.pc", -1, "clock_shift.pc"),
+    "clock_shift.pc.1": ("clock_shift.pc", 2048, "clock_shift.pc"),
+    "clock_shift.pc.2": ("clock_shift.pc", False, "clock_shift.pc"),
+    "clock_shift.qclk.0": ("clock_shift.qclk", -1, "clock_shift.qclk"),
+    "clock_shift.qclk.1": ("clock_shift.qclk", 4294967296, "clock_shift.qclk"),
+    "clock_shift.qclk.2": ("clock_shift.qclk", True, "clock_shift.qclk"),
+    "clock_shift.sync_epoch.0": ("clock_shift.sync_epoch", -1, "clock_shift.sync_epoch"),
+    "clock_shift.sync_epoch.1": ("clock_shift.sync_epoch", True, "clock_shift.sync_epoch"),
+    "clock_shift.latency_cycles.0": (
+        "clock_shift.latency_cycles",
+        1000,
+        "clock_shift.latency_cycles",
+    ),
+    "clock_shift.latency_cycles.1": (
+        "clock_shift.latency_cycles",
+        True,
+        "clock_shift.latency_cycles",
+    ),
+    "clock_shift.shift_cycles.0": ("clock_shift.shift_cycles", -2, "clock_shift.shift_cycles"),
+    "clock_shift.shift_cycles.1": ("clock_shift.shift_cycles", True, "clock_shift.shift_cycles"),
+    "C32": ("clock_shift.shift_cycles", 0, "clock_shift.shift_cycles"),
+    "no_shift": ("clock_shift", [], "clock_shift"),
+    "bad_list": ("clock_shift", {}, "clock_shift"),
+    "object": ("visit", [], "visit"),
+    "call_object": ("extern_return", [], "extern_return"),
+    "shift_object": ("clock_shift", [[]], "clock_shift"),
+    "event_extra": ("visit.extra", 9, "visit.extra"),
+    "event_schema": ("schema", "qaiji.trace/1", "schema"),
+    "event_digest": ("digest", None, "digest"),
+    "early": ("extern_return.return_cycle", 1002, "clock_shift"),
+    "orphan": ("extern_return", None, "clock_shift"),
+    "redundant": ("extern_return.bound", 2000, "clock_shift"),
+    "bit_value": ("extern_return.result_type", "bit", "extern_return.value"),
+    "duplicate": ("clock_shift", "DUP", "clock_shift.core"),
+}
+_EVENT_CASES = [*_EVENT_MISSING, *_EVENT_BAD, "C13", "call_key", "edges", "latency", "empty"]
+
+
+def _events():
+    return {
+        "schema": "qaiji.trace/2",
+        "visit": dict(
+            batch="甲",
+            ordinal=3,
+            original_block="E",
+            incoming_edge="N1",
+            round=1,
+            values={"z": 1, "a": -7},
+            frames={"d1": 131071, "d0": 17},
+            slot_generation=[2, 0],
+        ),
+        "extern_return": dict(
+            call_site="E:1",
+            visit=["甲", 3],
+            function_id=131,
+            result_type="fixed(16,12,signed)",
+            value=-7,
+            request_cycle=2,
+            return_cycle=1003,
+            bound=1000,
+            source="外壳",
+        ),
+        "clock_shift": [
+            dict(
+                call=["甲", 3, "E:1"],
+                core=2,
+                pc=7,
+                qclk=11,
+                latency_cycles=1001,
+                shift_cycles=-1,
+                sync_epoch=5,
+            )
+        ],
+    }
+
+
+def _check_events(case):
+    from qaiji.core.trace._events import read_events
+    from qaiji.core.trace._identity import read_identity
+    from qaiji.core.trace.model import TraceInputError
+
+    record = _events()
+
+    def read(backend="rtl"):
+        identity = _trace_record(batch="甲", backend=backend)
+        run = read_identity(identity, _identity_digest(identity)).execution
+        digest = "0" * 64 if case == "event_digest" else _identity_digest(record)
+        return read_events(record, digest, run)
+
+    if case in _EVENT_MISSING or case in _EVENT_BAD:
+        if case in _EVENT_MISSING:
+            field = path = _EVENT_MISSING[case]
+        else:
+            field, bad, path = _EVENT_BAD[case]
+        if field != "digest":
+            group, _, name = field.rpartition(".")
+            row = record[group] if group else record
+            if group == "clock_shift":
+                row = row[0]
+            if case in _EVENT_MISSING:
+                del row[name]
+            elif case == "duplicate":
+                row[name].append(row[name][0].copy())
+            else:
+                row[name] = bad
+        if case == "full_wrap":
+            record["extern_return"]["bound"] = 2**32 - 1
+            record["clock_shift"][0]["latency_cycles"] = 2**32
+        elif case == "underflow":
+            record["clock_shift"][0].update(latency_cycles=2**31 + 1001, shift_cycles=-(2**31) - 1)
+        with pytest.raises(TraceInputError) as caught:
+            read()
+        assert str(caught.value).split()[0].rstrip(".") == path
+        return
+
+    visit, result, shifts = record["visit"], record["extern_return"], record["clock_shift"]
+
+    def check():
+        expected = json.dumps(record, sort_keys=True)
+        actual = read()
+        assert json.dumps(actual.record, sort_keys=True) == expected
+
+    if case == "C13":
+        first = read().visit_key
+        assert first == read("vppu").visit_key == ("甲", 3)
+        visit.update(ordinal=6, round=2)
+        result["visit"][1] = shifts[0]["call"][1] = 6
+        assert read().visit_key == ("甲", 6) != first
+    elif case == "call_key":
+        assert read().call_key == ("甲", 3, "E:1")
+    elif case == "latency":
+        for delay, shift in [
+            (0, 0),
+            (500, 0),
+            (1000, 0),
+            (1001, -1),
+            (2000, -1000),
+            (5000, -4000),
+            (2**31 + 1000, -(2**31)),
+        ]:
+            result["return_cycle"] = 2 + delay
+            record["clock_shift"] = (
+                [dict(shifts[0], latency_cycles=delay, shift_cycles=shift)] if shift else []
+            )
+            check()
+    elif case == "edges":
+        for n, fid, kind, value in [
+            (0, 128, "bit", 0),
+            (1, 254, "bit", 1),
+            (2**65, 131, "fixed(32,31,signed)", -(2**31)),
+            (2**66, 132, "fixed(32,0,signed)", 2**31 - 1),
+        ]:
+            visit.update(
+                ordinal=n,
+                round=n,
+                incoming_edge=None if n == 0 else "N1",
+                frames={"x": 0, "y": 131071},
+                slot_generation=[0, n],
+            )
+            result.update(
+                visit=["甲", n],
+                function_id=fid,
+                result_type=kind,
+                value=value,
+                request_cycle=n,
+                return_cycle=n + min(n, 2**32 - 2) + 1,
+                bound=min(n, 2**32 - 2),
+            )
+            record["clock_shift"] = [
+                dict(
+                    shifts[0],
+                    call=["甲", n, "E:1"],
+                    latency_cycles=min(n, 2**32 - 2) + 1,
+                    core=core,
+                    pc=pc,
+                    qclk=qclk,
+                    sync_epoch=n,
+                )
+                for core, pc, qclk in [(13, 2047, 2**32 - 1), (0, 0, 0)]
+            ]
+            check()
+    else:
+        result.update(request_cycle=0, return_cycle=0, bound=2**65)
+        record["clock_shift"] = []
+        check()
+        record.update(extern_return=None, clock_shift=[])
+        check()
+        assert read().call_key is None
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        *_EVENT_CASES,
         *_MISSING,
         *_INVALID,
         "C09",
@@ -1064,6 +1344,10 @@ def test_oracle_03(case):
     """从实调步骤读取编译身份。按执行批次和后端区分记录。"""
     from qaiji.core.trace._identity import partition, read_identity
     from qaiji.core.trace.model import TraceInputError
+
+    if case in _EVENT_CASES:
+        _check_events(case)
+        return
 
     if case in _MISSING or case in _INVALID:
         record = _trace_record()
