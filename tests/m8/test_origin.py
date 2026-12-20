@@ -611,6 +611,118 @@ def _check_measured(frontend, case):
         assert semantic_id(item) == semantic_id(manual)
 
 
+_DIAGNOSTICS = (
+    "assign",
+    "slot",
+    "order",
+    "later",
+    "join",
+    "empty",
+    "first",
+    "second",
+    "scale",
+    "latency",
+    "extra",
+    "unused",
+)
+
+
+def _check_diagnostic(frontend, case):
+    from qaiji.core.classical_expr import BitType, FixedType
+    from qaiji.core.program.call import FunctionSpec
+
+    _, mode, kind = case.split("_")
+    read = frontend.parse_graph if mode == "graph" else frontend.parse_program
+    bit = FunctionSpec(129, "v2", (1, 0), BitType(), 2000)
+    word = FunctionSpec(131, "v2", (0,), FixedType(16, 12), 2001)
+    table = {"decode": bit}
+    version = "v2"
+    code = "extern_argument"
+    source = _HEADER + "extern decode(bit, bit) -> bit;\n"
+    if kind in ("assign", "slot", "order", "later", "join", "api"):
+        source += "qubit[2] q; bit a; bit z; bit r;\na = measure q[0]; z = measure q[1];\n"
+        prefix, position = {
+            "assign": ("z = a;\n", "7:1"),
+            "slot": ("r = measure q[1];\n", "7:1"),
+            "order": ("  ", "6:3"),
+            "later": ("r = decode(z, a);\n/*π*/  ", "7:8"),
+            "join": ("if (z) { r = measure q[1]; }\n   ", "7:4"),
+            "api": ("", None),
+        }[kind]
+        source += prefix
+        if kind in ("order", "later", "api"):
+            index = 3 if kind == "later" else 2
+            path = f"blocks.b0.operations[{index}][2]"
+            expected, actual = (1, 0), (0, 1)
+            text = "r = decode(a, z);"
+        else:
+            block = "b1.operations[0]" if kind == "join" else "b0.operations[3]"
+            path = f"blocks.{block}[2][0]"
+            expected, actual = "current measurement", "z"
+            text = "r = decode(z, a);"
+        source += text
+    else:
+        source += (
+            "extern rotate(bit) -> int[16];\n"
+            "qubit[2] q; bit a; bit z; bit r; int[16] w;\n"
+            "a = measure q[0]; z = measure q[1]; r = decode(z, a);"
+        )
+        if kind != "unused":
+            source += "\nw = rotate(a);"
+        position, text = "4:1", "extern rotate"
+        if kind in ("first", "empty", "extra"):
+            position, text = "3:1", "extern decode"
+        if kind == "empty":
+            version = ""
+            path, expected, actual = "version", "version string", ""
+        elif kind == "first":
+            version = "v1"
+            path, expected, actual = "functions['decode'].version", "v1", "v2"
+        elif kind == "second":
+            word = word._replace(version="v1")
+            path, expected, actual = "functions['rotate'].version", "v2", "v1"
+        elif kind == "scale":
+            word = word._replace(result_type=FixedType(16, 16))
+            code = "result_range"
+            path = "functions['rotate'].result_type"
+            expected = "bit or signed fixed with 0 <= frac < width <= 32"
+            actual = FixedType(16, 16)
+        elif kind == "latency":
+            word = word._replace(latency_bound_ns=-1)
+            path = "functions['rotate'].latency_bound_ns"
+            expected, actual = "nonnegative integer", -1
+        elif kind == "extra":
+            table["other"] = word._replace(version="v3")
+            path, expected, actual = "functions['other'].version", "v2", "v3"
+        else:
+            assert kind == "unused"
+            position, text = "5:34", "int[16] w;"
+            path, expected, actual = "w", "fixed call target", "w"
+        table["rotate"] = word
+
+    if position:
+        line, column = map(int, position.split(":"))
+        assert source.splitlines()[line - 1][column - 1 :].startswith(text)
+        data = source
+    else:
+        graph = read(source.replace("(a, z)", "(z, a)"), functions=table, version=version)
+        (block,) = graph.blocks
+        operations = (*block.operations[:2], ("ExternCall", "decode", ("a", "z"), 2000, "r"))
+        data = replace(graph, blocks=(replace(block, operations=operations),))
+        read = frontend.build_graph
+
+    with pytest.raises(GraphError) as caught:
+        read(data, functions=table, version=version)
+    error = caught.value
+    fields = (error.code, error.location, error.expected, error.actual)
+    assert repr(fields) == repr((code, path, expected, actual))
+    assert getattr(error, "source_location", None) == position
+    message = f"{code} at {path}. Expected {expected!r}. Got {actual!r}."
+    if position:
+        message += f" Source {position}."
+    assert str(error) == message
+
+
 _CALL_CASES = (
     "decoder_bit",
     "decoder_word",
@@ -1561,6 +1673,8 @@ def _check_slot_bindings(frontend, case):
         "late_alias",
         *_SLOT_CASES,
         *("across_" + kind for kind in _ACROSS),
+        *(f"diagnostic_{mode}_{kind}" for mode in ("graph", "program") for kind in _DIAGNOSTICS),
+        "diagnostic_graph_api",
     ],
 )
 def test_origin_01(case):
@@ -1568,7 +1682,9 @@ def test_origin_01(case):
     from qaiji.codec import qasm3
 
     parse = frontend.parse_graph
-    if isinstance(case, str) and case.startswith("across_"):
+    if isinstance(case, str) and case.startswith("diagnostic_"):
+        _check_diagnostic(frontend, case)
+    elif isinstance(case, str) and case.startswith("across_"):
         _check_across(frontend, case[7:])
     elif case in _SLOT_CASES:
         _check_slot_bindings(frontend, case)

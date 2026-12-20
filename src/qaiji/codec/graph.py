@@ -573,6 +573,15 @@ def _at(node: ast.QASMNode) -> str:
     return f"{span.start_line}:{span.start_column + 1}" if span else "source"
 
 
+class _SourceError(GraphError):
+    """保留图或函数表的错误路径。另记源码中的行列。"""
+
+    def __init__(self, error: GraphError, source_location: str) -> None:
+        super().__init__(error.code, error.location, error.expected, error.actual)
+        self.source_location = source_location
+        self.args = (f"{error} Source {source_location}.",)
+
+
 class _Measurement:
     """标记直接引用测量位的定义。复测时由读者取最新的句柄。"""
 
@@ -593,6 +602,9 @@ class _Reader:
         self.blocks: list[Block] = []
         self.frame_results: dict[str, str] = {}
         self.branch_locations: dict[str, str] = {}
+        self.call_locations: dict[str, str] = {}
+        self.declaration_locations: dict[str, str] = {}
+        self.word_locations: dict[str, str] = {}
         self.edges: list[Edge] = []
         self.pending: list[Instruction] = []
         self.current = "b0"
@@ -608,11 +620,16 @@ class _Reader:
         self.loop_outputs: tuple[tuple[str, str], ...] = ()
 
     def read(self, program: ast.Program) -> ControlFlowGraph:
+        # 第一条 extern 就要检查整张表。后续声明也可能是错误来源。
+        for node in program.statements:
+            if isinstance(node, ast.ExternDeclaration):
+                self.declaration_locations.setdefault(f"functions[{node.name.name!r}]", _at(node))
         self._statements(program.statements)
         self._end(("return", self.results))
         for word in self.words:
             if word not in self.fixed:
-                raise GraphError("extern_argument", word, "fixed call target", word)
+                error = GraphError("extern_argument", word, "fixed call target", word)
+                raise _SourceError(error, self.word_locations[word])
         kinds = {kind: f"fixed{i}" for i, kind in enumerate(dict.fromkeys(self.fixed.values()))}
         variables = tuple(
             (key, kinds[self.fixed[key]] if key in self.fixed else "bit")
@@ -653,6 +670,9 @@ class _Reader:
                 version=self.version,
             )
         except GraphError as exc:
+            call_path = exc.location.partition("]")[0] + "]"
+            if call_path in self.call_locations:
+                raise _SourceError(exc, self.call_locations[call_path]) from exc
             if exc.code != "unsupported_combination":
                 raise
             location = self.branch_locations[exc.location]
@@ -699,6 +719,7 @@ class _Reader:
                 ) if self.externs:
                     self._declare(node, name.name, None)
                     self.words[self.visible[name.name]] = width
+                    self.word_locations[self.visible[name.name]] = _at(node)
                 case ast.QubitDeclaration(qubit=name, size=size):
                     self._declare(node, name.name, size)
                 case ast.ClassicalDeclaration(
@@ -807,7 +828,12 @@ class _Reader:
         if name not in self.functions:
             raise GraphError("extern_argument", _at(node), "function table entry", name)
         if not self.externs:
-            self.result_types = _check_table(self.functions, self.version)
+            try:
+                self.result_types = _check_table(self.functions, self.version)
+            except GraphError as exc:
+                symbol = exc.location.partition(".")[0]
+                location = self.declaration_locations.get(symbol, _at(node))
+                raise _SourceError(exc, location) from exc
         spec = self.functions[name]
         if len(node.arguments) != len(spec.measurement_order) or any(
             not isinstance(arg.type, ast.BitType)
@@ -849,6 +875,8 @@ class _Reader:
             if not isinstance(arg, (ast.Identifier, ast.IndexExpression)):
                 raise GraphError("extern_argument", _at(node), "measurement name", arg)
             args.append(self._read_bit(node, arg))
+        path = f"blocks.{self.current}.operations[{len(self.pending)}]"
+        self.call_locations[path] = _at(node)
         self.pending.append(("ExternCall", name, tuple(args), spec.latency_bound_ns, target))
         self.definitions[target] = object()
 
