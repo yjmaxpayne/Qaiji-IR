@@ -2156,6 +2156,136 @@ def _loop_origins():
     return actual, expected
 
 
+_SITE_CASES = ("twice", "single", "phase_site", "declaration", "symbols", "size_bit", "size_word")
+
+
+def _site_input(case, limit):
+    from qaiji.core.classical_expr import BitType, FixedType
+    from qaiji.core.program.call import FunctionSpec
+
+    pair = case == "phase_site"
+    fixed = pair or case == "size_word"
+    if fixed:
+        source, graph = _frame_source(limit, pair), _frame_graph(limit, pair)
+    else:
+        source, graph = _decision_pair(limit, "r", "r")
+    result = FixedType(16, 12) if fixed else BitType()
+    specs = {
+        "decode": FunctionSpec(131 if fixed else 129, "版", (1, 0) if pair else (0,), result, 2000)
+    }
+    if case == "symbols":
+        source = source.replace(_DECODER, _DECODER + "extern spare(bit) -> bit;\n")
+        specs["spare"] = FunctionSpec(132, "版", (0,), BitType(), 2000)
+    if case == "twice":
+        call = "r = decode(m);"
+        source = source.replace(call, f"{call} {call}")
+        first, *rest = graph.blocks
+        first = replace(first, operations=(*first.operations, first.operations[-1]))
+        graph = replace(graph, blocks=(first, *rest))
+    return source.replace("for int", "// λ静态\nfor int"), graph, specs
+
+
+def _site_intervals(source, case, limit):
+    # 按源码顺序匹配短语。第二次调用从第一次调用的末尾开始查找。
+    pair = case == "phase_site"
+    header = f"for int i in [0:{limit - 1}] {{"
+    if pair or case == "size_word":
+        qubit = 2 if pair else 1
+        params, args = ("bit, bit", "z, a") if pair else ("bit", "a")
+        records = [
+            (f"extern decode({params}) -> int[16];", "b0", None, ()),
+            (header, "b2", None, ("e2", "e3")),
+            ("a = measure q[0];", "b0", 0, ()),
+        ]
+        if pair:
+            records.append(("z = measure q[1];", "b0", 1, ()))
+        records += [
+            (f"r = decode({args});", "b0", None, ()),
+            (f"shift_phase(r) q[{qubit}];", "b1", qubit, ()),
+            (f"play q[{qubit}];", "b1", qubit + 1, ()),
+        ]
+    else:
+        records = [(_DECODER.strip(), "b0", None, ())]
+        if case == "symbols":
+            records.append(("extern spare(bit) -> bit;", "b0", None, ()))
+        records += [
+            (header, "b1", None, ("e3", "e4")),
+            ("m = measure q;", "b0", 0, ()),
+            ("r = decode(m);", "b0", None, ()),
+        ]
+        if case == "twice":
+            records.append(("r = decode(m);", "b0", None, ()))
+        records += [("if (r)", "b0", None, ("e2", "e0")), ("x q;", "b2", 1, ("e0",))]
+    raw, end = source.encode(), 0
+    for i, (token, block, number, edges) in enumerate(records):
+        start = raw.index(token.encode(), end)
+        end = start + len(token.encode())
+        yield str(i), block, (start, end), number, edges
+
+
+def _site_pointers(raw):
+    number = 0
+    for i, block in enumerate(raw.blocks):
+        incoming = tuple(e.id for e in raw.edges if e.target == block.id)
+        outgoing = tuple(e.id for e in raw.edges if e.source == block.id)
+        for j, op in enumerate(block.operations):
+            key = f"/blocks/{i}/operations/{j}"
+            if op[0] in ("ExternCall", "increment", "below"):
+                yield key, block.id, key, None, incoming
+            else:
+                yield key, block.id, key, number, incoming
+                number += 1
+        key = f"/blocks/{i}/terminator"
+        yield key, block.id, key, None, outgoing
+
+
+def _site_links(links):
+    return [(k, v.block, v.position, v.operation, v.edges) for k, v in links.items()]
+
+
+def _site_records(case):
+    from qaiji.codec.graph import build_graph, graph_payload, parse_program
+
+    limits = (2, 4, 8, 16, 17) if case in ("size_bit", "size_word") else (3,)
+    for limit in limits:
+        source, raw, specs = _site_input(case, limit)
+        if case == "declaration":
+            for text, table, version, location in (
+                (source, None, "版", "3:1"),
+                (source, specs, "错", "functions['decode'].version"),
+                (source.replace("-> bit;", "-> int[16];"), specs, "版", "3:1"),
+            ):
+                error = None
+                try:
+                    parse_program(text, functions=table, version=version)
+                except GraphError as exc:
+                    error = exc.code, exc.location
+                yield error, ("extern_argument", location)
+            continue
+        # 所有规模只检查静态记录。先保存手列图的操作和指针。
+        operations = [b.operations for b in raw.blocks]
+        pointers = list(_site_pointers(raw))
+        quantum = tuple(
+            op
+            for block in operations
+            for op in block
+            if op[0] in ("measure", "X", "ShiftPhase", "Play")
+        )
+        try:
+            program = parse_program(source, functions=specs, version="版")
+        except GraphError as exc:
+            yield (exc.code, exc.location), "accepted"
+            continue
+        yield [b.operations for b in program.graph.blocks], operations
+        yield _site_links(program.links), list(_site_intervals(source, case, limit))
+        yield program.operations, quantum
+        graph = build_graph(raw, entry_values={"round": 0}, functions=specs, version="版")
+        yield [b.operations for b in graph.blocks], operations
+        table, links = graph_payload(graph)
+        yield _site_links(links), pointers
+        yield table, quantum
+
+
 _LIMIT_CASES = ("measurements", "levels", "trip_counts", "rejection", "counted")
 
 
@@ -2369,6 +2499,7 @@ def _counted_records(case):
 @pytest.mark.parametrize(
     "case",
     [
+        *_SITE_CASES,
         *_LIMIT_CASES,
         "folded",
         "boundary",
@@ -2405,6 +2536,10 @@ def test_origin_03(case):
     from qaiji.codec.graph import build_graph
     from qaiji.core.program.graph_codec import SourceLink
 
+    if case in _SITE_CASES:
+        for observed_site, expected_site in _site_records(case):
+            assert repr(observed_site) == repr(expected_site)
+        return
     if case in _LIMIT_CASES:
         observations = (
             _threshold_records(case == "levels")

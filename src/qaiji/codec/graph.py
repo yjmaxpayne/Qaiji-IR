@@ -313,15 +313,25 @@ def _source_keys(keys: tuple[str, ...] | None, count: int) -> tuple[str, ...]:
     return keys
 
 
-def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourceProgram:
+def parse_program(
+    src: str,
+    *,
+    keys: tuple[str, ...] | None = None,
+    functions: Mapping[str | int, FunctionSpec] | None = None,
+    version: str = "",
+) -> _SourceProgram:
     """读取分支、有界 for 和测量控制的 while。返回原图、L4 操作表、来源表和索引。
 
     Args:
         src: 含版本头的 OpenQASM 3 源码。
         keys: 按词法顺序指定的唯一来源键。省略时使用从零开始的十进制字符串。
+        functions: 函数符号或编号到声明的映射。
+        version: 函数表需要匹配的版本。
 
     Returns:
-        来源表按词法顺序记录测量、条件头、赋值和门。位置为半开字节区间。
+        来源表按词法顺序记录外部声明、测量、条件头、赋值和门。
+        位置为半开字节区间。外部声明和各次调用分别记录位置。
+        帧修正和播放各自记录后继块内的位置。
         条件头记录假边和真边。while 先记录首测边，再记录复测边。
         while 中的 X 记录入口边和回边。其他门只记录单入块的条件边。
         for 头对应计数块的退出边和回边。条件 break 单独记录退出边。
@@ -330,15 +340,7 @@ def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourcePr
         GraphError: 源码、来源键或关联无效。
     """
     tree = _parse_source(src)
-    for node in tree.statements:
-        if isinstance(node, ast.ExternDeclaration):
-            raise GraphError(
-                "unsupported_statement",
-                _at(node),
-                "measure, if, for, while, assign or gate",
-                type(node).__name__,
-            )
-    reader = _Reader({}, "")
+    reader = _Reader(functions or {}, version)
     graph = reader.read(tree)
     names = _source_keys(keys, len(reader.sources))
     positions = _Positions(src)
@@ -363,7 +365,7 @@ def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourcePr
                 repeat = reader.while_block
                 assert repeat is not None
                 edges += (outgoing[repeat][0], outgoing[repeat][1])
-        else:
+        elif not isinstance(statement, ast.ExternDeclaration):
             op = next(pending[block])
             if op[0] in _L4_OPS:
                 number = len(operations)
@@ -556,7 +558,7 @@ class _Reader:
                 (
                     ast.QuantumMeasurementStatement,
                     ast.ClassicalAssignment,
-                    ast.QuantumGate,
+                    ast.ExternDeclaration,
                     ast.BranchingStatement,
                 ),
             ):
@@ -634,6 +636,8 @@ class _Reader:
                     self._branch(node)
                 case _:
                     self.pending.append(self._gate(node))
+                    assert isinstance(node, ast.QuantumGate)
+                    self.sources.append((self.current, node))
         if tail is not None:
             self._end(("jump",))
             self._connect(self.current, tail, None)
@@ -665,6 +669,7 @@ class _Reader:
         successor = self._new_block()
         self._connect(self.current, successor, None)
         self.current = successor
+        self.sources.extend(((successor, node), (successor, play)))
         self.frame_results[successor] = name
         frame = f"d{qubit}"
         self.pending.extend((("ShiftPhase", frame), ("Play", frame)))
