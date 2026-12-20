@@ -453,6 +453,43 @@ def _frame_case(path: str):
     return encoded, record, order, visits
 
 
+# 各项只改父进程中的对照记录。序号和入边指向首个差异。
+_DIFFERENCES = {
+    "11": (2, "H", "I1"),
+    "3:001": (4, "E", "C1"),
+    "frame": (4, "F", "EF"),
+    "3:01": (3, "J", "E1"),
+}
+
+
+def _external_record(path: str, sealed: bytes) -> list:
+    rows = json.loads(sealed)
+    match path:
+        case "11":
+            rows[2][2] = "I0"
+        case "3:001":
+            rows[4][4]["round"] = 0
+        case "frame":
+            rows[4][12]["d1"] = 32
+        case "3:01":
+            _, longer = _counter_expected("3:001")
+            rows[3:3] = [[*row, [], 0] for row in longer[3:5]]
+    return rows
+
+
+def _check_projection(visits: list) -> None:
+    """按独立分配表投影两个入口形参。测量值不占这两个寄存器。"""
+    allocation = {"round": "R11", "bit_snapshot": "R3"}
+    expected = [(0, None, {"R11": 0, "R3": 1}), (2, "C1", {"R11": 1, "R3": 0})]
+    for ordinal, edge, registers in expected:
+        row = visits[ordinal]
+        assert row[:3] == [ordinal, "E", edge]
+        values = row[4]
+        projected = {register: values[name] for name, register in allocation.items()}
+        actual = json.dumps(projected, sort_keys=True)
+        assert actual == json.dumps(registers, sort_keys=True), row[:3]
+
+
 @pytest.mark.parametrize(
     "path", [*_EXPECTED, *_ROUNDS, "copy:01", "stale:01", *_CALLS, *_FRAMES, "table"]
 )
@@ -485,6 +522,16 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
     if path in _EXPECTED or ":" in path:
         inputs = {"measurements": record, "entry_values": initial}
         expected_visits = [[*row, [], 0] for row in expected_visits]
+    if path in _DIFFERENCES:
+        sealed = json.dumps(expected_visits, sort_keys=True).encode()
+        digest = sha256(sealed).digest()
+        external = _external_record(path, sealed)
+        location = _DIFFERENCES[path]
+        index = location[0]
+        assert expected_visits[index][:3] == list(location)
+        assert external[:index] == expected_visits[:index]
+        assert external[index] != expected_visits[index]
+        (tmp_path / "comparison.json").write_text(json.dumps(external), encoding="utf-8")
     root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
     child = subprocess.run(
         [sys.executable, "-I", "-B", "-S", "-c", _WORKER, str(root)],
@@ -527,3 +574,9 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
             assert actual[12] == expected[12], location
         assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), location
     assert reads == bits
+
+    if path in _DIFFERENCES:
+        current = json.dumps(expected_visits, sort_keys=True).encode()
+        assert sha256(current).digest() == digest, _DIFFERENCES[path]
+    if path == "3:01":
+        _check_projection(visits)
