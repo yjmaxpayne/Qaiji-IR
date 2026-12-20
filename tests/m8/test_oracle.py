@@ -5,12 +5,14 @@
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from tests.m8.test_graph import _nested_branch
+from tests.m8.test_graph import _bounded_loop, _nested_branch
 
+from qaiji.core.program.cfg import ControlFlowGraph
 from qaiji.core.program.graph_codec import dump_graph
 
 # 绕开根包的解析器依赖。子进程只接收图、输入记录和观察窗。
@@ -22,11 +24,13 @@ package = sys.modules["qaiji"] = types.ModuleType("qaiji")
 package.__path__ = [sys.argv[1]]
 from qaiji.core.program.graph_codec import load_graph
 from qaiji.core.program.flow import check_values
+from qaiji.core.program.cfg import GraphError
 import qaiji.core.semantics
 
-document, bits, window = json.load(sys.stdin)
+document, record, window = json.load(sys.stdin)
+bits, initial = record["measurements"], record["entry_values"]
 graph = load_graph(document.encode())
-check_values(graph)
+check_values(graph, entry_values=initial)
 reads = []
 def stream():
     for bit in bits:
@@ -45,7 +49,10 @@ source = Path(sys.argv[1]) / "core" / "semantics" / "interpreter.py"
 assert Path(sys.modules[evaluate.__module__].__file__) == source
 files = [name for name in files if name != str(source) and
          name != sys.modules[evaluate.__module__].__cached__]
-visits = evaluate(graph, stream(), window)
+try:
+    visits = evaluate(graph, stream(), window, entry_values=initial) if initial else evaluate(graph, stream(), window)
+except GraphError as error:
+    visits = {"code": error.code, "location": error.location}
 roots = {name.partition(".")[0] for name in sys.modules}
 extra = sorted(roots - sys.stdlib_module_names - {"qaiji", "__main__"})
 print(json.dumps([extra, files, visits, reads]))
@@ -75,21 +82,152 @@ _EXPECTED = {
 }
 
 
-@pytest.mark.parametrize("path", ["0", "10", "11"])
+def _counter(kind: str) -> ControlFlowGraph:
+    graph = _bounded_loop(int(kind) if kind.isdecimal() else 3)
+    if kind.isdecimal():
+        return graph
+    start, counter, end = graph.blocks
+    start = replace(start, parameters=("z", "a"))
+    counter = replace(counter, operations=(("increment", "z", "next_round"), counter.operations[1]))
+    variables = (("z", "word"), ("a", "bit"), *graph.variables[2:])
+    edges = graph.edges
+    if kind == "local":
+        counter = replace(
+            counter,
+            parameters=("local",),
+            operations=(("increment", "local", "next_round"), counter.operations[1]),
+        )
+        variables += (("local", "word"),)
+        edges = (replace(edges[0], args=("z",)), *edges[1:])
+    if kind in {"copy", "stale"}:
+        # 第一位保存为快照。第二次写槽后，只能读快照。
+        start = replace(
+            start,
+            operations=(("measure", 0, "raw"), ("assign", "saved", "raw"), ("measure", 0, "m")),
+            terminator=("branch", ("eq", "raw" if kind == "stale" else "saved", 0)),
+        )
+        variables += (("raw", "bit"), ("saved", "bit"))
+    if kind == "swap":
+        # 先写 a，再写 b 会把两个形参都设为旧 b。
+        start = replace(
+            start,
+            parameters=("z", "a", "b"),
+            operations=(("measure", 1, "q"), *start.operations),
+        )
+        variables += (("b", "bit"), ("q", "bit"))
+        edges = (*edges[:3], replace(edges[3], args=("next_round", "b", "a")))
+    return replace(graph, blocks=(start, counter, end), variables=variables, edges=edges)
+
+
+_COUNTER_DIGESTS = {
+    "stale": "172a9f39171ce3424e4e884e4ae1c442ca94b8fa00a9c3c6b3e933c55dc09e1c",
+    "copy": "14faa273d0c40f2b33766b90fbc55c362e4df2d5c80f3e5777a2e858a7e76825",
+    "local": "90f9225c6bf2ad660cca2b0d95785baac7f09b53763638bc904b6f5915d86a51",
+    "1": "719d25b3db927dcc53a401080457af9b90dcbaef035801b105023014c2575c79",
+    "2": "a6040315cecfe1624639c04f854a24266ed2e08f0f13e0de0a7c4f67f8c9d7a4",
+    "3": "13c0600d4cdcdb40c9f5d0c1b99945dac6d4a45ad0bd6183b4158bea3f52be4a",
+    "rename": "9498ca11654b9399c20e14120f0c50cb0749de0163d0ccd6f3eeb41dbbe618dc",
+    "swap": "d98660f54b46665a7e30f6190a99cb6b43f48baa02db5df28c32fcba5de234ff",
+}
+
+
+# 逐轮手列入口计数、入口快照、复测位、递增值和继续位。
+_FIRST = (0, 1, 1, None, None)
+_NEXT = (0, 1, 0, 1, 1)
+_MIDDLE = (1, 0, 1, None, None)
+_LAST = (1, 0, 0, 2, 1)
+_ROUNDS = {
+    "1:1": [_FIRST],
+    "1:0": [(0, 1, 0, 1, 0)],
+    "2:1": [_FIRST],
+    "2:01": [_NEXT, _MIDDLE],
+    "2:00": [_NEXT, (1, 0, 0, 2, 0)],
+    "3:1": [_FIRST],
+    "3:01": [_NEXT, _MIDDLE],
+    "3:001": [_NEXT, _LAST, (2, 0, 1, None, None)],
+    "3:000": [_NEXT, _LAST, (2, 0, 0, 3, 0)],
+    "local:01": [_NEXT, _MIDDLE],
+    "rename:01": [_NEXT, _MIDDLE],
+    "swap:1001": [_NEXT, _MIDDLE],
+}
+
+
+def _counter_expected(path: str):
+    kind = path.partition(":")[0]
+    count, snapshot = ("round", "bit_snapshot") if kind.isdecimal() else ("z", "a")
+    initial = {snapshot: 1, count: 0}
+    if kind == "swap":
+        initial["b"] = 0
+    if kind in {"copy", "stale"}:
+        values = {"z": 0, "a": 1, "raw": 0, "saved": 0, "m": 1}
+        return initial, [
+            [0, "E", None, [0, 1], values, [[0, 0], [0, 1]], 2, [], None, [1, 2]],
+            [1, "J", "E1", [], values, [], 2, [["X", 0]], [], []],
+        ]
+    visits = []
+    for generation, (index, old, bit, step, more) in enumerate(_ROUNDS[path], 1):
+        parameters = [index, old]
+        values = {count: index, snapshot: old, "m": bit}
+        measured = [[0, bit]]
+        cursor = generation
+        if kind == "swap":
+            b, q = [(0, 1), (1, 0)][generation - 1]
+            parameters.append(b)
+            values.update(b=b, q=q)
+            measured.insert(0, [1, q])
+            cursor = [2, 4][generation - 1]
+        incoming = None if generation == 1 else "C1"
+        visits.append(
+            [
+                len(visits),
+                "E",
+                incoming,
+                parameters,
+                values,
+                measured,
+                cursor,
+                [],
+                None,
+                [generation] * len(measured),
+            ]
+        )
+        if step is not None:
+            checked = dict(values, next_round=step, more=more)
+            arguments = []
+            if kind == "local":
+                arguments = [0]
+                checked["local"] = 0
+            visits.append([len(visits), "C", "E0", arguments, checked, [], cursor, [], None, []])
+    exit_edge = "E1" if step is None else "C0"
+    visits.append([len(visits), "J", exit_edge, [], values, [], cursor, [["X", 0]], [], []])
+    return initial, visits
+
+
+@pytest.mark.parametrize("path", [*_EXPECTED, *_ROUNDS, "copy:01", "stale:01"])
 def test_oracle_01(path: str, tmp_path: Path) -> None:
-    """用原边和逐块快照检查两级条件。跳过内层时保留尾位。"""
-    graph = dump_graph(_nested_branch())
-    assert (
-        sha256(graph).hexdigest()
-        == "e2ab01c6109918abb35858df617f1e468a4ff52365259f40095eab5b3866cd1a"
-    )
-    bits = list(map(int, path))
-    record = [*bits, 1] if path == "0" else bits
+    """按原边检查两级条件和计数循环。未选路径不得消费尾位。"""
+    if path in _EXPECTED:
+        graph = dump_graph(_nested_branch())
+        assert (
+            sha256(graph).hexdigest()
+            == "e2ab01c6109918abb35858df617f1e468a4ff52365259f40095eab5b3866cd1a"
+        )
+        bits = list(map(int, path))
+        record = [*bits, 1] if path == "0" else bits
+        initial = {}
+        expected_visits = [[*row, [1] if row[5] else []] for row in _EXPECTED[path]]
+    else:
+        kind, digits = path.split(":")
+        graph = dump_graph(_counter(kind))
+        assert sha256(graph).hexdigest() == _COUNTER_DIGESTS[kind]
+        bits = list(map(int, digits))
+        record = [*bits, 1]
+        initial, expected_visits = _counter_expected(path)
     root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
     child = subprocess.run(
         [sys.executable, "-I", "-B", "-S", "-c", _WORKER, str(root)],
         cwd=tmp_path,
-        input=json.dumps([graph.decode(), record, 7]),
+        input=json.dumps([graph.decode(), {"measurements": record, "entry_values": initial}, 7]),
         text=True,
         capture_output=True,
         check=False,
@@ -98,12 +236,18 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
     modules, files, visits, reads = json.loads(child.stdout)
     assert modules == []
     assert files == []
-    assert len(visits) == len(_EXPECTED[path])
-    for expected, actual in zip(_EXPECTED[path], visits, strict=True):
+    if path == "stale:01":
+        assert visits == {"code": "stale_result", "location": "slots[0]"}
+        assert reads == bits
+        return
+    assert isinstance(visits, list), visits
+    assert len(visits) == len(expected_visits), (expected_visits, visits)
+    for expected, actual in zip(expected_visits, visits, strict=True):
         location = (expected[0], expected[1], expected[2])
         assert actual[2] == expected[2], location
         assert actual[6] == expected[6], location
         assert actual[3:5] == expected[3:5], location
         assert actual[7] == expected[7], location
+        assert actual[9] == expected[9], location
         assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), location
     assert reads == bits
