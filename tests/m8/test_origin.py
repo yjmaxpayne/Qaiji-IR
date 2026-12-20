@@ -1251,6 +1251,107 @@ def _check_frame(frontend, case):
         _play_frames(graph, sites, limit, pair)
 
 
+_SLOT_CASES = (
+    "slot_change",
+    "slot_alias",
+    "slot_blocks",
+    "slot_first",
+    "slot_last",
+    "slot_assign",
+    "slot_lost",
+    "slot_document",
+)
+
+
+def _check_slot_bindings(frontend, case):
+    """同名测量位换槽后，各调用仍须使用各自的实参顺序。"""
+    from qaiji.core.classical_expr import BitType
+    from qaiji.core.program.call import BoundCall, ExternCall, FunctionSpec
+    from qaiji.core.program.graph_codec import dump_graph
+
+    table = {
+        "decode": FunctionSpec(129, "v", (int(case != "slot_last"),), BitType(), 2000),
+        "readout": FunctionSpec(132, "v", (int(case == "slot_first"),), BitType(), 800),
+    }
+    options = {"functions": table, "version": "v"}
+    start = (("measure", 0, "m"), ("ExternCall", "readout", ("m",), 800, "r"))
+    end = (("measure", 1, "m"), ("ExternCall", "decode", ("m",), 2000, "r"))
+    first = ExternCall(132, ("m",), "r", 800)
+    last = ExternCall(129, ("m",), "r", 2000)
+    if case == "slot_blocks":
+        graph = ControlFlowGraph(
+            "Z",
+            (Region("root", None, ("Z",), ("A",)),),
+            (Block("Z", "root", (), start, ("jump",)), Block("A", "root", (), end, ("return", ()))),
+            (Edge("go", "Z", "A", None),),
+            (("bit", "bit"),),
+            (("m", "bit"), ("r", "bit")),
+        )
+        built = frontend.build_graph(graph, **options)
+        expected = (
+            BoundCall(("Z", 1), "Z:1", first, table["readout"]),
+            BoundCall(("A", 1), "A:1", last, table["decode"]),
+        )
+        assert repr(frontend.bind_graph_calls(built, **options)) == repr(expected)
+        return
+
+    text, raw = _decision_pair(3, "r", "r")
+    body, *rest = raw.blocks
+    extra, insert = {
+        "slot_assign": ((("assign", "m", "r"),), "m = r;"),
+        "slot_lost": ((("measure", 1, "r"),), "r = measure q[1];"),
+        "slot_alias": ((("measure", 0, "r"),), "r = measure q[0];"),
+    }.get(case, ((), ""))
+    operations = (*start, end[0], *extra, end[1])
+    graph = replace(raw, blocks=(replace(body, operations=operations), *rest))
+    source = text.replace("qubit q;", "extern readout(bit) -> bit;\nqubit[2] q;")
+    source = source.replace("x q;", "x q[0];").replace(
+        "m = measure q;", f"m = measure q[0]; r = readout(m); m = measure q[1]; {insert}"
+    )
+    assert source.count("r = readout(m);") == source.count("r = decode(m);") == 1
+    initial = {"round": 0}
+    if case == "slot_document":
+        with pytest.raises(GraphError) as caught:
+            frontend.parse_graph_document(dump_graph(graph), entry_values=initial)
+        assert (caught.value.code, caught.value.location) == ("extern_argument", "version")
+        return
+    for read, data, kwargs, name in (
+        (frontend.parse_graph, source, {}, "b0"),
+        (frontend.parse_program, source, {}, "b0"),
+        (frontend.build_graph, graph, {"entry_values": initial}, "E"),
+    ):
+        path = f"blocks.{name}.operations"
+        error = {
+            "slot_first": (path + "[1][2]", (1,), (0,)),
+            "slot_last": (path + "[3][2]", (0,), (1,)),
+            "slot_assign": (path + "[4][2][0]", "current measurement", "m"),
+            "slot_lost": (path + "[4][2][0]", "current measurement", "m"),
+        }.get(case)
+        if error:
+            with pytest.raises(GraphError) as caught:
+                read(data, **options, **kwargs)
+            err = caught.value
+            assert err.code == "extern_argument"
+            assert repr((err.location, err.expected, err.actual)) == repr(error)
+            continue
+        value = read(data, **options, **kwargs)
+        if read is frontend.parse_program:
+            intervals = [value.links[k].position for k in ("4", "7" if extra else "6")]
+            assert [source.encode()[i:j] for i, j in intervals] == [
+                b"r = readout(m);",
+                b"r = decode(m);",
+            ]
+            value = value.graph
+        assert canonical_bytes(value) == canonical_bytes(graph)
+        assert repr(value.blocks[0].operations) == repr(operations)
+        index = 4 if extra else 3
+        expected = (
+            BoundCall((name, 1), f"{name}:1", first, table["readout"]),
+            BoundCall((name, index), f"{name}:{index}", last, table["decode"]),
+        )
+        assert repr(frontend.bind_graph_calls(value, **options)) == repr(expected)
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -1292,6 +1393,7 @@ def _check_frame(frontend, case):
         "inverted_exit",
         "loop_nested",
         "late_alias",
+        *_SLOT_CASES,
     ],
 )
 def test_origin_01(case):
@@ -1299,7 +1401,9 @@ def test_origin_01(case):
     from qaiji.codec import qasm3
 
     parse = frontend.parse_graph
-    if case in _FRAME_CASES:
+    if case in _SLOT_CASES:
+        _check_slot_bindings(frontend, case)
+    elif case in _FRAME_CASES:
         _check_frame(frontend, case)
     elif case in _DECISIONS or case in _NESTING or case == "unused_decoder":
         _check_decision(frontend, case)
@@ -2345,6 +2449,8 @@ def _site_records(case):
         table, links = graph_payload(graph)
         yield _site_links(links), pointers
         yield table, quantum
+        if case in ("size_bit", "size_word"):
+            yield canonical_bytes(program.graph), canonical_bytes(raw)
 
 
 _LIMIT_CASES = ("measurements", "levels", "trip_counts", "rejection", "counted")

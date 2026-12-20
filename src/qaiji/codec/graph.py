@@ -16,7 +16,8 @@ from openqasm3 import ast
 from openqasm3.parser import QASM3ParsingError
 
 from qaiji.core.classical_expr import BitType, FixedType
-from qaiji.core.program.call import BoundCall, FunctionSpec, _check_table, bind_calls
+from qaiji.core.program.call import BoundCall, FunctionSpec, _bind_sites, _check_table
+from qaiji.core.program.call import bind_calls as bind_calls
 from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, Instruction, Region
 from qaiji.core.program.flow import _target, check_values
 from qaiji.core.program.graph_codec import GraphIndex as _GraphIndex
@@ -48,21 +49,20 @@ def bind_graph_calls(
     if not any(op[0] in ("ExternCall", "call") for b in graph.blocks for op in b.operations):
         return ()
     sites = {}
-    measurements: dict[str, int] = {}
+    measurements: dict[tuple[str, int], dict[str, int]] = {}
     for block in graph.blocks:
         current: dict[str, int] = {}
         latest: dict[int, str] = {}
         for i, op in enumerate(block.operations):
             if op[0] in ("ExternCall", "call"):
                 sites[block.id, i] = f"{block.id}:{i}"
+                measurements[block.id, i] = slots = {}
                 if len(op) == 5 and isinstance(op[2], tuple):
                     for j, arg in enumerate(op[2]):
                         pos = f"blocks.{block.id}.operations[{i}][2][{j}]"
                         if type(arg) is not str or arg not in current:
                             raise GraphError("extern_argument", pos, "current measurement", arg)
-                        slot = current[arg]
-                        if measurements.setdefault(arg, slot) != slot:
-                            raise GraphError("extern_argument", pos, measurements[arg], slot)
+                        slots[arg] = current[arg]
             target = _target(op)
             if target is None:
                 continue
@@ -76,8 +76,12 @@ def bind_graph_calls(
                         del current[previous]
                     current[name] = slot
                     latest[slot] = name
-    return bind_calls(
-        graph, functions or {}, version=version, measurements=measurements, sites=sites
+    return _bind_sites(
+        graph,
+        functions or {},
+        version=version,
+        measurements_at=measurements.__getitem__,
+        sites=sites,
     )
 
 

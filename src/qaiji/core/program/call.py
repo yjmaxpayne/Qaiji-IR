@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """绑定外部函数声明，检查返回值的整数存储码。"""
 
+from collections.abc import Callable as _Callable
 from collections.abc import Iterator, Mapping
 from typing import Any, NamedTuple
 
@@ -172,6 +173,26 @@ def bind_calls(
     Raises:
         GraphError: 函数声明、静态调用或调用点有误。
     """
+    return _bind_sites(
+        graph,
+        functions,
+        version=version,
+        measurements_at=lambda _: measurements,
+        sites=sites,
+        schema=schema,
+    )
+
+
+def _bind_sites(
+    graph: ControlFlowGraph,
+    functions: Mapping[str | int, FunctionSpec],
+    *,
+    version: str,
+    measurements_at: _Callable[[Position], Mapping[str, int]],
+    sites: Mapping[Position, str],
+    schema: str = "qaiji.call/1",
+) -> tuple[BoundCall, ...]:
+    """按静态位置取得实参对应的测量编号。"""
     _require(schema == "qaiji.call/1", "schema", "qaiji.call/1", schema)
     result_types = _check_table(functions, version)
     types = dict(graph.types)
@@ -190,8 +211,10 @@ def bind_calls(
             if op[0] not in ("ExternCall", "call"):
                 continue
             pos = f"blocks.{block.id}.operations[{index}]"
-            call, spec = _bind_call(op, pos, functions, result_types, variables, measurements)
             position = block.id, index
+            call, spec = _bind_call(
+                op, pos, functions, result_types, variables, measurements_at(position)
+            )
             key = sites.get(position)
             if type(key) is not str or not key or key in used:
                 raise GraphError("extern_argument", pos, "unique call site", key)
