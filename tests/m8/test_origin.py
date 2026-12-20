@@ -1698,8 +1698,80 @@ def _check_payload(read, raw, names, frontend, source):
         )
 
 
+def _check_graph_error(action, expected):
+    try:
+        action()
+    except GraphError as error:
+        observed = (error.code, error.location, error.expected, error.actual)
+    else:
+        observed = None
+    assert repr(observed) == repr(expected)
+
+
+def _check_invalid_graph(raw, names, case, source, frontend):
+    from dataclasses import asdict
+
+    # 每次只改合法图中的一处。保留原始块序。边 EB 从根区域进入 B。
+    blocks = ("B", "E", "A", "J")
+    root, pair = raw.regions
+    edge = raw.edges[2]
+    assert (edge.id, edge.source, edge.target, edge.label) == ("EB", "E", "B", 1)
+    assert (raw.entry, pair.entries, raw.blocks[-1].terminator) == ("E", ("A", "B"), ("return", ()))
+    if case == "bad_entry":
+        patch = {"entry": "根"}
+        expected = ("dangling_entry", "entry", blocks, "根")
+    elif case == "bad_target":
+        edges = (*raw.edges[:2], replace(edge, target="旁"), *raw.edges[3:])
+        patch = {"edges": edges}
+        expected = ("dangling_target", "edges.EB.target", blocks, "旁")
+    elif case == "bad_crossing":
+        patch = {"regions": (root, replace(pair, entries=("A",)))}
+        expected = ("region_crossing", "edges.EB.target", "pair.entries", "B")
+    else:
+        assert case == "bad_ending"
+        patch = {"blocks": (*raw.blocks[:-1], replace(raw.blocks[-1], terminator=None))}
+        expected = ("missing_terminator", "blocks.J.terminator", 1, 0)
+
+    if source == "api":
+        _check_graph_error(
+            lambda: frontend.build_graph(replace(raw, **patch), declarations=names), expected
+        )
+        return
+
+    # 不先构造非法图。直接把改动写入原图文档。
+    fields = {"version": "qaiji.cfg/1", **asdict(raw)}
+    document = json.dumps({**fields, **patch}, ensure_ascii=False, default=asdict)
+    _check_graph_error(
+        lambda: frontend.parse_graph_document(document.encode(), declarations=names), expected
+    )
+    if case == "bad_target":
+        # 在合法边中重复同值键。按字典读取会丢掉重复项。
+        data = json.dumps(fields, ensure_ascii=False)
+        key = '"target": "B"'
+        assert data.count(key) == 2
+        duplicate = data.replace(key, f"{key}, {key}", 1)
+        _check_graph_error(
+            lambda: frontend.parse_graph_document(duplicate.encode(), declarations=names),
+            ("duplicate_key", "edges[2].target", 1, 2),
+        )
+
+
 @pytest.mark.parametrize("source", ["api", "document"])
-@pytest.mark.parametrize("case", ["paths", "layout", "combined", "scope", "bindings", "payload"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "paths",
+        "layout",
+        "combined",
+        "scope",
+        "bindings",
+        "payload",
+        "bad_entry",
+        "bad_target",
+        "bad_crossing",
+        "bad_ending",
+    ],
+)
 def test_origin_02(case, source, monkeypatch):
     from dataclasses import asdict
 
@@ -1732,6 +1804,9 @@ def test_origin_02(case, source, monkeypatch):
         return read_graph(raw, declarations)
 
     graph = read(names)
+    if case.startswith("bad_"):
+        assert graph == raw
+        return _check_invalid_graph(raw, names, case, source, frontend)
     if case == "paths":
         _check_alternating_paths(graph, names, plan)
     elif case == "layout":
