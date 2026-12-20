@@ -166,6 +166,38 @@ def _check_frames(graph: ControlFlowGraph, sites: tuple[BoundCall, ...]) -> None
         )
 
 
+def _is_index(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _check_operations(graph: ControlFlowGraph) -> None:
+    """检查操作形状。取值检查只处理能定位写入目标的操作。"""
+    for block in graph.blocks:
+        for i, op in enumerate(block.operations):
+            match op:
+                case ("X", target) | ("measure", target, _):
+                    valid = _is_index(target)
+                case ("CZ", left, right):
+                    valid = _is_index(left) and _is_index(right) and left != right
+                case ("ShiftPhase", frame, float()):
+                    valid = _is_index(frame) or (
+                        isinstance(frame, str)
+                        and re.fullmatch(r"d(?:0|[1-9][0-9]*)", frame) is not None
+                    )
+                case ("call" | "ExternCall" | "ShiftPhase" | "Play", *_):
+                    # 调用绑定和动态帧检查各自保留原诊断。
+                    continue
+                case _:
+                    valid = _target(op) is not None
+            if not valid:
+                raise GraphError(
+                    "invalid_operation",
+                    f"blocks.{block.id}.operations[{i}]",
+                    "a supported operation with valid operands",
+                    op,
+                )
+
+
 def build_graph(
     graph: ControlFlowGraph,
     *,
@@ -174,7 +206,7 @@ def build_graph(
     functions: Mapping[str | int, FunctionSpec] | None = None,
     version: str = "",
 ) -> ControlFlowGraph:
-    """检查构造入口的变量和入边。保留原始图。
+    """检查构造入口的操作、变量和入边。保留原始图。
 
     Args:
         graph: 已完成结构检查的控制流图。
@@ -187,8 +219,9 @@ def build_graph(
         通过静态检查的输入图。
 
     Raises:
-        GraphError: 变量未定义、越域、类型不匹配，或图内的外部调用与嵌套条件组合。
+        GraphError: 操作、变量或入边无效，或图内的外部调用与嵌套条件组合。
     """
+    _check_operations(graph)
     sites = bind_graph_calls(graph, functions=functions, version=version)
     check_values(graph, declarations=declarations, entry_values=entry_values)
     _check_frames(graph, sites)
@@ -214,7 +247,7 @@ def parse_graph_document(
         通过静态检查的原图。此入口不展开循环。
 
     Raises:
-        GraphError: 文档、图结构或取值无效。
+        GraphError: 文档、图结构、操作或取值无效。
     """
     return build_graph(_load_graph(data), declarations=declarations, entry_values=entry_values)
 

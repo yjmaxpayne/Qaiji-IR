@@ -1756,6 +1756,64 @@ def _check_invalid_graph(raw, names, case, source, frontend):
         )
 
 
+_OPERATION_ERRORS = {
+    "unknown": (("X", 0), ("UNKNOWN", 0)),
+    "x_missing": (("X", 0), ("X",)),
+    "x_extra": (("X", 1), ("X", 1, 2)),
+    "x_bool": (("X", 2), ("X", True)),
+    "x_negative": (("X", 2), ("X", -1)),
+    "cz_missing": (("CZ", 1, 2), ("CZ", 1)),
+    "cz_extra": (("CZ", 2, 1), ("CZ", 2, 1, 3)),
+    "cz_same": (("CZ", 0, 1), ("CZ", 0, 0)),
+    "cz_left": (("CZ", 1, 2), ("CZ", -1, 2)),
+    "cz_right": (("CZ", 2, 1), ("CZ", 2, True)),
+    "measure_missing": (("measure", 0, "a"), ("measure", 0)),
+    "measure_extra": (("measure", 2, "a"), ("measure", 2, "a", 0)),
+    "measure_bool": (("measure", 2, "a"), ("measure", True, "a")),
+    "measure_negative": (("measure", 2, "a"), ("measure", -1, "a")),
+    "phase_null": (("ShiftPhase", 0, 0.25), ("ShiftPhase", None, 0.25)),
+    "phase_empty": (("ShiftPhase", "d0", 0.25), ("ShiftPhase", "", 0.25)),
+    "phase_negative": (("ShiftPhase", 2, 0.25), ("ShiftPhase", -1, 0.25)),
+    "phase_bool": (("ShiftPhase", 0, 0.25), ("ShiftPhase", False, 0.25)),
+    "phase_name": (("ShiftPhase", "d2", 0.25), ("ShiftPhase", "d-1", 0.25)),
+    "assign_missing": (("assign", "a", 1), ("assign", "a")),
+    "assign_extra": (("assign", "a", 1), ("assign", "a", 1, 0)),
+    "inc_missing": (("increment", "i", "i"), ("increment", "i")),
+    "inc_extra": (("increment", "i", "i"), ("increment", "i", "i", 1)),
+    "below_missing": (("below", "i", 2, "a"), ("below", "i", 2)),
+    "below_extra": (("below", "i", 2, "a"), ("below", "i", 2, "a", 1)),
+}
+
+
+def _check_operation(read, raw, names, case):
+    b, e, a, j = raw.blocks
+    good, bad = _OPERATION_ERRORS[case]
+    declarations = {**names, "i": "pair"}
+    prefix = (("X", 0), ("measure", 0, "a"), ("assign", "i", 0))
+    assert (a.id, a.operations) == ("A", prefix[:2])
+
+    def apply(operation):
+        block = replace(a, operations=(*prefix, operation))
+        model = replace(
+            raw,
+            blocks=(b, e, block, j),
+            variables=(*raw.variables, ("i", "word")),
+            types=(*raw.types, ("word", "fixed(16,0,signed)")),
+        )
+        return read(model, declarations)
+
+    assert repr(apply(good).blocks[2].operations) == repr((*prefix, good))
+    _check_graph_error(
+        lambda: apply(bad),
+        (
+            "invalid_operation",
+            "blocks.A.operations[3]",
+            "a supported operation with valid operands",
+            bad,
+        ),
+    )
+
+
 @pytest.mark.parametrize("source", ["api", "document"])
 @pytest.mark.parametrize(
     "case",
@@ -1770,6 +1828,7 @@ def _check_invalid_graph(raw, names, case, source, frontend):
         "bad_target",
         "bad_crossing",
         "bad_ending",
+        *_OPERATION_ERRORS,
     ],
 )
 def test_origin_02(case, source, monkeypatch):
@@ -1795,6 +1854,8 @@ def test_origin_02(case, source, monkeypatch):
             document.encode(), declarations=declarations, **options
         )
 
+    if case in _OPERATION_ERRORS:
+        return _check_operation(read_graph, raw, names, case)
     if case == "bindings":
         return _check_bindings(read_graph, raw, names, frontend, monkeypatch)
     if case == "payload":
