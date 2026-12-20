@@ -951,6 +951,158 @@ def _decision_pair(limit, expr, predicate, nested=None):
     return source, graph
 
 
+_COUNTERS = (
+    *(f"equal_{limit}_{bit}" for limit in (1, 2, 3) for bit in (0, 1)),
+    "renamed",
+    "dead_0",
+    "dead_1",
+    "inverted_0",
+    "inverted_1",
+    "forward",
+    "order",
+    "replace",
+    "copy",
+    "swap",
+    "polarity",
+    "label",
+    "error",
+    "mask",
+    "reset",
+    "in_place",
+)
+
+
+def _counter_case(raw, kind):
+    blocks = {b.id: b for b in raw.blocks}
+    edges = {e.id: e for e in raw.edges}
+    count = blocks["N"]
+    increment, compare = count.operations
+    if kind.startswith("equal_"):
+        bit = int(kind[-1])
+        blocks["N"] = replace(count, terminator=("branch", ("eq", "more", bit)))
+        edges["N1"] = replace(edges["N1"], label=bit)
+        edges["N0"] = replace(edges["N0"], label=1 - bit)
+    elif kind in ("swap", "renamed"):
+        blocks["E"] = replace(blocks["E"], parameters=("other", "round"))
+        if kind == "swap":
+            edges["N1"] = replace(edges["N1"], args=("next_round", "round"))
+        else:
+            edges["N1"] = replace(edges["N1"], args=("other", "next_round"))
+            blocks["N"] = replace(
+                count,
+                id="计",
+                operations=(increment, (*compare[:-1], "again")),
+                terminator=("branch", "again"),
+            )
+            blocks = dict(reversed(tuple(blocks.items())))
+            edges = {
+                key: replace(
+                    edge,
+                    source="计" if edge.source == "N" else edge.source,
+                    target="计" if edge.target == "N" else edge.target,
+                )
+                for key, edge in reversed(tuple(edges.items()))
+            }
+        raw = replace(raw, variables=(*raw.variables, ("other", "word"), ("again", "bit")))
+    elif "I" in blocks:
+        if kind == "forward":
+            blocks["I"] = replace(
+                blocks["I"], operations=count.operations, terminator=count.terminator
+            )
+            blocks["X"] = replace(blocks["X"], parameters=("round",))
+            edges["I1"] = replace(edges["I1"], args=("next_round",))
+        elif kind.startswith("inverted"):
+            blocks["I"] = replace(blocks["I"], operations=(("below", "m", 1, "m"),))
+            for label in (0, 1):
+                key = f"I{label}"
+                edges[key] = replace(edges[key], label=1 - label)
+        else:
+            blocks["I"] = replace(
+                blocks["I"],
+                operations=(("below", "round", 1, "more"), ("assign", "more", "m")),
+                terminator=("branch", "more"),
+            )
+    elif kind == "in_place":
+        blocks["N"] = replace(
+            count,
+            operations=(
+                ("increment", "round", "round"),
+                ("X", 0),
+                ("below", "round", 2, "more"),
+                ("assign", "r", "m"),
+            ),
+        )
+        edges["N1"] = replace(edges["N1"], args=("round",))
+    elif kind == "polarity":
+        blocks["N"] = replace(count, terminator=("branch", ("eq", "more", 0)))
+        blocks["J"] = replace(blocks["J"], parameters=("round",))
+        edges["N0"] = replace(edges["N0"], args=("next_round",))
+    else:
+        copy = ("assign", "next_round", "round")
+        operations = {
+            "mask": (increment, compare, ("assign", "more", "m")),
+            "reset": (("assign", "round", 0), increment, compare),
+            "order": (copy, compare, increment),
+            "replace": (increment, compare, copy),
+            "copy": (copy, compare),
+            "label": (increment, ("assign", "more", "m"), (*compare[:-1], "r")),
+        }
+        blocks["N"] = replace(count, operations=operations[kind])
+    return replace(raw, blocks=tuple(blocks.values()), edges=tuple(edges.values()))
+
+
+def _check_counter(frontend, kind):
+    from qaiji.core.classical_expr import BitType
+    from qaiji.core.program.call import FunctionSpec
+    from qaiji.core.program.flow import check_values
+
+    initial = {"round": 0}
+    options = dict(
+        functions={"decode": FunctionSpec(129, "版", (0,), BitType(), 2000)}, version="版"
+    )
+    limit = int(kind.split("_")[1]) if kind.startswith("equal_") else 2
+    source, direct = _decision_pair(limit, "r", "r")
+    assert canonical_bytes(frontend.parse_graph(source, **options)) == canonical_bytes(direct)
+    assert frontend.build_graph(direct, entry_values=initial, **options) is direct
+    inner = None
+    if kind.startswith(("dead_", "inverted_")):
+        inner = int(kind[-1])
+    elif kind in ("forward", "error"):
+        inner = 1
+    if inner is not None:
+        _, direct = _decision_pair(limit, "r", "r", inner)
+        assert Edge(f"E{inner}", "E", "I", inner) in direct.edges
+    if kind in ("swap", "renamed"):
+        initial["other"] = 9
+    graph = _counter_case(direct, kind)
+    check_values(graph, entry_values=initial)
+    if kind.startswith("equal_") or kind in ("renamed", "in_place"):
+        if kind.startswith("equal_"):
+            assert canonical_bytes(graph) == canonical_bytes(direct)
+            assert repr(graph.blocks[2].terminator) == repr(
+                ("branch", ("eq", "more", int(kind[-1])))
+            )
+            assert repr(graph.edges[0]) == repr(
+                Edge("N1", "N", "E", int(kind[-1]), ("next_round",))
+            )
+        elif kind == "renamed":
+            assert graph.blocks[1].id == "计"
+            assert graph.edges[-1].args == ("other", "next_round")
+        else:
+            assert graph.edges[0].args == ("round",)
+        expected = repr(graph)
+        built = frontend.build_graph(graph, entry_values=initial, **options)
+        assert repr(built) == expected
+        return
+    with pytest.raises(GraphError) as caught:
+        frontend.build_graph(graph, entry_values=initial, **options)
+    error = caught.value
+    location = "blocks.I.terminator" if inner is not None else "blocks.E.terminator"
+    assert repr((error.code, error.location, error.expected, error.actual)) == repr(
+        ("unsupported_combination", location, "single condition with extern", "nested if")
+    )
+
+
 def _visit_decisions(graph, sites, limit, expected_bit, names, ids):
     from qaiji.core.program.call import CallExecution, CallMeasurements
     from qaiji.core.program.flow import MeasurementSlots
@@ -1675,6 +1827,7 @@ def _check_slot_bindings(frontend, case):
         *("across_" + kind for kind in _ACROSS),
         *(f"diagnostic_{mode}_{kind}" for mode in ("graph", "program") for kind in _DIAGNOSTICS),
         "diagnostic_graph_api",
+        *("counter_" + kind for kind in _COUNTERS),
     ],
 )
 def test_origin_01(case):
@@ -1686,6 +1839,8 @@ def test_origin_01(case):
         _check_diagnostic(frontend, case)
     elif isinstance(case, str) and case.startswith("across_"):
         _check_across(frontend, case[7:])
+    elif isinstance(case, str) and case.startswith("counter_"):
+        _check_counter(frontend, case[8:])
     elif case in _SLOT_CASES:
         _check_slot_bindings(frontend, case)
     elif case in _FRAME_CASES:

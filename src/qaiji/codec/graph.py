@@ -27,7 +27,7 @@ from qaiji.core.program.cfg import (
     Region,
     _postorder,
 )
-from qaiji.core.program.flow import _dominators, _target, check_values
+from qaiji.core.program.flow import _branch_predicate, _dominators, _target, check_values
 from qaiji.core.program.graph_codec import GraphIndex as _GraphIndex
 from qaiji.core.program.graph_codec import SourceLink as _SourceLink
 from qaiji.core.program.graph_codec import load_graph as _load_graph
@@ -189,12 +189,43 @@ def _check_call_branches(graph: ControlFlowGraph) -> None:
                 pending.extend(successors[key])
         return seen
 
+    blocks = {b.id: b for b in graph.blocks}
+    edges: dict[tuple[str, int | None], Edge] = {
+        (edge.source, edge.label): edge for edge in graph.edges
+    }
+    dominators = _dominators(graph)
+
+    def is_counter(block: Block, condition: object) -> bool:
+        # check_values 已检查谓词和边。比较为真时走的边须返回支配块。
+        name, bit = _branch_predicate(condition, f"blocks.{block.id}.terminator[1]", ())
+        back = edges[block.id, bit]
+        if back.target not in dominators[block.id]:
+            return False
+
+        # 终结指令读取的位和回边传递的值都取末次写入。
+        first: dict[object, int] = {}
+        writes = {}
+        for i, op in enumerate(block.operations):
+            target = _target(op)
+            if target is not None:
+                first.setdefault(op[target], i)
+                writes[op[target]] = i, op
+        match writes.get(name):
+            case compared, ("below", str(step), _, _):
+                match writes.get(step):
+                    case updated, ("increment", str(current), _) if updated < compared:
+                        # 允许原地递增。此前若已重写轮号，就不能认作入口形参。
+                        if first.get(current, updated) < updated:
+                            return False
+                        parameters = blocks[back.target].parameters
+                        return (current, step) in zip(parameters, back.args, strict=True)
+        return False
+
     conditions = []
     for block in graph.blocks:
         match block.terminator:
             case ("branch", condition):
-                counters = [op[-1] for op in block.operations if op[0] == "below"]
-                if condition not in counters:
+                if not is_counter(block, condition):
                     conditions.append(block.id)
     for outer in conditions:
         left, right = successors[outer]
