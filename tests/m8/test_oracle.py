@@ -34,8 +34,34 @@ check_values(graph, entry_values=initial)
 reads = []
 def stream():
     for bit in bits:
+        order.append(f"m{bit}")
         reads.append(bit)
         yield bit
+
+options = {}
+order = []
+def replies():
+    for value in record["returns"]:
+        order.append(f"r{value}")
+        yield value
+
+from qaiji.core.program.call import FunctionSpec
+if "decode" in record:
+    from qaiji.core.classical_expr import BitType
+    fid, version, slots, kind, bound = record["decode"]
+    assert kind == "bit"
+    spec = FunctionSpec(fid, version, tuple(slots), BitType(), bound)
+    options.update(functions={"decode": spec}, version=version, returns=replies())
+
+def describe(visit):
+    events = []
+    for result, args in visit.calls:
+        req = result.request
+        copies = [result.for_core(core).source for core in (0, 1)]
+        assert all(copy is result for copy in copies)
+        events.append([req.bound.key, req.visit, req.round_index, req.function_id,
+                       args, result.value, [copy.value for copy in copies]])
+    return [*visit[:-2], events, visit.return_cursor]
 
 files = []
 def audit(event, args):
@@ -50,12 +76,13 @@ assert Path(sys.modules[evaluate.__module__].__file__) == source
 files = [name for name in files if name != str(source) and
          name != sys.modules[evaluate.__module__].__cached__]
 try:
-    visits = evaluate(graph, stream(), window, entry_values=initial) if initial else evaluate(graph, stream(), window)
+    visits = evaluate(graph, stream(), window, entry_values=initial, **options) if initial else evaluate(graph, stream(), window)
+    visits = [describe(v) for v in visits]
 except GraphError as error:
     visits = {"code": error.code, "location": error.location}
 roots = {name.partition(".")[0] for name in sys.modules}
 extra = sorted(roots - sys.stdlib_module_names - {"qaiji", "__main__"})
-print(json.dumps([extra, files, visits, reads]))
+print(json.dumps([extra, files, visits, "".join(order) if options else reads]))
 """
 
 _CZ = [["CZ", 0, 1]]
@@ -203,10 +230,92 @@ def _counter_expected(path: str):
     return initial, visits
 
 
-@pytest.mark.parametrize("path", [*_EXPECTED, *_ROUNDS, "copy:01", "stale:01"])
+# 各行列出两条输入流、实取顺序与每次调用。轮次记录按手列原边展开。
+_CALLS = {
+    "one": ("11", "01", "m1r0", [(0, 1, 0, "E0", 1, 0)]),
+    "bit": ("011", "101", "m0r1m1r0", [(0, 0, 1, "E1", 1, 1), (3, 1, 0, "E0", 2, 0)]),
+    "zero": (
+        "1011",
+        "0101",
+        "m1r0m0r1m1r0",
+        [
+            (0, 1, 0, "E1", 1, 1),
+            (3, 0, 1, "E0", 2, 1),
+            (5, 1, 0, "E1", 3, 0),
+        ],
+    ),
+    "measure": ("0", "101", "m0r1", {"code": "missing_input", "location": "measurements[1]"}),
+    "reply": ("011", "1", "m0r1m1", {"code": "missing_input", "location": "returns[1]"}),
+    "bound": (
+        "011",
+        "101",
+        "",
+        {"code": "extern_argument", "location": "blocks.E.operations[1][3]"},
+    ),
+    "range": ("011", "12", "m0r1m1r2", {"code": "result_range", "location": "result"}),
+}
+
+
+def _call_case(path: str):
+    from tests.m8.test_origin import _decision_pair
+
+    bits, returns, order, rounds = _CALLS[path]
+    limit = {"one": 1, "zero": 3}.get(path, 2)
+    _, graph = _decision_pair(limit, "r", ("eq", "r", 0) if limit == 3 else "r")
+    encoded = dump_graph(graph)
+    assert (
+        sha256(encoded).hexdigest()
+        == {
+            1: "2f7829d6e5961c0ae4331c0f6b81b5d0b0d6d28859fc76e0d35db9a7e4c86b04",
+            2: "befcca3795fda9cbeaf67938500d3d5eee9d6e595e483be3694471fdc96a0d4a",
+            3: "b65ba62dae47dcadd2d225d094eee0dfca3b53b3702527c9cafdf1d905a879bb",
+        }[limit]
+    )
+    record = {
+        "entry_values": {"round": 0},
+        "measurements": list(map(int, bits)),
+        "returns": list(map(int, returns)),
+        "decode": [129, "版", [0], "bit", 2001 if path == "bound" else 2000],
+    }
+    if isinstance(rounds, dict):
+        return encoded, record, order, rounds
+    visits = []
+    for index, (ordinal, measured, result, edge, step, more) in enumerate(rounds):
+        values = {"round": index, "m": measured, "r": result}
+        call = ["E:1", ordinal, index, 129, [measured], result, [result, result]]
+        visits.append(
+            [
+                ordinal,
+                "E",
+                "N1" if index else None,
+                [index],
+                values,
+                [[0, measured]],
+                step,
+                [],
+                None,
+                [step],
+                [call],
+                step,
+            ]
+        )
+        if edge == "E1":
+            visits.append(
+                [ordinal + 1, "X", edge, [], values, [], step, [["X", 0]], None, [], [], step]
+            )
+            edge = "XN"
+        checked = dict(values, next_round=step, more=more)
+        visits.append([len(visits), "N", edge, [], checked, [], step, [], None, [], [], step])
+    visits.append([len(visits), "J", "N0", [], checked, [], step, [], [], [], [], step])
+    return encoded, record, order, visits
+
+
+@pytest.mark.parametrize("path", [*_EXPECTED, *_ROUNDS, "copy:01", "stale:01", *_CALLS])
 def test_oracle_01(path: str, tmp_path: Path) -> None:
-    """按原边检查两级条件和计数循环。未选路径不得消费尾位。"""
-    if path in _EXPECTED:
+    """按原边检查两级条件、计数循环与位调用。未选路径不得消费尾位。"""
+    if path in _CALLS:
+        graph, inputs, bits, expected_visits = _call_case(path)
+    elif path in _EXPECTED:
         graph = dump_graph(_nested_branch())
         assert (
             sha256(graph).hexdigest()
@@ -223,11 +332,14 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
         bits = list(map(int, digits))
         record = [*bits, 1]
         initial, expected_visits = _counter_expected(path)
+    if path not in _CALLS:
+        inputs = {"measurements": record, "entry_values": initial}
+        expected_visits = [[*row, [], 0] for row in expected_visits]
     root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
     child = subprocess.run(
         [sys.executable, "-I", "-B", "-S", "-c", _WORKER, str(root)],
         cwd=tmp_path,
-        input=json.dumps([graph.decode(), {"measurements": record, "entry_values": initial}, 7]),
+        input=json.dumps([graph.decode(), inputs, 7]),
         text=True,
         capture_output=True,
         check=False,
@@ -240,11 +352,19 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
         assert visits == {"code": "stale_result", "location": "slots[0]"}
         assert reads == bits
         return
+    if isinstance(expected_visits, dict):
+        assert visits == expected_visits
+        assert reads == bits
+        return
     assert isinstance(visits, list), visits
+    if path in _CALLS:
+        assert visits[0][11] == 1
     assert len(visits) == len(expected_visits), (expected_visits, visits)
     for expected, actual in zip(expected_visits, visits, strict=True):
         location = (expected[0], expected[1], expected[2])
         assert actual[2] == expected[2], location
+        assert actual[10] == expected[10], location
+        assert actual[11] == expected[11], location
         assert actual[6] == expected[6], location
         assert actual[3:5] == expected[3:5], location
         assert actual[7] == expected[7], location

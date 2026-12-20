@@ -5,6 +5,14 @@
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
+from qaiji.core.program.call import (
+    BoundCall,
+    CallExecution,
+    CallMeasurements,
+    CallResult,
+    FunctionSpec,
+    _bind_sites,
+)
 from qaiji.core.program.cfg import ControlFlowGraph, Edge, GraphError, Instruction
 from qaiji.core.program.flow import (
     MeasurementSlots,
@@ -31,6 +39,32 @@ class Visit(NamedTuple):
     gates: tuple[Instruction, ...]
     results: tuple[int, ...] | None
     generations: tuple[int, ...] = ()
+    calls: tuple[tuple[CallResult, tuple[int, ...]], ...] = ()
+    return_cursor: int = 0
+
+
+def _calls(
+    graph: ControlFlowGraph, functions: Mapping[str | int, FunctionSpec], version: str
+) -> tuple[BoundCall, ...]:
+    """按原位置绑定声明。发出请求时再按本轮句柄检查实参槽和代次。"""
+    sites = {}
+    orders: dict[tuple[str, int], dict[str, int]] = {}
+    for block in graph.blocks:
+        for index, operation in enumerate(block.operations):
+            op: tuple[Any, ...] = operation
+            if op[0] != "ExternCall":
+                continue
+            position = (block.id, index)
+            sites[position] = f"{block.id}:{index}"
+            spec = functions.get(op[1])
+            orders[position] = (
+                dict(zip(op[2], spec.measurement_order, strict=False)) if spec else {}
+            )
+    if not sites:
+        return ()
+    return _bind_sites(
+        graph, functions, version=version, measurements_at=orders.__getitem__, sites=sites
+    )
 
 
 def evaluate(
@@ -39,6 +73,9 @@ def evaluate(
     window: int,
     *,
     entry_values: Mapping[str, int] | None = None,
+    functions: Mapping[str | int, FunctionSpec] | None = None,
+    version: str = "",
+    returns: Iterable[int] = (),
 ) -> tuple[Visit, ...]:
     """沿当前路径取测量值。计数循环按原边回到入口。
 
@@ -47,6 +84,9 @@ def evaluate(
         measurements: 按执行顺序提供的测量位。
         window: 观察步数。有界图执行到返回。
         entry_values: 首次进入图时提供的整数存储码。
+        functions: 位型调用使用的函数表。
+        version: 本次执行要求的函数表版本。
+        returns: 按动态调用顺序提供的返回位。
 
     Returns:
         按执行顺序排列的访问记录。
@@ -72,10 +112,14 @@ def evaluate(
     visits: list[Visit] = []
     stream = iter(measurements)
     cursor = 0
+    replies = iter(returns)
+    return_cursor = 0
     block = blocks[graph.entry]
     incoming = None
     passed = {name: initial[name] for name in block.parameters}
     slots = MeasurementSlots()
+    sources = CallMeasurements(slots)
+    execution = CallExecution(_calls(graph, functions or {}, version), sources)
     references: dict[str, dict[str, ResultHandle]] = {}
     route: list[str] = []
 
@@ -98,6 +142,7 @@ def evaluate(
         handles = references[parent].copy() if parent is not None else {}
         for parameter in passed:
             handles.pop(parameter, None)
+        events = []
         measured = []
         generations = []
         increments = set()
@@ -112,7 +157,8 @@ def evaluate(
                     bit = _code(raw, "bit", f"measurements[{cursor}]")
                     values[name] = bit
                     measured.append((slot, bit))
-                    handles[name] = slots.write(
+                    handles[name] = sources.measure(
+                        name,
                         slot,
                         bit,
                         acquisition=f"blocks.{block.id}.operations[{index}]",
@@ -122,6 +168,23 @@ def evaluate(
                     )
                     generations.append(handles[name].generation)
                     cursor += 1
+                case ("ExternCall", _, _, _, name):
+                    request = execution.issue(
+                        (block.id, index), handles, visit=len(visits), at_ns=0
+                    )
+                    arguments = tuple(read(arg) for arg in request.bound.call.args)
+                    try:
+                        result = execution.consume(request, replies)
+                    except GraphError as error:
+                        if error.code != "undefined_value":
+                            raise
+                        raise GraphError(
+                            "missing_input", f"returns[{return_cursor}]", "bit", None
+                        ) from error
+                    return_cursor += 1
+                    values[name] = result.value
+                    handles.pop(name, None)
+                    events.append((result, arguments))
                 case ("assign", name, source):
                     values[name] = read(source) if isinstance(source, str) else source
                     handles.pop(name, None)
@@ -140,7 +203,7 @@ def evaluate(
                     raise GraphError(
                         "invalid_operation",
                         f"blocks.{block.id}.operations[{index}]",
-                        "measure, assign, increment, below, X or CZ",
+                        "measure, ExternCall, assign, increment, below, X or CZ",
                         op[0],
                     )
         exits[block.id] = values
@@ -160,6 +223,8 @@ def evaluate(
                 tuple(gates),
                 results,
                 tuple(generations),
+                tuple(events),
+                return_cursor,
             )
         )
         if results is not None:
@@ -176,6 +241,7 @@ def evaluate(
             # 只允许将递增值传回对应的入口形参。新一轮不继承旧块的局部值。
             if edge.target != graph.entry or increments.isdisjoint(edge.args):
                 raise GraphError("unsupported_loop", edge.target, "counter back edge", incoming)
+            execution.next_round()
             exits.clear()
             references.clear()
         block = blocks[edge.target]
