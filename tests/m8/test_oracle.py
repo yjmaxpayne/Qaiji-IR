@@ -580,3 +580,82 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
         assert sha256(current).digest() == digest, _DIFFERENCES[path]
     if path == "3:01":
         _check_projection(visits)
+
+
+# 每行列出测量流、观察窗和原边序号。0、1 属于入口。2、3 属于循环体。
+_MEASURED_PATHS = (
+    ("0", 7, "0"),
+    ("10", 7, "12"),
+    ("1110", 7, "1332"),
+    ("11111110", 7, "13333332"),
+    ("111111111111111110", 17, "133333333333333332"),
+)
+
+
+def _measured_expected(source, bits, path):
+    if source == "while":
+        entry, body, end = "b0", "b1", "b2"
+        edges = ("e0", "e1", "e2", "e3")
+    else:
+        entry, body, end = "E", "X", "J"
+        edges = ("E0", "E1", "X0", "X1")
+    incoming = [None, *(edges[int(n)] for n in path)]
+    rows = []
+    for i, bit in enumerate(bits):
+        block = body if i else entry
+        gates = [["X", 0]] if i else []
+        rows.append(
+            [
+                i,
+                block,
+                incoming[i],
+                [],
+                {"位": bit},
+                [[0, bit]],
+                i + 1,
+                gates,
+                None,
+                [i + 1],
+                [],
+                0,
+            ]
+        )
+    size = len(bits)
+    rows.append([size, end, incoming[size], [], {"位": 0}, [], size, [], [0], [], [], 0])
+    return [[], [], rows, bits]
+
+
+@pytest.mark.parametrize("source", ["while", "API"])
+@pytest.mark.parametrize(
+    "stream,window,path", _MEASURED_PATHS, ids=["zero", "one", "repeat", "seven", "seventeen"]
+)
+def test_oracle_02(source, stream, window, path, tmp_path):
+    """按原边检查两个入口的测后退出。流末追加一位检查预取。"""
+    from tests.m8.test_origin import _HEADER, _measured_graph
+
+    from qaiji.codec.graph import build_graph, parse_graph
+    from qaiji.core.program.graph_codec import canonical_bytes
+
+    manual = _measured_graph()
+    if source == "while":
+        graph = parse_graph(
+            _HEADER + "qubit q; bit 位; 位 = measure q; while(位) { x q; 位 = measure q; }"
+        )
+    else:
+        graph = build_graph(manual)
+    assert canonical_bytes(graph) == canonical_bytes(manual)
+    bits = list(map(int, stream))
+    expected = _measured_expected(source, bits, path)
+    record = {"measurements": [*bits, 0], "entry_values": {}}
+    root = Path(__file__).resolve().parents[2] / "src" / "qaiji"
+    child = subprocess.run(
+        [sys.executable, "-I", "-B", "-S", "-c", _WORKER, str(root)],
+        cwd=tmp_path,
+        input=json.dumps([dump_graph(graph).decode(), record, window]),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    observed = json.loads(child.stdout)
+    assert json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True)

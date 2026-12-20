@@ -106,9 +106,9 @@ def evaluate(
     """沿当前路径取测量值。计数循环按原边回到入口。
 
     Args:
-        graph: 通过前端检查的单区域条件图或计数循环图。
+        graph: 通过前端检查的单区域条件图、计数循环图或测量循环图。
         measurements: 按执行顺序提供的测量位。
-        window: 观察步数。有界图执行到返回。
+        window: 测量循环的体访问上限。入口测量另计。有界图执行到返回。
         entry_values: 首次进入图时提供的整数存储码。
         functions: 位型和定点调用使用的函数表。
         version: 本次执行要求的函数表版本。
@@ -135,6 +135,15 @@ def evaluate(
     edges: dict[tuple[str, int | None], Edge] = {
         (edge.source, edge.label): edge for edge in graph.edges
     }
+    measured_loops = {
+        edge.source
+        for edge in graph.edges
+        if edge.source == edge.target
+        and edge.label is not None
+        and any(op[0] == "measure" for op in blocks[edge.source].operations)
+    }
+    steps = 0
+    loop_exit = None
     exits: dict[str, dict[str, int]] = {}
     visits: list[Visit] = []
     frames = dict(initial_frames or {})
@@ -162,7 +171,9 @@ def evaluate(
     while True:
         # 汇合时只继承直接支配块的环境。分支私有值通过实参传递。
         ancestors = dom[block.id] - {block.id}
-        parent = max(ancestors, key=lambda key: len(dom[key]), default=None)
+        # 测量循环的出口使用最后一次复测。入口直达出口时保留首测。
+        parent = loop_exit or max(ancestors, key=lambda key: len(dom[key]), default=None)
+        loop_exit = None
         values = exits[parent].copy() if parent is not None else {}
         if incoming is None:
             values.update(initial)
@@ -275,7 +286,13 @@ def evaluate(
         incoming = edge.id
         route.append(incoming)
         passed = {name: read(arg) for name, arg in bindings[edge.id]}
-        if edge.target in exits:
+        if block.id in measured_loops:
+            steps += 1
+            if edge.target != block.id:
+                loop_exit = block.id
+            elif steps >= window:
+                return tuple(visits)
+        elif edge.target in exits:
             # 只允许将递增值传回对应的入口形参。新一轮不继承旧块的局部值。
             if edge.target != graph.entry or increments.isdisjoint(edge.args):
                 raise GraphError("unsupported_loop", edge.target, "counter back edge", incoming)
