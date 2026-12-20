@@ -2156,9 +2156,220 @@ def _loop_origins():
     return actual, expected
 
 
+_LIMIT_CASES = ("measurements", "levels", "trip_counts", "rejection", "counted")
+
+
+def _limit_positions(program, text, tokens):
+    # 顺序查找原文。嵌套条件可重复使用同一位。
+    data = text.encode()
+    cursor = 0
+    spans = []
+    for token in tokens:
+        start = data.index(token.encode(), cursor)
+        cursor = start + len(token.encode())
+        spans.append((start, cursor))
+    actual = [link.position for link in program.links.values()]
+    return actual, spans
+
+
+def _threshold_graphs(levels):
+    if levels:
+        graph = _diamond()
+        i, h, low, fallback, entry, end = graph.blocks
+        graph = replace(graph, blocks=(i, h, fallback, low, entry, end))
+        text = json.loads((Path(__file__).parent / "fixtures/graphs.json").read_text())["sources"][
+            0
+        ]["text"]
+        for depth in (2, 3):
+            if depth == 3:
+                text = text.replace("d = 1;", "if (a == 1) { d = 1;").replace(
+                    "x q[0];", "x q[0]; } else d = 0;"
+                )
+                i, h, *rest = graph.blocks
+                graph = replace(
+                    graph,
+                    blocks=(
+                        i,
+                        replace(h, operations=(), terminator=("branch", "a")),
+                        *rest,
+                        replace(h, id="T"),
+                        Block("Z", "root", (), (("assign", "d", 0),), ("jump",)),
+                    ),
+                    edges=(
+                        *(e for e in graph.edges if e.id != "HJ"),
+                        Edge("HT", "H", "T", 1),
+                        Edge("HZ", "H", "Z", 0),
+                        Edge("TJ", "T", "J", None, ("d",)),
+                        Edge("ZJ", "Z", "J", None, ("d",)),
+                    ),
+                )
+            assert text.count("if (") == depth
+            yield text, graph, depth
+    else:
+        text, graph = _flat_pair(6)
+        for count in (6, 7):
+            if count == 7:
+                text = (
+                    text.replace("qubit[6] q;", "qubit[7] q;").replace("bit f;", "bit f; bit v;")
+                    + "v = measure q[6];\nif (v) x q[3];\n"
+                )
+                graph = replace(
+                    graph,
+                    variables=(*graph.variables, ("v", "bit")),
+                    regions=(Region("root", None, ("E",), ("K",)),),
+                    blocks=(
+                        *graph.blocks[:-1],
+                        Block("J", "root", (), (("measure", 6, "v"),), ("branch", "v")),
+                        Block("G", "root", (), (("X", 3),), ("jump",)),
+                        Block("K", "root", (), (), ("return", ())),
+                    ),
+                    edges=(
+                        *graph.edges,
+                        Edge("J0", "J", "K", 0),
+                        Edge("J1", "J", "G", 1),
+                        Edge("GK", "G", "K", None),
+                    ),
+                )
+            assert text.count("measure") == count
+            yield text, graph, count
+
+
+def _threshold_records(levels):
+    from qaiji.codec.graph import build_graph, graph_payload, parse_program
+
+    for text, graph, count in _threshold_graphs(levels):
+        reference = canonical_bytes(graph)
+        program = parse_program(text)
+        built = build_graph(graph)
+        ops, links = graph_payload(built)
+        yield (program.index.canonical, canonical_bytes(built)), (reference, reference)
+        if levels:
+            tests = ["if (a == 1) {", "if (b == 1) {", "if (a == 1) {"][:count]
+            positions = [link.position for link in program.links.values() if len(link.edges) == 2]
+            assert graph.blocks[4].id == "E" and graph.blocks[0].id == "I"
+            pointers = [f"/blocks/{i}/terminator" for i in (4, 0, 1)[:count]]
+            expected = []
+            start = 0
+            for token in tests:
+                i = text.encode().index(token.encode(), start)
+                start = i + len(token)
+                expected.append((i, start))
+            yield (
+                (positions, [links[p].position if p in links else None for p in pointers]),
+                (expected, pointers),
+            )
+        else:
+            target = ("measure", 0, "f") if count == 6 else ("measure", 6, "v")
+            token = b"f = measure q[0];" if count == 6 else b"v = measure q[6];"
+            start = text.encode().index(token)
+            pointer = f"/blocks/{2 * count - 2}/operations/0"
+            source_measurements = [op for op in program.operations if op[0] == "measure"]
+            graph_measurements = [op for op in ops if op[0] == "measure"]
+            yield (
+                (
+                    len(source_measurements),
+                    source_measurements[-1],
+                    list(program.links.values())[-3].position,
+                ),
+                (count, target, (start, start + len(token))),
+            )
+            yield (
+                (
+                    len(graph_measurements),
+                    graph_measurements[-1],
+                    links[pointer].position if pointer in links else None,
+                ),
+                (count, target, pointer),
+            )
+
+
+def _counted_records(case):
+    from qaiji.codec.graph import build_graph, graph_payload, parse_program
+
+    if case == "rejection":
+        for name, expected in [
+            ("empty_range", ("invalid_range", "4:1", "positive trip count", 0)),
+            ("nested_loop", ("unsupported_loop", "5:1", "one leading loop", "for")),
+        ]:
+            text = _LOOP_HEADER + _LOOP_ERRORS[name][0]
+            try:
+                parse_program(text)
+            except GraphError as err:
+                result = (err.code, err.location, err.expected, err.actual)
+            else:
+                result = None
+            yield result, expected
+        return
+    if case == "trip_counts":
+        for limit in (0, 1, 3, 4):
+            text, manual = _loop_pair(limit)
+            assert manual.blocks[1].operations[1] == ("below", "next_round", limit, "more")
+            built = build_graph(manual, entry_values={"round": 0, "bit_snapshot": 1})
+            _, links = graph_payload(built)
+            pointer = "/blocks/1/operations/1"
+            yield (
+                (
+                    built.blocks[1].operations[1],
+                    links[pointer].position if pointer in links else None,
+                    links["/blocks/0/terminator"].edges,
+                ),
+                (("below", "next_round", limit, "more"), pointer, ("E0", "E1")),
+            )
+            if not limit:
+                continue
+            header = f"for int i in [0:{limit - 1}] {{"
+            if limit == 1:
+                text = text.replace(header, "for int i in [2:2] /* λ { */ {")
+                header = "for int i in [2:2] /* λ { */ {"
+            program = parse_program(text)
+            yield program.index.canonical, canonical_bytes(manual)
+            yield _limit_positions(
+                program, text, (header, "m = measure q[0];", "if (m) {", "break;", "x q[0];")
+            )
+            yield (
+                [(link.block, link.edges, link.operation) for link in program.links.values()],
+                [
+                    ("b1", ("e2", "e3"), None),
+                    ("b0", (), 0),
+                    ("b0", ("e0", "e1"), None),
+                    ("b0", ("e1",), None),
+                    ("b2", (), 1),
+                ],
+            )
+        return
+
+    head = "for int i in [2:4]"
+    text = _LOOP_HEADER + head + " x q[1];"
+    program = parse_program(text)
+    yield _limit_positions(program, text, (head, "x q[1];"))
+    text, manual = _loop_pair(3, nested=True)
+    program = parse_program(text)
+    yield program.index.canonical, canonical_bytes(manual)
+    yield _limit_positions(
+        program,
+        text,
+        (
+            "for int i in [0:2] {",
+            "m = measure q[0];",
+            "if(m) {",
+            "m = measure q[1];",
+            "if(m) {",
+            "d = 1;",
+            "x q[0];",
+            "d = 0;",
+            "d = 0;",
+            "cz q[0], q[1];",
+            "if(d)",
+            "break;",
+            "x q[0];",
+        ),
+    )
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        *_LIMIT_CASES,
         "folded",
         "boundary",
         "unknown_block",
@@ -2194,6 +2405,15 @@ def test_origin_03(case):
     from qaiji.codec.graph import build_graph
     from qaiji.core.program.graph_codec import SourceLink
 
+    if case in _LIMIT_CASES:
+        observations = (
+            _threshold_records(case == "levels")
+            if case in ("measurements", "levels")
+            else _counted_records(case)
+        )
+        for measured, anticipated in observations:
+            assert repr(measured) == repr(anticipated)
+        return
     if case in ("folded", "boundary", "unknown_block", "unknown_edge", "visits"):
         result, required = _loop_origins() if case == "visits" else _arm_origins(case)
         assert repr(result) == repr(required)

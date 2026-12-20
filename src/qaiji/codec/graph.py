@@ -279,15 +279,16 @@ class _Positions:
         assert span is not None
         start = self.lines[span.start_line - 1] + span.start_column
         end = self.lines[span.end_line - 1] + span.end_column + 1
-        if isinstance(node, (ast.BranchingStatement, ast.WhileLoop)):
-            # 只记条件头。跳过注释中的括号。无花括号时停在条件的右括号。
-            body = node.block if isinstance(node, ast.WhileLoop) else node.if_block
+        if isinstance(node, (ast.BranchingStatement, ast.WhileLoop, ast.ForInLoop)):
+            # 忽略注释中的括号。单句循环头止于范围的右方括号。
+            body = node.if_block if isinstance(node, ast.BranchingStatement) else node.block
+            closer = "]" if isinstance(node, ast.ForInLoop) else ")"
             if body:
                 child = body[0].span
                 assert child is not None
                 end = self.lines[child.start_line - 1] + child.start_column
-            for token in re.finditer(r"//[^\n]*|/\*.*?\*/|[){]", self.text[start:end], re.DOTALL):
-                if token[0] == ")":
+            for token in re.finditer(r"//[^\n]*|/\*.*?\*/|[)\]{]", self.text[start:end], re.DOTALL):
+                if token[0] == closer:
                     end = start + token.end()
                 if token[0] == "{":
                     end = start + token.end()
@@ -313,7 +314,7 @@ def _source_keys(keys: tuple[str, ...] | None, count: int) -> tuple[str, ...]:
 
 
 def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourceProgram:
-    """读取分支和测量控制的 while。返回原图、L4 操作表、来源表和索引。
+    """读取分支、有界 for 和测量控制的 while。返回原图、L4 操作表、来源表和索引。
 
     Args:
         src: 含版本头的 OpenQASM 3 源码。
@@ -322,18 +323,19 @@ def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourcePr
     Returns:
         来源表按词法顺序记录测量、条件头、赋值和门。位置为半开字节区间。
         条件头记录假边和真边。while 先记录首测边，再记录复测边。
-        循环内的 X 记录入口边和回边。其他门只记录单入块的条件边。
+        while 中的 X 记录入口边和回边。其他门只记录单入块的条件边。
+        for 头对应计数块的退出边和回边。条件 break 单独记录退出边。
 
     Raises:
         GraphError: 源码、来源键或关联无效。
     """
     tree = _parse_source(src)
     for node in tree.statements:
-        if isinstance(node, (ast.ForInLoop, ast.ExternDeclaration)):
+        if isinstance(node, ast.ExternDeclaration):
             raise GraphError(
                 "unsupported_statement",
                 _at(node),
-                "measure, if, while, assign or gate",
+                "measure, if, for, while, assign or gate",
                 type(node).__name__,
             )
     reader = _Reader({}, "")
@@ -353,7 +355,9 @@ def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourcePr
     for key, (block, statement) in zip(names, reader.sources, strict=True):
         number = None
         edges: tuple[str, ...] = ()
-        if isinstance(statement, (ast.BranchingStatement, ast.WhileLoop)):
+        if isinstance(statement, ast.BreakStatement):
+            edges = (outgoing[block][1],)
+        elif isinstance(statement, (ast.BranchingStatement, ast.WhileLoop, ast.ForInLoop)):
             edges = (outgoing[block][0], outgoing[block][1])
             if isinstance(statement, ast.WhileLoop):
                 repeat = reader.while_block
@@ -808,6 +812,7 @@ class _Reader:
                             )
                     test = branch
                     body = body[:-1]
+        header = len(self.sources)
         self._statements(body)
 
         # 源码声明保留原名。合成变量不能覆盖用户的位。
@@ -828,7 +833,10 @@ class _Reader:
         )
         check = self.current if share_join else self._new_block()
         exit_block = self._new_block()
+        # 计数块在循环体之后生成。来源中的循环头仍须排在循环体之前。
+        self.sources.insert(header, (check, node))
         if test is not None:
+            self.sources.extend(((self.current, test), (self.current, test.if_block[0])))
             self.branch_locations[f"blocks.{self.current}.terminator"] = _at(test)
             condition = self._condition(test)
             bit = condition[1] if isinstance(condition, tuple) else condition

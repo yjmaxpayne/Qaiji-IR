@@ -86,7 +86,7 @@ L3 的内部控制流图位于 ``core/program/``。
 ``core/program/flow.py`` 检查变量取值。它还根据测量结果追踪取值。
 ``codec/graph.py`` 从 OpenQASM 3 子集读取内部图。
 它也能读取原图文档。文档和已有图共用取值检查。
-同一模块的 ``parse_program`` 提取条件头和操作的字节位置。
+同一模块的 ``parse_program`` 提取条件头、循环头、break 和操作的字节位置。
 同一模块的 ``graph_payload`` 从原图生成 L4 操作表和来源表。
 ``core/program/origin.py`` 在创建索引前检查字节区间、图文档指针和 L4 引用。
 同一模块将折叠的空臂关联到规范图中的条件块和条件边。
