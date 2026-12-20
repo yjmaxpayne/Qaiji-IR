@@ -279,10 +279,11 @@ class _Positions:
         assert span is not None
         start = self.lines[span.start_line - 1] + span.start_column
         end = self.lines[span.end_line - 1] + span.end_column + 1
-        if isinstance(node, ast.BranchingStatement):
+        if isinstance(node, (ast.BranchingStatement, ast.WhileLoop)):
             # 只记条件头。跳过注释中的括号。无花括号时停在条件的右括号。
-            if node.if_block:
-                child = node.if_block[0].span
+            body = node.block if isinstance(node, ast.WhileLoop) else node.if_block
+            if body:
+                child = body[0].span
                 assert child is not None
                 end = self.lines[child.start_line - 1] + child.start_column
             for token in re.finditer(r"//[^\n]*|/\*.*?\*/|[){]", self.text[start:end], re.DOTALL):
@@ -312,7 +313,7 @@ def _source_keys(keys: tuple[str, ...] | None, count: int) -> tuple[str, ...]:
 
 
 def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourceProgram:
-    """读取无循环和外部调用的源码。返回原图、L4 操作表、来源表和索引。
+    """读取分支和测量控制的 while。返回原图、L4 操作表、来源表和索引。
 
     Args:
         src: 含版本头的 OpenQASM 3 源码。
@@ -320,18 +321,19 @@ def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourcePr
 
     Returns:
         来源表按词法顺序记录测量、条件头、赋值和门。位置为半开字节区间。
-        条件头记录假边和真边。门记录直接到达该块的条件边。
+        条件头记录假边和真边。while 先记录首测边，再记录复测边。
+        循环内的 X 记录入口边和回边。其他门只记录单入块的条件边。
 
     Raises:
         GraphError: 源码、来源键或关联无效。
     """
     tree = _parse_source(src)
     for node in tree.statements:
-        if isinstance(node, (ast.ForInLoop, ast.WhileLoop, ast.ExternDeclaration)):
+        if isinstance(node, (ast.ForInLoop, ast.ExternDeclaration)):
             raise GraphError(
                 "unsupported_statement",
                 _at(node),
-                "measure, if, assign or gate",
+                "measure, if, while, assign or gate",
                 type(node).__name__,
             )
     reader = _Reader({}, "")
@@ -351,8 +353,12 @@ def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourcePr
     for key, (block, statement) in zip(names, reader.sources, strict=True):
         number = None
         edges: tuple[str, ...] = ()
-        if isinstance(statement, ast.BranchingStatement):
+        if isinstance(statement, (ast.BranchingStatement, ast.WhileLoop)):
             edges = (outgoing[block][0], outgoing[block][1])
+            if isinstance(statement, ast.WhileLoop):
+                repeat = reader.while_block
+                assert repeat is not None
+                edges += (outgoing[repeat][0], outgoing[repeat][1])
         else:
             op = next(pending[block])
             if op[0] in _L4_OPS:
@@ -361,6 +367,8 @@ def parse_program(src: str, *, keys: tuple[str, ...] | None = None) -> _SourcePr
             if isinstance(statement, ast.QuantumGate):
                 # 两臂都到达的汇合门不依赖某一条条件边。
                 match incoming[block]:
+                    case [first, back] if block == reader.while_block:
+                        edges = (first.id, back.id)
                     case [Edge(id=edge_id, label=0 | 1)]:
                         edges = (edge_id,)
         links[key] = _SourceLink(block, positions.interval(statement), number, edges)
@@ -444,6 +452,7 @@ class _Reader:
         self.functions = functions
         self.version = version
         self.sources: list[tuple[str, ast.Statement]] = []
+        self.while_block: str | None = None
         self.externs: set[str] = set()
         self.words: dict[str, int] = {}
         self.fixed: dict[str, str] = {}
@@ -747,6 +756,8 @@ class _Reader:
         self._end(("branch", condition))
         self._connect(self.current, exit_block, 0)
         self._connect(self.current, repeat, 1)
+        self.while_block = repeat
+        self.sources.extend(((self.current, node), (repeat, gate), (repeat, measurement)))
         self.current = repeat
         self.pending.extend((operation, ("measure", slot, target)))
         self._end(("branch", condition))

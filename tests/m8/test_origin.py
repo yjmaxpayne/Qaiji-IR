@@ -2042,9 +2042,128 @@ _INVALID_SPANS = {
 }
 
 
+def _arm_origins(case):
+    from qaiji.codec.graph import build_graph, graph_payload
+    from qaiji.core.program.graph_codec import SourceLink, dump_graph
+    from qaiji.core.program.origin import index_program
+
+    cross = case == "boundary"
+    regions = (Region("root", None, ("E",), ("J",)),)
+    if cross:
+        regions += (Region("inner", "root", ("F",), ("FJ",)),)
+    graph = ControlFlowGraph(
+        "E",
+        regions,
+        (
+            Block("T", "root", (), (), ("jump",)),
+            Block("E", "root", (), (("measure", 1, "m"),), ("branch", ("eq", "m", 0))),
+            Block("J", "root", (), (("X", 0),), ("return", ())),
+            Block("F", "inner" if cross else "root", (), (), ("jump",)),
+        ),
+        (
+            Edge("FT", "E", "T", 1),
+            Edge("FF", "E", "F", 0),
+            Edge("FJ", "F", "J", None),
+            Edge("TJ", "T", "J", None),
+        ),
+        (("bit", "bit"),),
+        (("m", "bit"),),
+    )
+    raw = build_graph(graph, declarations={"m": "root"})
+    ops, links = graph_payload(raw)
+    t, f, x = "/blocks/0/terminator", "/blocks/3/terminator", "/blocks/2/operations/0"
+    assert (links[t].block, links[f].block, links[x].edges) == ("T", "F", ("FJ", "TJ"))
+    assert raw.blocks[0].region == "root" and raw.blocks[3].region == regions[-1].id
+    if case.startswith("unknown_"):
+        block, edge = ("?", "TJ") if case == "unknown_block" else ("T", "?")
+        records = {
+            "m": SourceLink("E", (0, 1), 0),
+            "u": SourceLink(block, (1, 2), None, (edge,)),
+            "x": SourceLink("J", (2, 3), 1),
+        }
+        actual = _origin_result(raw, b"abc", ops, records)
+        return actual, ("unknown_origin", "u", "canonical block or edge", "?")
+    try:
+        index = index_program(raw, dump_graph(raw), ops, links, document=True)
+    except GraphError as error:
+        return error.code, "complete index"
+    actual = (
+        index.nodes,
+        index.edges,
+        tuple(index.origins.get(k) for k in (t, f, x)),
+        (links[t].block, links[t].edges, links[f].block, links[f].edges, links[x].edges),
+    )
+    expected = (
+        ("E", "J", "F") if cross else ("E", "J"),
+        ("FT", "FF", "FJ") if cross else ("FT", "FF"),
+        (
+            (t, None, 0, None, (0,)),
+            (f, None, 2, None, (2,)) if cross else (f, None, 0, None, (1,)),
+            (x, None, 1, 1, (2, 0) if cross else (1, 0)),
+        ),
+        ("T", ("TJ",), "F", ("FJ",), ("FJ", "TJ")),
+    )
+    return actual, expected
+
+
+def _loop_origins():
+    from qaiji.codec.graph import parse_program
+    from qaiji.core.program.flow import MeasurementSlots
+
+    tokens = ("m = measure q[2];", "while (m == 0) /* } λ */ {", "x q[1];", "m = measure q[0];")
+    text = _WHILE_HEADER + "\n  ".join(tokens) + "\n}"
+    keys = ("首", "cond", "X", "复")
+    try:
+        program = parse_program(text, keys=keys)
+    except GraphError as error:
+        return error.code, "measured loop"
+    spans = []
+    for token in tokens:
+        start = text.encode().index(token.encode())
+        spans.append((start, start + len(token.encode())))
+    # 同一 X 在首测和第一次复测均为 0 时执行两次。用实际采集的访问序号区分。
+    records = {}
+    original = MeasurementSlots.write
+    link = program.links["X"]
+
+    def capture(self, *args, **kwargs):
+        handle = original(self, *args, **kwargs)
+        if handle.acquisition.startswith(f"blocks.{link.block}."):
+            records["X", handle.visit] = (link.position, handle.path[-1])
+        return handle
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(MeasurementSlots, "write", capture)
+        trace = list(itertools.islice(trace_values(program.graph, [0, 0, 1]), 4))
+    assert [v.block for v in trace] == ["b0", "b1", "b1", "b2"]
+    actual = (
+        program.operations,
+        tuple(program.links[k].edges for k in keys),
+        tuple(program.index.origins[k] for k in keys),
+        records,
+    )
+    expected = (
+        (("measure", 2, "m"), ("X", 1), ("measure", 0, "m")),
+        ((), ("e0", "e1", "e2", "e3"), ("e1", "e3"), ()),
+        (
+            (*spans[0], 0, 0, ()),
+            (*spans[1], 0, None, (1, 0, 3, 2)),
+            (*spans[2], 1, 1, (0, 2)),
+            (*spans[3], 1, 2, ()),
+        ),
+        {("X", 1): (spans[2], "e1"), ("X", 2): (spans[2], "e3")},
+    )
+    return actual, expected
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        "folded",
+        "boundary",
+        "unknown_block",
+        "unknown_edge",
+        "visits",
         "lexical",
         "indented",
         "identities",
@@ -2075,6 +2194,10 @@ def test_origin_03(case):
     from qaiji.codec.graph import build_graph
     from qaiji.core.program.graph_codec import SourceLink
 
+    if case in ("folded", "boundary", "unknown_block", "unknown_edge", "visits"):
+        result, required = _loop_origins() if case == "visits" else _arm_origins(case)
+        assert repr(result) == repr(required)
+        return
     if case in ("lexical", "indented", "identities", "join", *_HEADERS, *_KEY_ERRORS):
         from qaiji.codec.graph import parse_program
 

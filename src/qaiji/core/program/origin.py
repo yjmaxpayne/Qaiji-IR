@@ -4,6 +4,7 @@
 
 from collections import deque
 from collections.abc import Mapping
+from dataclasses import replace as _replace
 from typing import cast
 
 from qaiji.core.program.cfg import (
@@ -13,7 +14,13 @@ from qaiji.core.program.cfg import (
     _freeze_instruction,
     _require,
 )
-from qaiji.core.program.graph_codec import GraphIndex, SourceLink, _canonical_bytes, index_graph
+from qaiji.core.program.graph_codec import (
+    GraphIndex,
+    SourceLink,
+    _canonical_bytes,
+    _ordered_graph,
+    index_graph,
+)
 
 _L4_OPS = frozenset(("measure", "X", "CZ", "ShiftPhase", "Play"))
 
@@ -26,6 +33,28 @@ def _offset(key: str, link: SourceLink, size: int) -> int:
         if type(start) is int and type(end) is int and 0 <= start < end <= size:
             return start
     raise GraphError("source_interval", key, f"0 <= start < end <= {size}", position)
+
+
+def _project_links(
+    graph: ControlFlowGraph, links: Mapping[str, SourceLink]
+) -> Mapping[str, SourceLink]:
+    """将空臂的跳转关联到条件边。保留原始来源表。"""
+    blocks, _, _ = _ordered_graph(graph)
+    retained = {block.id for block in blocks}
+    # 规范化只删除同区单入空臂。用原入边找到所属条件块。
+    folded = {edge.target: edge for edge in graph.edges if edge.target not in retained}
+    if not folded:
+        return links
+    owners = {name: edge.source for name, edge in folded.items()}
+    branches = {edge.id: folded[edge.source].id for edge in graph.edges if edge.source in folded}
+    return {
+        key: _replace(
+            link,
+            block=owners.get(link.block, link.block),
+            edges=tuple(branches.get(e, e) for e in link.edges),
+        )
+        for key, link in links.items()
+    }
 
 
 def index_program(
@@ -107,4 +136,4 @@ def index_program(
         # 区分 False、0 与 0.0。普通元组比较会把三者视为同一值。
         if _canonical_bytes(expected) != _canonical_bytes(actual):
             raise GraphError("l4_payload", key, expected, actual)
-    return index_graph(graph, source, links)
+    return index_graph(graph, source, _project_links(graph, links))
