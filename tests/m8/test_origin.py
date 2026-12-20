@@ -1817,3 +1817,209 @@ def test_origin_02(case, source, monkeypatch):
         with pytest.raises(GraphError) as caught:
             read({"位": "root", "a": "pair"})
         assert (caught.value.code, caught.value.location) == ("scope_escape", "declarations.b")
+
+
+def _origin_result(graph, data, operations, links, *, document=False):
+    from qaiji.core.program.origin import index_program
+
+    try:
+        index = index_program(graph, data, operations, links, document=document)
+    except GraphError as error:
+        return error.code, error.location, error.expected, error.actual
+    return index.file_digest, dict(sorted(index.origins.items()))
+
+
+_DOCUMENT_ORIGINS = (
+    "document",
+    "pointer",
+    "constant",
+    "duplicate",
+    "owner",
+    "control",
+    "absent",
+    "renamed",
+    "shape",
+)
+
+
+def _nested_origin(case):
+    from hashlib import sha256
+
+    from qaiji.codec.graph import build_graph, graph_payload, parse_graph, parse_graph_document
+    from qaiji.core.program.graph_codec import SourceLink, dump_graph
+
+    manual = build_graph(_diamond())
+    assert tuple(b.id for b in manual.blocks) == tuple("IHLFEJ")
+    if case in _DOCUMENT_ORIGINS:
+        data = dump_graph(manual)
+        graph = parse_graph_document(data)
+        operations, original = graph_payload(graph)
+        links = dict(reversed(original.items()))
+        x = "/blocks/1/operations/1"
+        cz = "/blocks/5/operations/0"
+        assert operations == (("measure", 0, "b"), ("X", 0), ("measure", 1, "a"), ("CZ", 0, 1))
+        assert links[x] == SourceLink("H", x, 1, ("I1",))
+        valid = _origin_result(graph, data, operations, links, document=True)
+        assert valid[0] == sha256(data).hexdigest()
+        assert valid[1][x] == (x, None, 5, 1, (4,))
+        if case == "document":
+            links[x] = replace(links[x], operation=3)
+            links[cz] = replace(links[cz], operation=1)
+            expected = ("l4_reference", x, 1, 3)
+        elif case == "constant":
+            key = "/blocks/1/operations/0"
+            links[key] = replace(links[key], position="/bad")
+            expected = ("source_pointer", key, "a graph position", "/bad")
+        elif case == "duplicate":
+            links["other"] = links[x]
+            expected = ("duplicate_position", "other", x, x)
+        elif case == "owner":
+            links[x] = replace(links[x], block="J")
+            expected = ("l4_block", x, "H", "J")
+        elif case == "control":
+            key = "/blocks/1/terminator"
+            links[key] = replace(links[key], operation=1)
+            expected = ("l4_reference", key, None, 1)
+        elif case == "absent":
+            links[x] = replace(links[x], operation=None)
+            expected = ("l4_reference", x, 1, None)
+        elif case == "renamed":
+            links["门"] = links.pop(x)
+            result = _origin_result(graph, data, operations, links, document=True)
+            return result[1].get("门") if len(result) == 2 else result, (x, None, 5, 1, (4,))
+        elif case == "shape":
+            links[x] = replace(links[x], position=(0, 1))
+            expected = ("invalid_shape", x, "str", "tuple")
+        else:
+            links[x] = replace(links[x], position="/blocks/9/operations/1")
+            expected = ("source_pointer", x, "a graph position", "/blocks/9/operations/1")
+        return _origin_result(graph, data, operations, links, document=True), expected
+
+    fixture = json.loads((Path(__file__).parent / "fixtures/graphs.json").read_text())
+    source = fixture["sources"][0]
+    data = source["text"].encode()
+    parsed = parse_graph(source["text"])
+    assert data[160:167] == b"x q[0];"
+    assert semantic_id(parsed) == semantic_id(manual) == source["semantic"]
+    operations = (("measure", 1, "a"), ("measure", 0, "b"), ("X", 0), ("CZ", 0, 1))
+    # 两份图的块名和表序不同。字节区间与操作号都按词法顺序指定。
+    graph = parsed if case == "swap" else manual
+    raw = ("b0", "b2", "b3", "b1", "e1") if graph is parsed else ("E", "I", "H", "J", "I1")
+    links = {
+        "J": SourceLink(raw[3], (214, 228), 3),
+        "X": SourceLink(raw[2], (160, 167), 2, (raw[4],)),
+        "H": SourceLink(raw[2], (149, 155), None),
+        "I": SourceLink(raw[1], (111, 128), 1),
+        "E": SourceLink(raw[0], (77, 94), 0),
+    }
+    valid = _origin_result(graph, data, operations, links)
+    assert valid[0] == source["file"]
+    assert valid[1]["X"] == (160, 167, 5, 2, (4,))
+    if case == "swap":
+        links["X"] = replace(links["X"], operation=3)
+        links["J"] = replace(links["J"], operation=2)
+        expected = ("l4_reference", "X", 2, 3)
+    elif case == "block":
+        links["X"] = replace(links["X"], block="F")
+        expected = ("l4_block", "X", "a block with a matching operation", "F")
+    else:
+        assert case == "missing"
+        links["I"] = replace(links["I"], operation=None)
+        expected = ("l4_count", "links", 4, 3)
+    return _origin_result(graph, data, operations, links), expected
+
+
+_INVALID_SPANS = {
+    "bounds": (3, -1),
+    "both": (3, -1),
+    "start": (-1, 1),
+    "end": (0, 2),
+    "reverse": (1, 0),
+    "empty": (0, 0),
+    "left": (False, 1),
+    "right": (0, 1.0),
+    "partial": (0,),
+    "text": "ab",
+}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        *_INVALID_SPANS,
+        "negative",
+        "limit",
+        "boolean",
+        "extra",
+        "short",
+        "payload",
+        "kind",
+        "swap",
+        "missing",
+        "block",
+        *_DOCUMENT_ORIGINS,
+        "order",
+        "valid",
+        "tie",
+        "nan",
+    ],
+)
+def test_origin_03(case):
+    from hashlib import sha256
+
+    from qaiji.codec.graph import build_graph
+    from qaiji.core.program.graph_codec import SourceLink
+
+    if case in ("swap", "missing", "block", *_DOCUMENT_ORIGINS):
+        observed, expected = _nested_origin(case)
+    else:
+        repeat = case in ("tie", "order")
+        ops = (("X", 0), ("X", 1)) if repeat else (("X", 0),)
+        graph = build_graph(
+            ControlFlowGraph(
+                "E",
+                (Region("root", None, ("E",), ("E",)),),
+                (Block("E", "root", (), ops, ("return", ())),),
+                (),
+                (),
+                (),
+            )
+        )
+        data = b"xy" if repeat else b"x"
+        links = {"X": SourceLink("E", (0, 1), 0)}
+        origins = {"X": (0, 1, 0, 0, ())}
+        if repeat:
+            links = {"A": SourceLink("E", (1, 2), 1), **links}
+            origins["A"] = (1, 2, 0, 1, ())
+        valid = _origin_result(graph, data, ops, links)
+        reference = (sha256(data).hexdigest(), dict(sorted(origins.items())))
+        assert repr(valid) == repr(reference)
+        if case in ("valid", "order"):
+            return
+        if case == "tie":
+            links["A"] = replace(links["A"], position=(0, 2))
+            expected = ("duplicate_position", "X", "A", 0)
+        elif case == "nan":
+            ops = (("X", float("nan")),)
+            expected = ("non_finite", "X[1]", "finite", "nan")
+        elif case in _INVALID_SPANS:
+            pos = _INVALID_SPANS[case]
+            links["X"] = SourceLink("E", pos, -1 if case == "both" else 0)
+            expected = (
+                ("invalid_shape", "X", "tuple", "str")
+                if case == "text"
+                else ("source_interval", "X", "0 <= start < end <= 1", pos)
+            )
+        elif case in ("negative", "limit", "boolean"):
+            number = {"negative": -1, "limit": 1, "boolean": False}[case]
+            links["X"] = replace(links["X"], operation=number)
+            expected = ("l4_reference", "X", 0, number)
+        elif case in ("short", "extra"):
+            ops = ops * (0 if case == "short" else 2)
+            expected = ("l4_count", "operations", 1, len(ops))
+        else:
+            assert case in ("payload", "kind")
+            ops = (("X", 1 if case == "payload" else False),)
+            expected = ("l4_payload", "X", ("X", 0), ops[0])
+        observed = _origin_result(graph, data, ops, links)
+    assert repr(expected) == repr(observed)

@@ -20,6 +20,7 @@ from qaiji.core.program.cfg import Block, ControlFlowGraph, Edge, GraphError, In
 from qaiji.core.program.flow import _target, check_values
 from qaiji.core.program.graph_codec import SourceLink as _SourceLink
 from qaiji.core.program.graph_codec import load_graph as _load_graph
+from qaiji.core.program.origin import _L4_OPS
 
 
 def bind_graph_calls(
@@ -241,7 +242,7 @@ def graph_payload(
         for j, op in enumerate(block.operations):
             key = f"/blocks/{i}/operations/{j}"
             number = None
-            if op[0] in ("measure", "X", "CZ", "ShiftPhase", "Play"):
+            if op[0] in _L4_OPS:
                 number = len(operations)
                 operations.append(op)
             links[key] = _SourceLink(block.id, key, number, edges)
