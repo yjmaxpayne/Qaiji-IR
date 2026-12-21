@@ -86,6 +86,14 @@ if "decode" in record:
     result_type = BitType() if kind == "bit" else FixedType(*kind)
     if "frames" in record:
         options["initial_frames"] = record["frames"]
+        if record.get("falsy"):
+            class FalsyFrames(dict):
+                def __bool__(self):
+                    return False
+
+            frames = FalsyFrames(record["frames"])
+            assert len(frames) == 2 and not frames
+            options["initial_frames"] = frames
     spec = FunctionSpec(fid, version, tuple(slots), result_type, bound)
     options.update(functions={"decode": spec}, version=version, returns=replies())
 
@@ -128,6 +136,10 @@ try:
         visits = [describe(v) for v in visits]
 except GraphError as error:
     visits = {"code": error.code, "location": error.location}
+    if record.get("diagnostic"):
+        visits.update(expected=error.expected, actual=error.actual)
+if "frames" in record:
+    assert dump_graph(graph) == document.encode()
 roots = {name.partition(".")[0] for name in sys.modules}
 extra = sorted(roots - sys.stdlib_module_names - {"qaiji", "__main__"})
 print(json.dumps([extra, files, visits, "".join(order) if options or len(sys.argv) > 2 else reads]))
@@ -503,14 +515,67 @@ def _check_projection(visits: list) -> None:
         assert actual == json.dumps(registers, sort_keys=True), row[:3]
 
 
+_INVALID_FRAMES = {
+    "initial:float": ({"d0": 17, "d1": 0.5}, "d1"),
+    "initial:bool": ({"d0": 17, "d1": True}, "d1"),
+    "initial:low": ({"d0": 17, "d1": -1}, "d1"),
+    "initial:high": ({"d0": 17, "d1": 131072}, "d1"),
+    "initial:falsy": ({"d0": 17, "d1": 131072}, "d1"),
+    "initial:idle": ({"d0": -1, "d1": 0}, "d0"),
+    "initial:first": ({"d9": -1, "d1": 0.5}, "d9"),
+}
+_MISSING_RETURNS = {
+    "missing:frame": ([1], "m0r1m1", "returns[1]", "fixed(16,12,signed)"),
+    "missing:ties": ([1, 3], "m1r1m0r3m1", "returns[2]", "fixed(20,18,signed)"),
+    "missing:reply": ([1], "m0r1m1", "returns[1]", "bit"),
+}
+
+
 @pytest.mark.parametrize(
-    "path", [*_EXPECTED, *_ROUNDS, "copy:01", "stale:01", *_CALLS, *_FRAMES, "table"]
+    "path",
+    [
+        *_EXPECTED,
+        *_ROUNDS,
+        "copy:01",
+        "stale:01",
+        *_CALLS,
+        *_FRAMES,
+        "table",
+        "falsy",
+        *_INVALID_FRAMES,
+        *_MISSING_RETURNS,
+    ],
 )
 def test_oracle_01(path: str, tmp_path: Path) -> None:
     """按原边检查两级条件、计数循环、调用与帧。未选路径不得消费尾位。"""
     if path == "table":
         graph = None
         inputs = [129, "版", [0], 2000, [["旧", 7, 11], ["版", 3, 9]], [1, 0]]
+    elif path in _INVALID_FRAMES:
+        graph, inputs, _, _ = _frame_case("frame")
+        frames, name = _INVALID_FRAMES[path]
+        inputs.update(frames=frames, diagnostic=True, falsy=path == "initial:falsy")
+        bits = ""
+        expected_visits = {
+            "code": "result_range",
+            "location": f"initial_frames.{name}",
+            "expected": [0, 131071],
+            "actual": frames[name],
+        }
+    elif path in _MISSING_RETURNS:
+        key = path.split(":")[1]
+        graph, inputs, _, _ = _call_case(key) if key in _CALLS else _frame_case(key)
+        returns, bits, location, kind = _MISSING_RETURNS[path]
+        inputs.update(returns=returns, diagnostic=True)
+        expected_visits = {
+            "code": "missing_input",
+            "location": location,
+            "expected": kind,
+            "actual": None,
+        }
+    elif path == "falsy":
+        graph, inputs, bits, expected_visits = _frame_case("pair")
+        inputs["falsy"] = True
     elif path in _FRAMES:
         graph, inputs, bits, expected_visits = _frame_case(path)
     elif path in _CALLS:
@@ -532,7 +597,7 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
         bits = list(map(int, digits))
         record = [*bits, 1]
         initial, expected_visits = _counter_expected(path)
-    if path in _EXPECTED or ":" in path:
+    if path in _EXPECTED or path in _ROUNDS or path in ("copy:01", "stale:01"):
         inputs = {"measurements": record, "entry_values": initial}
         expected_visits = [[*row, [], 0] for row in expected_visits]
     if path in _DIFFERENCES:
@@ -563,6 +628,10 @@ def test_oracle_01(path: str, tmp_path: Path) -> None:
     assert files == []
     if path == "stale:01":
         assert visits == {"code": "stale_result", "location": "slots[0]"}
+        assert reads == bits
+        return
+    if path in _INVALID_FRAMES or path in _MISSING_RETURNS:
+        assert json.dumps(visits, sort_keys=True) == json.dumps(expected_visits, sort_keys=True)
         assert reads == bits
         return
     if isinstance(expected_visits, dict):

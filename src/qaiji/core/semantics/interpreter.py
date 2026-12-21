@@ -154,7 +154,7 @@ def observe(
         functions: 位型和定点调用使用的函数表。
         version: 本次执行要求的函数表版本。
         returns: 按动态调用顺序提供的整数存储码。
-        initial_frames: 各逻辑帧的初始相位字。未指定的目标帧从零开始。
+        initial_frames: 每个初始相位字都必须是 17 位无符号整数。未指定的目标帧从零开始。
 
     Returns:
         正常退出时返回 returned。截止时返回 observed_prefix。
@@ -198,7 +198,10 @@ def observe(
     loop_exit = None
     exits: dict[str, dict[str, int]] = {}
     visits: list[Visit] = []
-    frames = dict(initial_frames or {})
+    frames = {} if initial_frames is None else dict(initial_frames)
+    for frame, word in frames.items():
+        if type(word) is not int or not 0 <= word < _PERIOD:
+            raise GraphError("result_range", f"initial_frames.{frame}", (0, _PERIOD - 1), word)
     stream = iter(measurements)
     cursor = 0
     replies = iter(returns)
@@ -273,7 +276,7 @@ def observe(
                         if error.code != "undefined_value":
                             raise
                         raise GraphError(
-                            "missing_input", f"returns[{return_cursor}]", "bit", None
+                            "missing_input", f"returns[{return_cursor}]", kinds[name], None
                         ) from error
                     return_cursor += 1
                     values[name] = result.value
