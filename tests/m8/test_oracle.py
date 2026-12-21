@@ -3065,9 +3065,111 @@ def _wave_key(batch, key):
     return dict(visit=[batch, ordinal], operation=operation, core=core, element=element, slice=part)
 
 
+def _wave_reference(batch, values, bit, edit):
+    # 按两次调用和输入列出参照。此处不读取待验日志、链接或实发清单。
+    schema = "qaiji.trace/2"
+    identity = dict(
+        schema=schema,
+        compilation=dict(
+            semantic="1" * 64,
+            origin="2" * 64,
+            device="3" * 64,
+            plugins="4" * 64,
+            compile="5" * 64,
+            PassTrace={"steps": ["b" * 64, "a" * 64]},
+            plan="6" * 64,
+        ),
+        execution=dict(
+            batch=batch,
+            plan_sha256="6" * 64,
+            backend="rtl",
+            build_fingerprint="build-9\n甲",
+            input_sha256=("9" if edit == "input" else "7") * 64,
+            window=17,
+            terminal_state="returned",
+        ),
+    )
+
+    def reference(content):
+        return dict(content=content, sha256=_identity_digest(content))
+
+    def visit(index, block, result):
+        position = dict(
+            batch=batch,
+            ordinal=index,
+            original_block=block,
+            incoming_edge="N1",
+            round=1,
+            values={"a": -7, "z": 1},
+            frames={"d0": 17, "d1": 131071},
+            slot_generation=[2, 0],
+        )
+        return _identity_digest(
+            dict(schema=schema, visit=position, extern_return=result, clock_shift=[])
+        )
+
+    targets, events, emissions = [], [], []
+    for call, play, value in ((0, 1, values[0]), (3, 4, values[1])):
+        result = dict(
+            visit=[batch, call],
+            call_site="E:1",
+            function_id=129 if bit else 131,
+            result_type="bit" if bit else "fixed(16,12,signed)",
+            value=value,
+            request_cycle=2,
+            return_cycle=4,
+            bound=1000,
+            source="外壳",
+        )
+        events.extend((visit(call, "E", result), visit(play, "F", None)))
+        parts = ((0,) if value else ()) if bit else (1, 0)
+        keys = [
+            dict(
+                visit=[batch, play],
+                operation="F:X" if bit else "F:Play",
+                core=2,
+                element="d1",
+                slice=part,
+            )
+            for part in parts
+        ]
+        targets.append(keys)
+        link = dict(
+            extern_return=reference([batch, call, "E:1"]),
+            emissions=[reference(key) for key in keys],
+            skip_reason="未选中" if bit and not value else None,
+        )
+        physical = [
+            dict(
+                emission=reference(key),
+                L0={"samples": [0, 4]},
+                P={"time_ns": [0, 2]},
+                readout_source="注入",
+                latency=0,
+                cavity_assumptions="稳态",
+                JC_reference=reference("A"),
+                limitations="限制 A",
+            )
+            for key in keys
+        ]
+        emissions.append(
+            _identity_digest(dict(schema=schema, emission_link=link, physical=physical))
+        )
+    return dict(
+        identity_digest=_identity_digest(identity),
+        event_digests=events,
+        emission_digests=emissions,
+        targets=targets,
+    )
+
+
 def _wave_log(batch, values, bit, edit):
     from qaiji.core.trace._trace_log import load_trace_log_v2
 
+    # 仅刻意修改日志的比较器反例重算摘要和目标。
+    altered = edit in ("other", "plan", "site", "wrong", "empty", "early", "late", "call")
+    altered = altered or edit.startswith(("function_id.", "result_type."))
+    reference = None if altered else _wave_reference(batch, values, bit, edit)
     identity = _trace_record(batch, "vppu" if edit == "other" else "rtl", terminal="returned")
     if edit == "plan":
         identity["compilation"]["plan"] = identity["execution"]["plan_sha256"] = "8" * 64
@@ -3106,7 +3208,8 @@ def _wave_log(batch, values, bit, edit):
             )
             for part in parts
         ]
-        targets.append(keys)
+        if altered:
+            targets.append(keys)
         link = dict(
             extern_return=_log_ref([batch, ordinal, site]),
             emissions=[_log_ref(key) for key in keys],
@@ -3121,35 +3224,67 @@ def _wave_log(batch, values, bit, edit):
         records.append(records[-1])
         targets.append(targets[-1])
     record = dict(schema="qaiji.trace/2", identity=identity, events=events, emissions=records)
-    return load_trace_log_v2(
-        _wire_bytes(record),
-        identity_digest=_identity_digest(identity),
-        event_digests=[_identity_digest(event) for event in events],
-        emission_digests=[_identity_digest(row) for row in records],
-        targets=targets,
-    )
+    if reference is None:
+        reference = dict(
+            identity_digest=_identity_digest(identity),
+            event_digests=[_identity_digest(event) for event in events],
+            emission_digests=[_identity_digest(row) for row in records],
+            targets=targets,
+        )
+    return load_trace_log_v2(_wire_bytes(record), **reference)
+
+
+def _check_wave_size(key, interval, kind, count, body):
+    start, end = interval
+    if end - start != count:
+        raise AssertionError((key, "samples", end - start, count))
+    size = (0, 8, 16)[kind] * (end - start)
+    if len(body) != size:
+        raise AssertionError((key, "bytes", size, len(body)))
+
+
+def _wave_body(key, interval, kind, samples):
+    from fractions import Fraction
+
+    from qaiji.core.waveform import ChannelLayout, LayoutRow, WireRecord, dump_wire, load_wire
+
+    layout = ChannelLayout((LayoutRow(0, 1, 2 * 10**9, 0, 0, (0,)),))
+    row = WireRecord(0, 0, kind, 0, len(samples) if kind else 2, samples)
+    data = dump_wire(layout, (row,), period_ps=Fraction(2000))
+    (decoded,) = load_wire(data, layout, period_ps=Fraction(2000))
+    assert decoded == row
+    # 每个 QW01 片单独编码一段。片头 44 字节，段头 25 字节，尾部摘要 32 字节。
+    body = data[44 + 25 : -32]
+    _check_wave_size(key, interval, decoded.kind, decoded.sample_count, body)
+    return body
 
 
 def _wave_run(batch, values, bit, edit):
-    # 手列实发。未选中的操作只进入控制表。
+    # 按控制路径列出跳过键。每段独立从零开始计样本。
     sent, skipped = [], []
+
+    def send(key, interval, kind, samples):
+        sent.append((key, _wave_body(key, interval, kind, samples)))
+
     for visit, value in zip((1, 4), values, strict=True):
         if bit:
             key = _wave_key(batch, (visit, "F:X", 2, "d1", 0))
             if not value:
                 skipped.append(key)
             if (value and (edit != "lost" or visit == 4)) or edit == "phantom":
-                sent.append((key, b"X"))
+                send(key, (0, 4), 1, (1.0, -2.0, 0.5, 4.0))
         else:
             for part in (0, 1):
                 fresh = value == 9 and edit != "empty" and (edit != "stale" or part == 1)
                 key = _wave_key(batch, (visit, "F:Play", 2, "d1", part))
-                sent.append((key, b"aZc" if fresh else b"abc"))
-    sent.extend([(_wave_key(batch, (1, "F:Play", 3, "d1", part)), b"h") for part in (0, 1)])
-    sent.append((_wave_key(batch, (1, "F:Idle", 2, "d1", 0)), b"x"))
-    sent.append(
-        (_wave_key(batch, (1, "F:Play", 2, "d0", 0)), b"y" if edit in ("extra", "silent") else b"z")
-    )
+                iq = ((1.0, -2.0), (0.5, -4.0 if fresh else 4.0), (-1.0, 2.0), (3.0, -0.25))
+                send(key, (0, 4), 2, iq)
+    for part in (0, 1):
+        send(_wave_key(batch, (1, "F:Play", 3, "d1", part)), (0, 2), 1, (2.0, -3.0))
+    if edit == "idle":
+        send(_wave_key(batch, (1, "F:Idle", 2, "d1", 0)), (0, 2), 0, ())
+    last = 3.0 if edit in ("extra", "silent") else -3.0
+    send(_wave_key(batch, (1, "F:Play", 2, "d0", 0)), (0, 3), 1, (1.0, 2.0, last))
     if edit == "old":
         sent.append(sent[0])
     if edit == "foreign":
@@ -3204,7 +3339,7 @@ class TestRunPairing:
     def test_oracle_04(self, case):
         from qaiji.core.trace import TraceInputError, verify_changes
 
-        before = _wave_run("甲", (1, 1), True, "")
+        before = _wave_run("甲", (1, 1), True, "idle" if case == "idle" else "")
         after = _wave_run("乙", (0, 1), True, case)
         field, _, target = case.partition(".")
         for run, batch, values in ((before, "甲", (1, 1)), (after, "乙", (0, 1))):
@@ -3230,13 +3365,15 @@ class TestRunPairing:
             if case == "idle":
                 idle, _ = run[1][-2]
                 assert idle["operation"] == "F:Idle"
-                run[1][-2] = idle, b""
+                assert run[1][-2][1] == b""
         if case in ("input", "idle"):
             assert verify_changes(before, after) == {(1, "F:X", 2, "d1", 0)}
             return
         if case == "sample":
             key, data = before[1][0]
-            assert (key["operation"], data) == ("F:X", b"X")
+            from struct import pack
+
+            assert (key["operation"], data) == ("F:X", pack("<4d", 1, -2, 0.5, 4))
             before[1][0] = key, "X"
             reason = "sample_bytes"
         elif case == "buffer":
@@ -3871,3 +4008,127 @@ class TestEvidenceInputs:
         except TraceInputError as exc:
             actual = str(exc)
         assert actual == expected
+
+
+class TestWaveBodies:
+    @pytest.mark.parametrize(
+        "case,bit,left,right",
+        [
+            ("fall", True, (1, 1), (0, 1)),
+            ("rise", True, (0, 1), (1, 1)),
+            ("phase", False, (-7, -7), (9, -7)),
+            ("tail", False, (-7, -7), (-7, 9)),
+            ("batch", False, (-7, -7), (-7, -7)),
+            ("idle", True, (1, 1), (0, 1)),
+            ("input", True, (1, 1), (0, 1)),
+        ],
+    )
+    def test_oracle_04(self, case, bit, left, right):
+        from struct import pack
+
+        for batch, values in (("甲", left), ("乙", right)):
+            edit = case if batch == "乙" or case == "idle" else ""
+            log, sent, skipped = _wave_run(batch, values, bit, edit)
+            expected = []
+            for visit, value in ((1, values[0]), (4, values[1])):
+                if bit:
+                    if value:
+                        expected.append(((visit, "F:X", 2, "d1", 0), pack("<4d", 1, -2, 0.5, 4)))
+                else:
+                    q = -4 if value == 9 else 4
+                    body = pack("<8d", 1, -2, 0.5, q, -1, 2, 3, -0.25)
+                    expected.extend(((visit, "F:Play", 2, "d1", i), body) for i in (0, 1))
+            expected.extend(((1, "F:Play", 3, "d1", i), pack("<2d", 2, -3)) for i in (0, 1))
+            if case == "idle":
+                expected.append(((1, "F:Idle", 2, "d1", 0), b""))
+            expected.append(((1, "F:Play", 2, "d0", 0), pack("<3d", 1, 2, -3)))
+            assert sent == [(_wave_key(batch, key), body) for key, body in expected]
+            assert all(type(body) is bytes for _, body in sent)
+            skip = [_wave_key(batch, (1, "F:X", 2, "d1", 0))] if bit and not values[0] else []
+            assert skipped == skip
+            for record in log["emissions"]:
+                for row in record["physical"]:
+                    assert row["L0"]["samples"] == [0, 4]
+
+
+class TestWaveReferences:
+    @pytest.mark.parametrize("batch", ["甲", "乙"])
+    @pytest.mark.parametrize(
+        "edit,source,reason",
+        [
+            ("core", "_log_ref", "emission_link.emissions missing_link:"),
+            ("identity", "_trace_record", "digest differs from the trace identity digest."),
+            ("event", "_events", "digest differs from the visit digest."),
+            ("physical", "_segment_record", "digest differs from the emission digest."),
+        ],
+    )
+    def test_oracle_04(self, monkeypatch, batch, edit, source, reason):
+        from qaiji.core.trace import TraceInputError
+
+        values = (-7, -7)
+        log, sent, _ = _wave_run(batch, values, False, "batch")
+        assert [row["emission"]["content"]["slice"] for row in log["emissions"][0]["physical"]] == [
+            1,
+            0,
+        ]
+        assert [key["slice"] for key, _ in sent if key["core"] == 3] == [0, 1]
+        original = globals()[source]
+        changes = []
+        visits = iter((0, 1, 3, 4))
+
+        def change(*args, **kwargs):
+            if edit == "core":
+                key = args[0]
+                if isinstance(key, dict) and key["visit"] == [batch, 1] and key["core"] == 2:
+                    key["core"] = 3
+                    changes.append(key["slice"])
+            row = original(*args, **kwargs)
+            if edit == "identity":
+                row["execution"]["window"] = 18
+                changes.append(18)
+            if edit == "event" and next(visits) == 3:
+                row["visit"]["incoming_edge"] = "N2"
+                changes.append(3)
+            if edit == "physical" and not changes:
+                row["physical"][0]["latency"] = 1
+                changes.append(1)
+            return row
+
+        monkeypatch.setitem(globals(), source, change)
+        with pytest.raises(TraceInputError) as caught:
+            _wave_run(batch, values, False, "batch")
+        assert changes == {"core": [1, 0], "identity": [18], "event": [3], "physical": [1]}[edit]
+        if edit == "core":
+            assert str(caught.value).startswith(reason)
+        else:
+            assert str(caught.value) == reason
+
+
+class TestWaveSizes:
+    @pytest.mark.parametrize(
+        "batch,point,kind,count,expected,actual",
+        [
+            ("甲", (1, "F:X", 2, "d1", 0), 1, 4, 32, 31),
+            ("乙", (4, "F:Play", 2, "d1", 1), 2, 4, 64, 63),
+            ("甲", (1, "F:Idle", 2, "d1", 0), 0, 2, 0, 1),
+            ("乙", (1, "F:Play", 3, "d1", 0), 1, 2, 3, 2),
+        ],
+    )
+    def test_oracle_04(self, batch, point, kind, count, expected, actual):
+        key = _wave_key(batch, point)
+        bit = point[1] != "F:Play"
+        values = (1, 1) if bit else (-7, -7)
+        _, sent, _ = _wave_run(batch, values, bit, "idle" if bit else "batch")
+        (body,) = [data for item, data in sent if item == key]
+        assert len(body) == count * kind * 8
+        interval = (0, count)
+        _check_wave_size(key, interval, kind, count, body)
+        if point[2] == 3:
+            interval = (0, 3)
+            field = "samples"
+        else:
+            body = body[:-1] if body else b"x"
+            field = "bytes"
+        with pytest.raises(AssertionError) as caught:
+            _check_wave_size(key, interval, kind, count, body)
+        assert caught.value.args[0] == (key, field, expected, actual)
