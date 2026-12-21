@@ -2585,3 +2585,403 @@ def test_oracle_03(case, tmp_path):
             window,
             case,
         )
+
+
+# 两端的记录来自手列源位置和外部实发清单。图入口按原表定位 E 的测量。
+def _link_paths(scene):
+    if scene == "branch":
+        return [
+            dict(
+                L5=[7, 12],
+                L4=["I", 0],
+                L3="I1",
+                L2=[5, 9],
+                L1=["X", 0],
+                ISA=[2, 11],
+                L0=[1, 5],
+                cycle=15,
+                P=[30, 34],
+                emission=dict(visit=["甲", 2], operation="H:X", core=2, element="d0", slice=0),
+            )
+        ]
+    if scene == "graph":
+        return [
+            dict(
+                graph=["E", "/blocks/1/operations/0"],
+                L4=["E", 0],
+                L3="EA",
+                L2=[3, 8],
+                L1=["X", 0],
+                ISA=[2, 9],
+                L0=[2, 6],
+                cycle=20,
+                P=[40, 44],
+                emission=dict(visit=["甲", 1], operation="A:X", core=2, element="d0", slice=0),
+            )
+        ]
+    call, visit, op, edge = (0, 1, "F:Play", "EF") if scene == "phase" else (3, 3, "E:Play", "NE")
+    return [
+        dict(
+            L5=[25, 32],
+            L4=["E", 0],
+            L3=edge,
+            L2=[8, 15],
+            L1=["Play", 32],
+            ISA=[2, pc],
+            L0=samples,
+            cycle=cycle,
+            P=interval,
+            emission=dict(visit=["甲", visit], operation=op, core=2, element=element, slice=part),
+            extern_return=["甲", call, "E:1"],
+        )
+        for pc, samples, cycle, interval, element, part in (
+            (7, [0, 4], 1003, [2006, 2010], "d1", 0),
+            (8, [4, 9], 1005, [2010, 2015], "d1", 1),
+            (17, [10, 13], 1011, [2022, 2025], "d0", 0),
+        )
+    ]
+
+
+def _link_log(scene, edit):
+    from qaiji.core.trace._trace_log import load_trace_log_v2
+
+    identity = _trace_record("甲", "vppu" if edit == "log" else "rtl", terminal="returned")
+    visits = {
+        "branch": [(0, "E", None), (1, "I", "E1"), (2, "H", "I1")],
+        "graph": [(0, "E", None), (1, "A", "BA" if edit == "edge" else "EA")],
+        "phase": [(0, "E", None), (1, "F", "EF"), (4, "F", "EF")],
+        "direct": [(3, "E", "NE")],
+    }[scene]
+    events = []
+    for ordinal, block, edge in visits:
+        item = _events()
+        item["visit"].update(ordinal=ordinal, original_block=block, incoming_edge=edge)
+        item.update(extern_return=None, clock_shift=[])
+        events.append(item)
+    targets, emissions = [], []
+    if scene in ("phase", "direct"):
+        call, visit, op = (0, 1, "F:Play") if scene == "phase" else (3, 3, "E:Play")
+        site = "E:2" if edit == "call" else "E:1"
+        late = int(edit == "late")
+        event = _events()
+        result = event["extern_return"]
+        result.update(visit=["甲", call], call_site=site, value=1, return_cycle=1003 + late)
+        shift = event["clock_shift"][0]
+        shift.update(call=["甲", call, site], latency_cycles=1001 + late, shift_cycles=-1 - late)
+        events[0].update(extern_return=result, clock_shift=[shift])
+        keys = [
+            dict(visit=["甲", visit], operation=op, core=2, element=el, slice=part)
+            for el, part in (("d1", 0), ("d1", 1), ("d2" if edit == "target" else "d0", 0))
+        ]
+        targets.append(keys)
+        physical = []
+        for key, samples, times in zip(
+            keys,
+            ([0, 4], [4, 9], [10, 13]),
+            ([2006, 2010], [2010, 2015], [2022, 2026 if edit == "physical" else 2025]),
+            strict=True,
+        ):
+            row = _segment_record(keys[:2])["physical"][0]
+            row.update(emission=_log_ref(key), L0={"samples": samples}, P={"time_ns": times})
+            physical.append(row)
+        link = dict(
+            extern_return=_log_ref(["甲", call, site]),
+            emissions=[_log_ref(key) for key in keys],
+            skip_reason=None,
+        )
+        emissions.append(dict(schema="qaiji.trace/2", emission_link=link, physical=physical))
+    record = dict(schema="qaiji.trace/2", identity=identity, events=events, emissions=emissions)
+    return load_trace_log_v2(
+        _wire_bytes(record),
+        identity_digest=_identity_digest(identity),
+        event_digests=[_identity_digest(item) for item in events],
+        emission_digests=[_identity_digest(item) for item in emissions],
+        targets=targets,
+    )
+
+
+def _link_pairs(scene, direction):
+    from itertools import pairwise
+
+    origin = "graph" if scene == "graph" else "L5"
+    if direction == "forward":
+        chain = [origin, "L4", "L3", "L2", "L1", "ISA", "L0", "emission", "cycle", "P"]
+        call = ("extern_return", "emission")
+    else:
+        chain = ["emission", "L0", "ISA", "L1", "L2", "L3", "L4", origin]
+        call = ("emission", "extern_return")
+    pairs = list(pairwise(chain))
+    if scene in ("phase", "direct"):
+        pairs.append(call)
+    return pairs
+
+
+def _link_rows(scene, direction):
+    from copy import deepcopy
+
+    rows = []
+    for path in _link_paths(scene):
+        links = [
+            _log_ref([[a, deepcopy(path[a])], [b, deepcopy(path[b])]])
+            for a, b in _link_pairs(scene, direction)
+        ]
+        rows.append(dict(backend="rtl", key=path["emission"], links=links))
+    return rows
+
+
+_LINK_EDITS = {
+    "phase.element": "wrong_endpoint element",
+    "phase.kind": "wrong_type clock_shift",
+    "phase.order": "wrong_order slice",
+    "phase.batch": "wrong_visit batch",
+    "phase.visit": "wrong_visit ordinal",
+    "phase.backend": "wrong_visit backend",
+    "phase.log": "wrong_visit backend",
+    "graph.edge": "wrong_visit incoming_edge",
+    "direct.late": "causality return_cycle",
+    "phase.late": "causality return_cycle",
+    "phase.digest": "digest forward",
+    "graph.pointer": "wrong_endpoint graph",
+    "branch.span": "wrong_endpoint L5",
+    "phase.end": "wrong_endpoint P",
+    "phase.float": "wrong_endpoint cycle",
+    "branch.repeat": "duplicate_link forward",
+    "graph.extra": "extra_link reverse",
+    "phase.short": "missing_link reverse",
+    "phase.extra": "extra_link forward",
+    "phase.physical": "wrong_endpoint P",
+    "phase.target": "wrong_endpoint element",
+    "phase.call": "wrong_endpoint call_site",
+}
+
+
+def _edit_links(case, forward, reverse):
+    scene, edit, *names = case.split(".")
+    first = forward[0]["links"]
+    if names:
+        links = (forward if edit == "forward" else reverse)[0]["links"]
+        a, b = names[0].split("-")
+        index = _link_pairs(scene, edit).index((a, b))
+        source, target = links.pop(index)["content"]
+        assert (source[0], target[0]) == (a, b)
+        return "missing_link", names[0]
+    if edit == "order":
+        assert [r["key"]["slice"] for r in forward] == [0, 1, 0]
+        forward[0], forward[1] = forward[1], forward[0]
+    elif edit == "backend":
+        forward[0]["backend"] = "vppu"
+    elif edit == "repeat":
+        first.append(first[0])
+    elif edit == "extra" and scene == "graph":
+        reverse[0]["links"].append(_log_ref([["P", [40, 44]], ["cycle", 20]]))
+    elif edit == "short":
+        reverse.pop()
+    elif edit == "extra":
+        forward.append(forward[-1])
+    elif edit == "digest":
+        first[0]["sha256"] = "0" * 64
+    elif edit in ("kind", "batch", "visit", "element", "pointer", "span", "end", "float"):
+        ref = first[-1]
+        if edit == "kind":
+            ref["content"][1] = ["clock_shift", ["甲", 0, "E:1", 2]]
+        elif edit == "batch":
+            ref["content"][1][1]["visit"][0] = "乙"
+        elif edit == "visit":
+            ref["content"][1][1]["visit"][1] = 4
+        elif edit == "element":
+            other = forward[2]["key"]
+            assert other == dict(forward[0]["key"], element="d0")
+            ref["content"][1][1] = other.copy()
+        elif edit == "pointer":
+            ref = reverse[0]["links"][-1]
+            ref["content"][1][1][1] = "/blocks/0/operations/0"
+        elif edit == "span":
+            ref = first[0]
+            ref["content"][0][1][1] = 13
+        elif edit == "end":
+            ref = forward[-1]["links"][-2]
+            ref["content"][1][1][1] = 2026
+        else:
+            ref = first[-3]
+            ref["content"][1][1] = 1003.0
+        ref["sha256"] = _identity_digest(ref["content"])
+    return _LINK_EDITS[case].split()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "branch.ok",
+        "graph.ok",
+        "phase.ok",
+        "direct.ok",
+        *(
+            f"{scene}.{direction}.{a}-{b}"
+            for scene in ("branch", "phase", "graph")
+            for direction in ("forward", "reverse")
+            for a, b in _link_pairs(scene, direction)
+        ),
+        *_LINK_EDITS,
+    ],
+)
+def test_oracle_04(case):
+    from qaiji.core.trace._links import verify_links
+    from qaiji.core.trace.model import TraceInputError
+
+    scene, edit, *_ = case.split(".")
+    log = _link_log(scene, edit)
+    anchors = _link_paths(scene)
+    forward = _link_rows(scene, "forward")
+    reverse = _link_rows(scene, "reverse")
+    if scene in ("phase", "direct"):
+        assert log["events"][0]["clock_shift"][0]["core"] == 2
+        result = log["events"][0]["extern_return"]
+        assert (result["visit"] == anchors[0]["emission"]["visit"]) == (scene == "direct")
+        assert result["return_cycle"] - anchors[0]["cycle"] == int(edit == "late")
+    else:
+        assert log["emissions"] == []
+        assert all(e["extern_return"] is None for e in log["events"])
+    if edit == "ok":
+        assert verify_links(log, anchors=anchors, forward=forward, reverse=reverse) is None
+        return
+    code, field = _edit_links(case, forward, reverse)
+    with pytest.raises(TraceInputError) as caught:
+        verify_links(log, anchors=anchors, forward=forward, reverse=reverse)
+    assert code in str(caught.value)
+    assert field in str(caught.value)
+
+
+def _second_batch(value):
+    return json.loads(_wire_bytes(value).decode().replace('"甲"', '"乙"'))
+
+
+def _checked_batch(record):
+    from qaiji.core.trace._trace_log import load_trace_log_v2
+
+    emission = record["emissions"][0]
+    link = emission["emission_link"]
+    for ref in [link["extern_return"], *link["emissions"]]:
+        ref["sha256"] = _identity_digest(ref["content"])
+    for row in emission["physical"]:
+        row["emission"] = _log_ref(row["emission"]["content"])
+    return load_trace_log_v2(
+        _wire_bytes(record),
+        identity_digest=_identity_digest(record["identity"]),
+        event_digests=[_identity_digest(event) for event in record["events"]],
+        emission_digests=[_identity_digest(emission)],
+        targets=[
+            [
+                dict(path["emission"], visit=[record["identity"]["execution"]["batch"], 1])
+                for path in _link_paths("phase")
+            ]
+        ],
+    )
+
+
+def _change_partition(case, log, forward, reverse, other):
+    direction, part, edit = case.split(".")
+    index = int(part)
+    rows = forward if direction == "forward" else reverse
+    links = rows[index]["links"]
+    ref = links[-1]
+    if edit in ("batch", "element"):
+        endpoint = int(direction == "forward")
+        replacement = other[index] if edit == "batch" else rows[2 - index]["key"]
+        assert replacement != ref["content"][endpoint][1]
+        ref["content"][endpoint][1] = replacement
+    elif edit == "site":
+        ref["content"][1][1][-1] = "E:2"
+    elif edit == "isa":
+        ref = links[1]
+        ref["content"][1][1][1] = 7
+    elif edit == "l0":
+        ref = links[5]
+        ref["content"][1][1][0] = 9
+    elif edit == "digest":
+        ref["sha256"] = "0" * 64
+        return
+    elif edit == "key":
+        rows[index]["key"]["visit"][1] = 4
+        return
+    elif edit == "swap":
+        links[0], links[-1] = links[-1], links[0]
+        return
+    elif edit == "order":
+        if direction == "log":
+            rows = log["emissions"][0]["emission_link"]["emissions"]
+        rows[0], rows[1] = rows[1], rows[0]
+        return
+    elif edit == "samples":
+        log["emissions"][0]["physical"][index]["L0"]["samples"][1] = 14
+        return
+    elif edit == "missing":
+        del log["events"][index]
+        return
+    else:
+        assert edit == "duplicate"
+        log["events"].append(log["events"][index])
+        return
+    ref["sha256"] = _identity_digest(ref["content"])
+
+
+class TestLinkPartitions:
+    @pytest.mark.parametrize(
+        "case,reason",
+        [
+            *(
+                (f"{direction}.{part}.{edit}", reason)
+                for direction in ("forward", "reverse")
+                for part in (0, 2)
+                for edit, reason in (
+                    ("batch", "wrong_visit batch"),
+                    ("element", "wrong_endpoint element"),
+                )
+            ),
+            ("reverse.2.digest", "digest reverse"),
+            ("reverse.0.order", "wrong_order slice"),
+            ("forward.2.key", "wrong_visit ordinal"),
+            ("reverse.2.site", "wrong_endpoint call_site"),
+            ("reverse.2.isa", "wrong_endpoint ISA"),
+            ("forward.2.l0", "wrong_endpoint L0"),
+            ("forward.2.swap", "wrong_order forward"),
+            ("log.0.order", "wrong_order slice"),
+            ("log.2.samples", "wrong_endpoint L0"),
+            ("log.1.missing", "missing_link visit"),
+            ("log.1.duplicate", "duplicate_link visit"),
+        ],
+    )
+    def test_oracle_04(self, case, reason):
+        from qaiji.core.trace._links import verify_links
+        from qaiji.core.trace.model import TraceInputError
+
+        log = _link_log("phase", "ok")
+        anchors = _link_paths("phase")
+        forward = _link_rows("phase", "forward")
+        reverse = _link_rows("phase", "reverse")
+        second = _checked_batch(_second_batch(log))
+        other = [ref["content"] for ref in second["emissions"][0]["emission_link"]["emissions"]]
+        assert [dict(key, visit=["甲", 1]) for key in other] == [row["key"] for row in forward]
+        assert [key["visit"] for key in other] == [["乙", 1]] * 3
+        assert [(key["element"], key["slice"]) for key in other] == [
+            ("d1", 0),
+            ("d1", 1),
+            ("d0", 0),
+        ]
+        tables = _second_batch([forward, reverse])
+        for table in tables:
+            for row in table:
+                row["links"] = [_log_ref(ref["content"]) for ref in row["links"]]
+        assert (
+            verify_links(
+                second, anchors=_second_batch(anchors), forward=tables[0], reverse=tables[1]
+            )
+            is None
+        )
+        assert verify_links(log, anchors=anchors, forward=forward, reverse=reverse) is None
+        _change_partition(case, log, forward, reverse, other)
+        if case.startswith("log."):
+            log = _checked_batch(log)
+        with pytest.raises(TraceInputError) as caught:
+            verify_links(log, anchors=anchors, forward=forward, reverse=reverse)
+        for field in reason.split():
+            assert field in str(caught.value)
