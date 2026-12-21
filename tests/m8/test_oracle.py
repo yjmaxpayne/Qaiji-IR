@@ -1644,10 +1644,221 @@ def _check_segments(case):
     assert json.dumps(actual, sort_keys=True) == expected
 
 
+_CERT_MISSING = {
+    f"C08.{key}": key
+    for key in (
+        "schema",
+        "quantity",
+        "reference",
+        "residual",
+        "first_difference",
+        "capabilities",
+        "status",
+        "reference_sha256",
+    )
+}
+_CERT_INVALID = {
+    "C08.empty_ref": ("reference", {}),
+    "C08.null_ref": ("reference", None),
+    "C08.null_residual": ("residual", None),
+    "C08.empty_diff": ("first_difference", ""),
+    "C08.unknown_state": ("status", "pending"),
+    "C16.null": ("capabilities", None),
+    "C16.non_text": ("capabilities", ["visits", [], "emissions"]),
+    "C16.unverified": ("capabilities", ["visits", "emissions", "frames"]),
+    "C08.version": ("schema", "qaiji.t.preservation_certificate/2.1"),
+    "C08.quantity_empty": ("quantity", ""),
+    "C08.digest": ("digest", "0" * 64),
+    "C08.ref_digest": ("reference_sha256", "0" * 64),
+    "C08.ref_content": ("reference", {"sample": "分支乙", "values": [1.0, 0.5]}),
+    "C08.bad_state": ("status", "pending"),
+    "C08.false_pass": ("status", "pass"),
+    "C08.bool": ("residual", True),
+    "C16": ("capabilities", ["visits", "future", "emissions"]),
+    "C16.before_decode": ("capabilities", ["visits", "future", "emissions"]),
+    "C16.omit": ("capabilities", ["emissions"]),
+    "C16.repeat": ("capabilities", ["visits", "emissions", "emissions"]),
+    "C31.false_pass": ("status", "pass"),
+    "C35.nan": ("residual", float("nan")),
+    "C35.inf": ("residual", float("inf")),
+    "C35.minus_inf": ("residual", float("-inf")),
+}
+_CERT_VALID = {
+    "C08.read_fail": "fail",
+    "C08.read_pass": "pass",
+    "C08.read_unsupported": "unsupported",
+    "C08.read_undetermined": "undetermined",
+    "C16.subset": "pass",
+}
+
+
+def _check_certificate(case):
+    from qaiji.core.trace._certificate import read_certificate
+    from qaiji.core.trace.model import TraceInputError
+
+    # 参照与应有能力由调用方冻结。参照第二点为 0.75。实测值为 0.5。
+    reference = {"sample": "分支乙", "values": [1.0, 0.75]}
+    required = frozenset({"emissions", "visits"})
+    known = required | {"frames"} if case in ("C16.subset", "C16.unverified") else required
+    status = "undetermined" if case == "C31.false_pass" else _CERT_VALID.get(case, "fail")
+    record = {
+        "schema": "qaiji.t.preservation_certificate/2.0",
+        "quantity": "布居绝对差",
+        "reference": {"sample": "分支乙", "values": [1.0, 0.75]},
+        "residual": 0.25 if status == "fail" else 0.0,
+        "first_difference": {"fail": "P[1]", "unsupported": "S2:depth"}.get(status),
+        "capabilities": ["visits", "emissions"],
+        "status": status,
+        "reference_sha256": _identity_digest(reference),
+    }
+
+    def read():
+        digest = _CERT_INVALID[case][1] if case == "C08.digest" else _identity_digest(record)
+        return read_certificate(
+            record,
+            digest,
+            reference=reference,
+            required=required,
+            known=known,
+            expected_status=status,
+        )
+
+    if case in _CERT_VALID:
+        expected = json.dumps(record, sort_keys=True)
+        actual = read()
+        record["reference"]["values"].clear()
+        record.clear()
+        assert json.dumps(actual, sort_keys=True) == expected
+        return
+    if case in _CERT_MISSING:
+        field = _CERT_MISSING[case]
+        del record[field]
+    else:
+        field, value = _CERT_INVALID[case]
+        if field != "digest":
+            record[field] = value
+        if case in ("C08.null_ref", "C08.empty_ref"):
+            reference = {} if case == "C08.empty_ref" else None
+            record["reference_sha256"] = _identity_digest(reference)
+        elif case == "C08.unknown_state":
+            status = "pending"
+        elif case == "C08.ref_content":
+            record["reference_sha256"] = _identity_digest(value)
+            assert record["reference_sha256"] != _identity_digest(reference)
+        elif case == "C16.before_decode":
+            record["quantity"] = ""
+    with pytest.raises(TraceInputError) as caught:
+        read()
+    assert str(caught.value).split()[0] == field
+
+
+_BOTH_CONTROLS = {"delay": "clock_shift", "swap": "wrong_visit"}
+_CERT_STATES = {
+    "C26.empty_inputs": ("pass", {"parameters": {}, "measurements": ()}),
+    "C26.empty_ref": ("undetermined", {"reference": ""}),
+    "C26.no_reason": (
+        "undetermined",
+        {"expected_controls": {"delay": ""}, "controls": {"delay": (True, "")}},
+    ),
+    "C26.no_plan": ("undetermined", {"expected_controls": {}}),
+    "C26.reverse": (
+        "fail",
+        {"expected_controls": _BOTH_CONTROLS, "controls": {"swap": (True, None)}},
+    ),
+    "C30.future": ("undetermined", {"version": "2.1"}),
+    "C30.terminal": ("undetermined", {"terminal_state": "pending"}),
+    "C26.ok": ("pass", {}),
+    "C26.both": (
+        "pass",
+        {
+            "expected_controls": _BOTH_CONTROLS,
+            "controls": {"swap": (True, "wrong_visit"), "delay": (True, "clock_shift")},
+        },
+    ),
+    "C26.last": (
+        "fail",
+        {
+            "expected_controls": _BOTH_CONTROLS,
+            "controls": {"delay": (True, "clock_shift"), "swap": (True, "clock_shift")},
+        },
+    ),
+    "C26.prefix": ("pass", {"terminal_state": "observed_prefix"}),
+    "C26": ("undetermined", {"controls": {}}),
+    "C26.partial": ("undetermined", {"expected_controls": _BOTH_CONTROLS}),
+    "C26.unhit": ("undetermined", {"controls": {"delay": (False, "clock_shift")}}),
+    "C26.missed": ("fail", {"controls": {"delay": (True, None)}}),
+    "C26.reason": ("fail", {"controls": {"delay": (True, "wrong_visit")}}),
+    "C26.reference": ("undetermined", {"reference": None}),
+    "C26.parameters": ("undetermined", {"parameters": None}),
+    "C26.measurements": ("undetermined", {"measurements": None}),
+    "C27": ("fail", {"results": ("pass", "fail"), "controls": {}}),
+    "C27.first": ("fail", {"results": ("fail", "pass")}),
+    "C27.reason": ("fail", {"controls": {"delay": (True, "wrong_visit")}, "reference": None}),
+    "C27.partial": (
+        "fail",
+        {"controls": {"delay": (True, None)}, "expected_controls": _BOTH_CONTROLS},
+    ),
+    "C28": ("fail", {"results": ("unsupported",), "diagnostic": "S2:depth"}),
+    "C29": (
+        "unsupported",
+        {"in_scope": False, "results": ("unsupported",), "diagnostic": "S2:depth"},
+    ),
+    "C29.location": (None, {"in_scope": False, "results": ("unsupported",)}),
+    "C30.empty": ("undetermined", {"results": ()}),
+    "C30.old_10": ("undetermined", {"version": "1.0"}),
+    "C30.old_11": ("undetermined", {"version": "1.1"}),
+    "C30.incomplete": ("undetermined", {"results": ("pass", "undetermined")}),
+    "C31": ("undetermined", {}),
+}
+
+
+def _check_certificate_status(case, tmp_path):
+    from qaiji.core.trace._certificate import certificate_status
+    from qaiji.core.trace.model import TraceInputError
+
+    # 负控按变异名配对。实测值分别为注入是否命中和实际拒收原因。
+    evidence = {
+        "in_scope": True,
+        "diagnostic": None,
+        "version": "2.0",
+        "terminal_state": "returned",
+        "results": ("pass",),
+        "parameters": {"window": 7},
+        "measurements": (1, 0),
+        "reference": "分支乙",
+        "expected_controls": {"delay": "clock_shift"},
+        "controls": {"delay": (True, "clock_shift")},
+    }
+    expected, changes = _CERT_STATES[case]
+    evidence.update(changes)
+    if case == "C31":
+        graph, record = _boundary_graph("API", None, [1])
+        target = _boundary_expected("API", None, [1], "missing_input", "measurements[1]")
+        observed = _run_graph(dump_graph(graph), record, 7, ["observe"], tmp_path)
+        assert json.dumps(observed, sort_keys=True) == json.dumps(target, sort_keys=True)
+        terminal = observed[2][0]
+        evidence.update(
+            terminal_state=terminal,
+            measurements=(1,),
+            expected_controls={"truncate": "missing_input"},
+            controls={"truncate": (True, terminal)},
+        )
+    if case == "C29.location":
+        with pytest.raises(TraceInputError) as caught:
+            certificate_status(**evidence)
+        assert str(caught.value).split()[0] == "diagnostic"
+        return
+    assert certificate_status(**evidence) == expected
+
+
 @pytest.mark.parametrize(
     "case",
     [
         *_EVENT_CASES,
+        *_CERT_MISSING,
+        *_CERT_INVALID,
+        *_CERT_VALID,
+        *_CERT_STATES,
         *_SEGMENT_CASES,
         *_MISSING,
         *_INVALID,
@@ -1660,11 +1871,17 @@ def _check_segments(case):
         "observed_prefix",
     ],
 )
-def test_oracle_03(case):
+def test_oracle_03(case, tmp_path):
     """从实调步骤读取编译身份。按执行批次和后端区分记录。"""
     from qaiji.core.trace._identity import partition, read_identity
     from qaiji.core.trace.model import TraceInputError
 
+    if case in _CERT_STATES:
+        _check_certificate_status(case, tmp_path)
+        return
+    if case in _CERT_MISSING or case in _CERT_INVALID or case in _CERT_VALID:
+        _check_certificate(case)
+        return
     if case in _SEGMENT_CASES:
         _check_segments(case)
         return
