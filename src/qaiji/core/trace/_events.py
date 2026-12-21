@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+import struct
 from copy import deepcopy
 from hashlib import sha256
 from typing import Any, NamedTuple
@@ -168,3 +170,133 @@ def read_events(record: dict[str, Any], digest: str, execution: Execution) -> Vi
     if sha256(_canonical_bytes(record)).hexdigest() != digest:
         raise TraceInputError("digest differs from the visit digest.")
     return VisitEvents(visit, call, deepcopy(record))
+
+
+def _content(ref: Any, path: str) -> Any:
+    _fields(ref, path + ".", ("content", "sha256"))
+    value = ref["content"]
+    if sha256(_canonical_bytes(value)).hexdigest() != ref["sha256"]:
+        raise TraceInputError(f"{path}.sha256 differs from the content digest.")
+    return value
+
+
+def _segment(key: Any, path: str, visit: tuple[str, int]) -> tuple[Any, ...]:
+    _fields(key, path + ".", ("visit", "operation", "core", "element", "slice"))
+    target = key["visit"]
+    if type(target) is not list or len(target) != 2:
+        raise TraceInputError(f"{path}.visit must contain a batch and an ordinal.")
+    _uint(f"{path}.visit.1", target[1])
+    if target[0] != visit[0]:
+        raise TraceInputError(f"{path}.visit.0 wrong_visit: expected batch {visit[0]!r}.")
+    if target[1] < visit[1]:
+        raise TraceInputError(f"{path}.visit wrong_visit: emission precedes the return.")
+    _text(f"{path}.operation", key["operation"])
+    _text(f"{path}.element", key["element"])
+    for name in ("core", "slice"):
+        _uint(f"{path}.{name}", key[name])
+    if key["core"] >= 14:
+        raise TraceInputError(f"{path}.core exceeds core 13.")
+    return target[1], key["operation"], key["core"], key["element"], key["slice"]
+
+
+def _time_ns(value: Any, path: str) -> int | float:
+    if type(value) is int:
+        _uint(path, value)
+        return value
+    if type(value) is not str or not re.fullmatch("[0-9a-f]{16}", value):
+        raise TraceInputError(f"{path} requires an integer or a binary64 hex string.")
+    ns = float(struct.unpack(">d", bytes.fromhex(value))[0])
+    if not math.isfinite(ns) or ns < 0:
+        raise TraceInputError(f"{path} requires a finite nonnegative time.")
+    return ns
+
+
+def _interval(row: Any, path: str, name: str) -> None:
+    _fields(row, path + ".", (name,))
+    path += "." + name
+    interval = row[name]
+    if type(interval) is not list or len(interval) != 2:
+        raise TraceInputError(f"{path} requires two endpoints.")
+    if name == "samples":
+        for index, value in enumerate(interval):
+            _uint(f"{path}.{index}", value)
+        start, end = interval
+    else:
+        start, end = (_time_ns(value, f"{path}.{i}") for i, value in enumerate(interval))
+    if start >= end:
+        raise TraceInputError(f"{path} requires a nonempty half-open interval.")
+
+
+def _physical(row: Any, path: str) -> None:
+    _fields(
+        row,
+        path + ".",
+        (
+            "emission",
+            "L0",
+            "P",
+            "readout_source",
+            "latency",
+            "cavity_assumptions",
+            "JC_reference",
+            "limitations",
+        ),
+    )
+    _interval(row["L0"], path + ".L0", "samples")
+    _interval(row["P"], path + ".P", "time_ns")
+    _time_ns(row["latency"], path + ".latency")
+    for field in ("readout_source", "cavity_assumptions", "limitations"):
+        _text(f"{path}.{field}", row[field])
+    _text(path + ".JC_reference.content", _content(row["JC_reference"], path + ".JC_reference"))
+
+
+def _segments(rows: Any, path: str, visit: tuple[str, int]) -> set[tuple[Any, ...]]:
+    if type(rows) is not list:
+        raise TraceInputError(f"{path} must be an array.")
+    result = set()
+    for index, row in enumerate(rows):
+        prefix = f"{path}.{index}"
+        if path == "physical":
+            _physical(row, prefix)
+            row = row["emission"]
+            prefix += ".emission"
+        key = row if path == "targets" else _content(row, prefix)
+        label = prefix if path == "targets" else prefix + ".content"
+        segment = _segment(key, label, visit)
+        if segment in result:
+            raise TraceInputError(f"{prefix} repeats an emission.")
+        result.add(segment)
+    return result
+
+
+def read_emissions(
+    record: dict[str, Any], digest: str, source: VisitEvents, targets: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """按已检查的返回与独立提供的受影响实发键检查记录。帧可在后访显现。"""
+    _fields(record, "", ("schema", "emission_link", "physical"))
+    if record["schema"] != "qaiji.trace/2":
+        raise TraceInputError("schema must be qaiji.trace/2.")
+    link = record["emission_link"]
+    _fields(link, "emission_link.", ("extern_return", "emissions", "skip_reason"))
+    if source.call_key is None:
+        raise TraceInputError("emission_link.extern_return missing_link: no return event.")
+    call = _content(link["extern_return"], "emission_link.extern_return")
+    _reference("emission_link.extern_return.content", call, source.call_key)
+    expected = _segments(targets, "targets", source.visit_key)
+    for path, rows in (
+        ("emission_link.emissions", link["emissions"]),
+        ("physical", record["physical"]),
+    ):
+        actual = _segments(rows, path, source.visit_key)
+        if expected != actual:
+            missing, extra = expected - actual, actual - expected
+            if any(a[1:] == b[1:] for a in missing for b in extra):
+                raise TraceInputError(f"{path} wrong_visit: expected {missing!r}, got {extra!r}.")
+            raise TraceInputError(f"{path} missing_link: expected {missing!r}, got {extra!r}.")
+    if not expected:
+        _text("emission_link.skip_reason", link["skip_reason"])
+    elif link["skip_reason"] is not None:
+        raise TraceInputError("emission_link.skip_reason must be null for emitted segments.")
+    if sha256(_canonical_bytes(record)).hexdigest() != digest:
+        raise TraceInputError("digest differs from the emission digest.")
+    return deepcopy(record)

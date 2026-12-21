@@ -1325,10 +1325,330 @@ def _check_events(case):
         assert read().call_key is None
 
 
+_SEGMENT_MISSING = {
+    **{
+        f"C06_{key}": key
+        for key in (
+            "schema",
+            "emission_link",
+            "physical",
+            "emission_link.extern_return",
+            "emission_link.emissions",
+            "emission_link.skip_reason",
+        )
+    },
+    **{
+        f"C07_{key}": f"physical.1.{key}"
+        for key in (
+            "emission",
+            "L0",
+            "P",
+            "readout_source",
+            "latency",
+            "cavity_assumptions",
+            "JC_reference",
+            "limitations",
+            "L0.samples",
+            "P.time_ns",
+        )
+    },
+}
+_LINK = "emission_link.emissions.1"
+_PHYSICAL = "physical.1.emission"
+_RETURN = "emission_link.extern_return"
+_JC = "physical.1.JC_reference"
+for _name, _path in (("link", _LINK), ("physical", _PHYSICAL)):
+    for _key in ("visit", "operation", "core", "element", "slice"):
+        _SEGMENT_MISSING[f"C06_{_name}_{_key}"] = f"{_path}.content.{_key}"
+for _name, _path in (("return", _RETURN), ("early", _LINK), ("late", _PHYSICAL), ("jc", _JC)):
+    for _key in ("content", "sha256"):
+        _SEGMENT_MISSING[f"C15_{_name}_{_key}"] = f"{_path}.{_key}"
+
+_SEGMENT_BAD = {
+    "negative_binary_time": (
+        "physical.1.P.time_ns.0",
+        "bfe0000000000000",
+        "physical.1.P.time_ns.0",
+    ),
+    "extra_link": ("emission_link.emissions", "APPEND", "emission_link.emissions"),
+    "extra_physical": ("physical", "APPEND", "physical"),
+    "C15_return": (
+        "emission_link.extern_return.content",
+        ["甲", 3, "E:2"],
+        "emission_link.extern_return.sha256",
+    ),
+    "C15_early": (
+        "emission_link.emissions.1.content.slice",
+        10,
+        "emission_link.emissions.1.sha256",
+    ),
+    "C15_late": ("physical.1.emission.content.slice", 10, "physical.1.emission.sha256"),
+    "C15_jc": ("physical.1.JC_reference.content", "JC-X", "physical.1.JC_reference.sha256"),
+    "C15_first_link": (
+        "emission_link.emissions.0.sha256",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "emission_link.emissions.0.sha256",
+    ),
+    "C15_first_physical": (
+        "physical.0.emission.sha256",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "physical.0.emission.sha256",
+    ),
+    "C15_first_jc": (
+        "physical.0.JC_reference.sha256",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "physical.0.JC_reference.sha256",
+    ),
+    "samples_missing0": ("physical.1.L0.samples.0", "DELETE", "physical.1.L0.samples"),
+    "samples_negative0": ("physical.1.L0.samples.0", -1, "physical.1.L0.samples.0"),
+    "samples_bool0": ("physical.1.L0.samples.0", True, "physical.1.L0.samples.0"),
+    "samples_missing1": ("physical.1.L0.samples.1", "DELETE", "physical.1.L0.samples"),
+    "samples_negative1": ("physical.1.L0.samples.1", -1, "physical.1.L0.samples.1"),
+    "samples_bool1": ("physical.1.L0.samples.1", True, "physical.1.L0.samples.1"),
+    "samples_empty": ("physical.1.L0.samples", [2, 2], "physical.1.L0.samples"),
+    "samples_reverse": ("physical.1.L0.samples", [3, 2], "physical.1.L0.samples"),
+    "samples_long": ("physical.1.L0.samples", [2, 3, 4], "physical.1.L0.samples"),
+    "samples_type": ("physical.1.L0.samples", {"start": 1, "end": 2}, "physical.1.L0.samples"),
+    "time_missing0": ("physical.1.P.time_ns.0", "DELETE", "physical.1.P.time_ns"),
+    "time_negative0": ("physical.1.P.time_ns.0", -1, "physical.1.P.time_ns.0"),
+    "time_bool0": ("physical.1.P.time_ns.0", True, "physical.1.P.time_ns.0"),
+    "time_missing1": ("physical.1.P.time_ns.1", "DELETE", "physical.1.P.time_ns"),
+    "time_negative1": ("physical.1.P.time_ns.1", -1, "physical.1.P.time_ns.1"),
+    "time_bool1": ("physical.1.P.time_ns.1", True, "physical.1.P.time_ns.1"),
+    "time_empty": ("physical.1.P.time_ns", [2, 2], "physical.1.P.time_ns"),
+    "time_reverse": ("physical.1.P.time_ns", [3, 2], "physical.1.P.time_ns"),
+    "time_long": ("physical.1.P.time_ns", [2, 3, 4], "physical.1.P.time_ns"),
+    "time_type": ("physical.1.P.time_ns", {"start": 1, "end": 2}, "physical.1.P.time_ns"),
+    "segment_other_schema": ("schema", "qaiji.trace/1", "schema"),
+    "segment_no_reason": ("emission_link.skip_reason", "", "emission_link.skip_reason"),
+    "segment_both": ("emission_link.skip_reason", "跳过", "emission_link.skip_reason"),
+    "segment_bad_links": ("emission_link.emissions", {}, "emission_link.emissions"),
+    "segment_bad_physical": ("physical", {}, "physical"),
+    "segment_time_hex": ("physical.1.P.time_ns.0", "00000000000000", "physical.1.P.time_ns.0"),
+    "segment_infinite": ("physical.1.P.time_ns.1", "7ff0000000000000", "physical.1.P.time_ns.1"),
+    "segment_nan": ("physical.1.P.time_ns.1", "7ff8000000000000", "physical.1.P.time_ns.1"),
+    "segment_time_float": ("physical.1.P.time_ns.1", 4.5, "physical.1.P.time_ns.1"),
+    "segment_latency": ("physical.1.latency", -1, "physical.1.latency"),
+    "segment_empty_jc": ("physical.1.JC_reference.content", "", "physical.1.JC_reference.content"),
+    "segment_no_operation": (
+        "emission_link.emissions.1.content.operation",
+        "",
+        "emission_link.emissions.1.content.operation",
+    ),
+    "segment_no_element": (
+        "emission_link.emissions.1.content.element",
+        "",
+        "emission_link.emissions.1.content.element",
+    ),
+    "segment_bad_core": (
+        "emission_link.emissions.1.content.core",
+        14,
+        "emission_link.emissions.1.content.core",
+    ),
+    "segment_negative_core": (
+        "emission_link.emissions.1.content.core",
+        -1,
+        "emission_link.emissions.1.content.core",
+    ),
+    "segment_negative_slice": (
+        "emission_link.emissions.1.content.slice",
+        -1,
+        "emission_link.emissions.1.content.slice",
+    ),
+    "segment_visit_type": (
+        "emission_link.emissions.1.content.visit",
+        "甲",
+        "emission_link.emissions.1.content.visit",
+    ),
+    "segment_visit_length": (
+        "emission_link.emissions.1.content.visit",
+        ["甲"],
+        "emission_link.emissions.1.content.visit",
+    ),
+    "segment_visit_float": (
+        "emission_link.emissions.1.content.visit.1",
+        8.0,
+        "emission_link.emissions.1.content.visit.1",
+    ),
+    "segment_before": (
+        "emission_link.emissions.1.content.visit.1",
+        2,
+        "emission_link.emissions.1.content.visit",
+    ),
+    "segment_foreign": (
+        "emission_link.emissions.1.content.visit.0",
+        "乙",
+        "emission_link.emissions.1.content.visit.0",
+    ),
+    "segment_extra": ("emission_link.extra", 13, "emission_link.extra"),
+    "segment_raw": (
+        "digest",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "digest",
+    ),
+    "empty_readout_source": ("physical.1.readout_source", "", "physical.1.readout_source"),
+    "empty_cavity_assumptions": (
+        "physical.1.cavity_assumptions",
+        "",
+        "physical.1.cavity_assumptions",
+    ),
+    "empty_limitations": ("physical.1.limitations", "", "physical.1.limitations"),
+    "C14": (
+        "emission_link.emissions.1.content.visit.1",
+        3,
+        "emission_link.emissions.1.content.visit",
+    ),
+    "C14_physical": ("physical.1.emission.content.visit.1", 3, "physical.1.emission.content.visit"),
+    "C14_return": (
+        "emission_link.extern_return.content.1",
+        6,
+        "emission_link.extern_return.content",
+    ),
+    "C14_same": ("emission_link.emissions.1.content.visit.1", 6, "emission_link.emissions"),
+    "different_operation": ("physical.1.emission.content.operation", "X:4", "physical"),
+    "missing_target": ("emission_link.emissions.1", "DELETE", "emission_link.emissions"),
+    "no_physical": ("physical.1", "DELETE", "physical"),
+    "duplicate_link": ("emission_link.emissions.1", "DUP", "emission_link.emissions.1"),
+    "duplicate_physical": ("physical.1.emission", "DUP", "physical.1.emission"),
+    "no_call": ("events", "NONE", "emission_link.extern_return"),
+    "wrong_target": ("targets", "DUP", "targets.1"),
+}
+_SEGMENT_CASES = [*_SEGMENT_MISSING, *_SEGMENT_BAD, "delayed", "skip", "same_visit", "endpoint"]
+
+
+def _segment_record(targets):
+    def ref(content):
+        return {"content": content, "sha256": _identity_digest(content)}
+
+    first, second = targets
+    return {
+        "schema": "qaiji.trace/2",
+        "emission_link": {
+            "extern_return": ref(["甲", 3, "E:1"]),
+            "emissions": [ref(first.copy()), ref(second.copy())],
+            "skip_reason": None,
+        },
+        "physical": [
+            dict(
+                emission=ref(first.copy()),
+                L0={"samples": [0, 4]},
+                P={"time_ns": [0, 2]},
+                readout_source="注入",
+                latency=0,
+                cavity_assumptions="稳态",
+                JC_reference=ref("A"),
+                limitations="限制 A",
+            ),
+            dict(
+                emission=ref(second.copy()),
+                L0={"samples": [3, 9]},
+                P={"time_ns": ["3fe0000000000000", "4012000000000000"]},
+                readout_source="adc",
+                latency=3,
+                cavity_assumptions="暗场",
+                JC_reference=ref("B"),
+                limitations="限制 B",
+            ),
+        ],
+    }
+
+
+def _change_segment(record, case, field, value):
+    row = record
+    keys = field.split(".")
+    for name in keys[:-1]:
+        row = row[int(name) if name.isdigit() else name]
+    key = int(keys[-1]) if keys[-1].isdigit() else keys[-1]
+    if value == "DELETE":
+        del row[key]
+    elif value == "APPEND":
+        extra = json.loads(json.dumps(row[key][1]))
+        ref = extra if field == "emission_link.emissions" else extra["emission"]
+        ref["content"]["slice"] = 15
+        ref["sha256"] = _identity_digest(ref["content"])
+        row[key].append(extra)
+    elif value == "DUP":
+        row[key] = row[0] if key == 1 else record["physical"][0]["emission"]
+    else:
+        row[key] = value
+    if ".content" in field and not case.startswith("C15_"):
+        link = record["emission_link"]
+        for ref in [link["extern_return"], *link["emissions"]]:
+            ref["sha256"] = _identity_digest(ref["content"])
+        for item in record["physical"]:
+            for ref in (item["emission"], item["JC_reference"]):
+                ref["sha256"] = _identity_digest(ref["content"])
+
+
+def _check_segments(case):
+    from qaiji.core.trace._events import read_emissions, read_events
+    from qaiji.core.trace._identity import read_identity
+    from qaiji.core.trace.model import TraceInputError
+
+    identity = _trace_record(batch="甲")
+    run = read_identity(identity, _identity_digest(identity)).execution
+    event = _events()
+    first = read_events(event, _identity_digest(event), run)
+    targets = [
+        dict(visit=["甲", 6], operation="E:X", core=13, element="qdrv", slice=7),
+        dict(visit=["甲", 8], operation="S:玩", core=0, element="rdrv", slice=9),
+    ]
+    if case == "same_visit":
+        targets[0]["visit"][1] = 3
+    elif case == "endpoint":
+        targets[1].update(slice=2**64 - 1, visit=["甲", 2**64])
+    record = json.loads(json.dumps(_segment_record(targets)))
+    link = record["emission_link"]
+    if case in ("C14", "C14_physical"):
+        event["visit"].update(ordinal=6, round=2)
+        event["extern_return"]["visit"][1] = event["clock_shift"][0]["call"][1] = 6
+        link["extern_return"]["content"][1] = 6
+        assert event["visit"]["original_block"] == first.record["visit"]["original_block"]
+        assert event["extern_return"]["value"] == first.record["extern_return"]["value"]
+        assert first.visit_key == ("甲", 3)
+    elif case in ("skip", "segment_no_reason"):
+        targets.clear()
+        link.update(emissions=[], skip_reason="条件为零")
+        record["physical"] = []
+    elif case == "no_call":
+        event.update(extern_return=None, clock_shift=[])
+    elif case == "endpoint":
+        record["physical"][1]["L0"]["samples"] = [2**64 - 1, 2**64]
+    source = read_events(event, _identity_digest(event), run)
+
+    def read():
+        digest = "0" * 64 if case == "segment_raw" else _identity_digest(record)
+        return read_emissions(record, digest, source, targets[::-1])
+
+    if case in _SEGMENT_BAD or case in _SEGMENT_MISSING:
+        if case in _SEGMENT_MISSING:
+            field = path = _SEGMENT_MISSING[case]
+            value = "DELETE"
+        else:
+            field, value, path = _SEGMENT_BAD[case]
+        if field == "targets":
+            targets[0] = targets[1]
+        elif field not in ("digest", "events"):
+            _change_segment(record, case, field, value)
+        with pytest.raises(TraceInputError) as caught:
+            read()
+        assert str(caught.value).split()[0] == path
+        if case.startswith("C14") or case in ("segment_before", "segment_foreign"):
+            assert "wrong_visit" in str(caught.value)
+        elif case in ("missing_target", "no_physical", "no_call", "different_operation"):
+            assert "missing_link" in str(caught.value)
+        return
+    expected = json.dumps(record, sort_keys=True)
+    actual = read()
+    record.clear()
+    assert json.dumps(actual, sort_keys=True) == expected
+
+
 @pytest.mark.parametrize(
     "case",
     [
         *_EVENT_CASES,
+        *_SEGMENT_CASES,
         *_MISSING,
         *_INVALID,
         "C09",
@@ -1345,6 +1665,9 @@ def test_oracle_03(case):
     from qaiji.core.trace._identity import partition, read_identity
     from qaiji.core.trace.model import TraceInputError
 
+    if case in _SEGMENT_CASES:
+        _check_segments(case)
+        return
     if case in _EVENT_CASES:
         _check_events(case)
         return
