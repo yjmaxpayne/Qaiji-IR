@@ -3541,3 +3541,60 @@ class TestPublicExports:
                 assert getattr(module, name, None) is getattr(owner, name), name
                 assert not hasattr(qaiji, name), name
                 assert not hasattr(qaiji.core, name), name
+
+
+class TestInstalledPackage:
+    def test_oracle_04(self, tmp_path: Path) -> None:
+        """在独立环境安装 wheel。检查全部 Python 文件和子包的实际导入路径。"""
+        import os
+        import shutil
+        import tomllib
+
+        def digests(package: Path) -> dict[Path, str]:
+            return {
+                path.relative_to(package): sha256(path.read_bytes()).hexdigest()
+                for path in package.rglob("*.py")
+            }
+
+        root = Path(__file__).resolve().parents[2]
+        expected = digests(root / "src/qaiji")
+        tree = tmp_path / "tree"
+        shutil.copytree(root / "src", tree / "src", ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("pyproject.toml", "README.md"):
+            shutil.copy2(root / name, tree / name)
+
+        # 副本没有 Git 标签。沿用源码的版本占位值，避免构建改写预期字节。
+        project = tomllib.loads((tree / "pyproject.toml").read_text(encoding="utf-8"))
+        version = project["tool"]["poetry"]["version"]
+        subprocess.run(
+            ["uv", "build", "--wheel", "--python", sys.executable],
+            cwd=tree,
+            env={**os.environ, "POETRY_DYNAMIC_VERSIONING_BYPASS": version},
+            check=True,
+            timeout=90,
+        )
+        (wheel,) = (tree / "dist").glob("*.whl")
+        env = tmp_path / "env"
+        python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        subprocess.run(
+            ["uv", "venv", "--python", sys.executable, env], cwd=tmp_path, check=True, timeout=30
+        )
+        subprocess.run(
+            ["uv", "pip", "install", "--python", python, wheel],
+            cwd=tmp_path,
+            check=True,
+            timeout=90,
+        )
+        (installed,) = env.glob("**/site-packages/qaiji")
+        assert digests(installed) == expected, "Installed package digest mismatch"
+
+        probe = """
+import json
+from qaiji.core import program, trace, waveform
+print(json.dumps([program.__file__, trace.__file__, waveform.__file__]))
+"""
+        origins = subprocess.check_output(
+            [python, "-I", "-B", "-c", probe], cwd=tmp_path, text=True, timeout=30
+        )
+        for name, origin in zip(("program", "trace", "waveform"), json.loads(origins), strict=True):
+            assert Path(origin).resolve() == installed / "core" / name / "__init__.py"
