@@ -128,6 +128,53 @@ T 层轨迹与保持证书接口
    ``read_certificate`` 检查参照、能力、判定和摘要。读者拒收未知能力。
    ``certificate_status`` 返回 ``pass``、``fail``、``unsupported`` 或 ``undetermined``。
 
+比较两次执行
+^^^^^^^^^^^^
+
+调用方先用 ``load_trace_log_v2`` 分别读验两份日志。
+再为每次执行准备三元组 ``(日志, 实发清单, 跳过键列表)``。
+
+1. ``verify_changes`` 要求两份日志的后端和 ``plan_sha256`` 相同。
+   批次和 ``input_sha256`` 可以不同。
+2. 检查器按访问号和静态调用点逐次配对。
+   每对调用的 ``function_id`` 和 ``result_type`` 须相同。
+   返回值未变的调用也须满足这两项条件。
+3. 调用方从实际发出的段独立取得 ``(段键, 样本字节)``。
+   样本须为原始 ``bytes``。检查器拒收字符串和 ``bytearray``。
+4. 调用方按控制路径和分支选择独立列出全部跳过键。
+   跳过键不得重复，也不得出现在同批实发清单中。
+   检查器无法从实发键推断漏列的跳过键。
+
+调用方先用 ``load_wire`` 读验实际段。再按段类型和 L0 样本区间检查字节数。
+设区间 ``[start, end)`` 含 N 个样本。类型 0 的段体为空。
+类型 1 和类型 2 的段体分别占 8N 和 16N 字节。
+检查器只接收样本字节，无法据此推断段类型。
+下例中空闲段占两个样本位置，段体仍为 ``b""``。
+
+.. doctest::
+
+   >>> from fractions import Fraction
+   >>> from qaiji.core.waveform import ChannelLayout, LayoutRow, WireRecord, dump_wire, load_wire
+   >>> layout = ChannelLayout((LayoutRow(0, 1, 10**9, 0, 0, (0,)),))
+   >>> idle = WireRecord(0, 0, 0, 0, 2)
+   >>> data = dump_wire(layout, (idle,), period_ps=Fraction(2000))
+   >>> segment, = load_wire(data, layout, period_ps=Fraction(2000))
+   >>> start, end = 0, 2
+   >>> assert segment.sample_count == end - start
+   >>> (segment.kind, segment.samples, 8 * segment.kind * (end - start))
+   (0, (), 0)
+
+例如，甲和乙在访问 0 和 3 都调用 ``E:1``。
+甲返回 ``(1, 1)``，乙返回 ``(0, 1)``。乙在访问 1 跳过条件 X。
+如果其他段不变，``verify_changes(before, after)`` 返回
+``{(1, "F:X", 2, "d1", 0)}``。该键依次含访问号、操作、核、元件和片序。
+如果乙只换批次，函数返回空集。
+
+一次改值时，变化集合须等于该调用在两端的实发链接并集。并集不得为空。
+检查器按段的存在性和样本字节判断变化。帧修正可以在后续播放时显现。
+若所有返回都跳过实发，``verify_links`` 接受空路径和两张空表。
+若两张表和路径仍把未发的段链接到调用，检查器报告 ``missing_link``。
+
 自动生成的接口说明
 ------------------
 

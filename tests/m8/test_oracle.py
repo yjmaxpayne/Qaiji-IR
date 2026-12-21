@@ -2742,12 +2742,16 @@ def _link_log(scene, edit):
             dict(visit=["甲", visit], operation=op, core=2, element=el, slice=part)
             for el, part in (("d1", 0), ("d1", 1), ("d2" if edit == "target" else "d0", 0))
         ]
+        if edit == "skip":
+            keys = []
         targets.append(keys)
         physical = []
         for key, samples, times in zip(
             keys,
-            ([0, 4], [4, 9], [10, 13]),
-            ([2006, 2010], [2010, 2015], [2022, 2026 if edit == "physical" else 2025]),
+            () if not keys else ([0, 4], [4, 9], [10, 13]),
+            ()
+            if not keys
+            else ([2006, 2010], [2010, 2015], [2022, 2026 if edit == "physical" else 2025]),
             strict=True,
         ):
             row = _segment_record(keys[:2])["physical"][0]
@@ -2756,7 +2760,7 @@ def _link_log(scene, edit):
         link = dict(
             extern_return=_log_ref(["甲", call, site]),
             emissions=[_log_ref(key) for key in keys],
-            skip_reason=None,
+            skip_reason=None if keys else "未选中",
         )
         emissions.append(dict(schema="qaiji.trace/2", emission_link=link, physical=physical))
     record = dict(schema="qaiji.trace/2", identity=identity, events=events, emissions=emissions)
@@ -3065,6 +3069,10 @@ def _wave_log(batch, values, bit, edit):
     from qaiji.core.trace._trace_log import load_trace_log_v2
 
     identity = _trace_record(batch, "vppu" if edit == "other" else "rtl", terminal="returned")
+    if edit == "plan":
+        identity["compilation"]["plan"] = identity["execution"]["plan_sha256"] = "8" * 64
+    if edit == "input":
+        identity["execution"]["input_sha256"] = "9" * 64
     events, records, targets = [], [], []
     for ordinal, value in zip((0, 3), values, strict=True):
         site = "E:2" if edit == "site" and ordinal else "E:1"
@@ -3074,6 +3082,10 @@ def _wave_log(batch, values, bit, edit):
         result.update(visit=[batch, ordinal], call_site=site, value=value, return_cycle=4)
         if bit:
             result.update(result_type="bit", function_id=129)
+        if edit in (f"function_id.{ordinal}", "function_id.all"):
+            result["function_id"] = 130
+        if edit in (f"result_type.{ordinal}", "result_type.all"):
+            result["result_type"] = "fixed(8,0,signed)"
         event["clock_shift"] = []
         play = _events()
         play["visit"].update(batch=batch, ordinal=ordinal + 1, original_block="F")
@@ -3143,6 +3155,108 @@ def _wave_run(batch, values, bit, edit):
     if edit == "foreign":
         sent[-1][0]["visit"][0] = "甲"
     return _wave_log(batch, values, bit, edit), sent, skipped
+
+
+class TestSkippedLinks:
+    @pytest.mark.parametrize("case", ["empty", "missing", "bad"])
+    def test_oracle_04(self, case):
+        from qaiji.core.trace import TraceInputError, verify_links
+
+        log = _link_log("phase", "skip")
+        link = log["emissions"][0]["emission_link"]
+        assert link["extern_return"]["content"] == ["甲", 0, "E:1"]
+        assert link["skip_reason"] == "未选中"
+        assert link["emissions"] == log["emissions"][0]["physical"] == []
+        if case == "empty":
+            assert verify_links(log, anchors=[], forward=[], reverse=[]) is None
+            return
+        anchors = _link_paths("phase")
+        forward = _link_rows("phase", "forward")
+        reverse = _link_rows("phase", "reverse")
+        reason = "missing_link extern_return {('甲', 0, 'E:1')}."
+        if case == "bad":
+            del forward[0]["links"]
+            reason = "Invalid link record: 'links'"
+        with pytest.raises((TraceInputError, KeyError)) as caught:
+            verify_links(log, anchors=anchors, forward=forward, reverse=reverse)
+        assert type(caught.value) is TraceInputError
+        assert str(caught.value) == reason
+
+
+class TestRunPairing:
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "plan",
+            "input",
+            "function_id.0",
+            "function_id.3",
+            "function_id.all",
+            "result_type.0",
+            "result_type.3",
+            "result_type.all",
+            "sample",
+            "buffer",
+            "repeat",
+            "idle",
+        ],
+    )
+    def test_oracle_04(self, case):
+        from qaiji.core.trace import TraceInputError, verify_changes
+
+        before = _wave_run("甲", (1, 1), True, "")
+        after = _wave_run("乙", (0, 1), True, case)
+        field, _, target = case.partition(".")
+        for run, batch, values in ((before, "甲", (1, 1)), (after, "乙", (0, 1))):
+            identity = run[0]["identity"]
+            execution = identity["execution"]
+            assert execution["backend"] == "rtl"
+            assert execution["batch"] == batch
+            plan = "8" if batch == "乙" and case == "plan" else "6"
+            assert identity["compilation"]["plan"] == execution["plan_sha256"] == plan * 64
+            assert (
+                execution["input_sha256"]
+                == ("9" if batch == "乙" and case == "input" else "7") * 64
+            )
+            for event, ordinal, value in zip(run[0]["events"][::2], (0, 3), values, strict=True):
+                result = event["extern_return"]
+                assert result["visit"] == [batch, ordinal]
+                assert result["call_site"] == "E:1"
+                assert result["value"] == value
+                edited = batch == "乙" and target in (str(ordinal), "all")
+                assert result["function_id"] == (130 if edited and field == "function_id" else 129)
+                kind = "fixed(8,0,signed)" if edited and field == "result_type" else "bit"
+                assert result["result_type"] == kind
+            if case == "idle":
+                idle, _ = run[1][-2]
+                assert idle["operation"] == "F:Idle"
+                run[1][-2] = idle, b""
+        if case in ("input", "idle"):
+            assert verify_changes(before, after) == {(1, "F:X", 2, "d1", 0)}
+            return
+        if case == "sample":
+            key, data = before[1][0]
+            assert (key["operation"], data) == ("F:X", b"X")
+            before[1][0] = key, "X"
+            reason = "sample_bytes"
+        elif case == "buffer":
+            key, data = after[1][-1]
+            after[1][-1] = key, bytearray(data)
+            reason = "sample_bytes"
+        elif case == "repeat":
+            assert after[2] == [_wave_key("乙", (1, "F:X", 2, "d1", 0))]
+            after[2].append(dict(after[2][0]))
+            reason = "duplicate_skip"
+        else:
+            reason = "plan_sha256" if case == "plan" else field
+        with pytest.raises(TraceInputError) as caught:
+            verify_changes(before, after)
+        message = str(caught.value)
+        assert reason in message
+        if target:
+            assert repr((3 if target == "3" else 0, "E:1")) in message
+        if case in ("sample", "buffer", "repeat"):
+            assert ("甲" if case == "sample" else "乙") in message
 
 
 class TestEmissionChanges:

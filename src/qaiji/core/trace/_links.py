@@ -189,7 +189,7 @@ _Call = tuple[int, str]
 
 def _observations(
     run: _Run,
-) -> tuple[dict[_Call, int], dict[_Call, set[_Segment]], dict[_Segment, bytes]]:
+) -> tuple[dict[_Call, _Record], dict[_Call, set[_Segment]], dict[_Segment, bytes]]:
     from qaiji.core.trace._events import _segment
 
     log, sent, skipped = run
@@ -199,20 +199,26 @@ def _observations(
         point = _segment(key, "sent", (batch, 0))
         if point in samples:
             raise TraceInputError(f"duplicate_emission {point!r} in {batch!r}.")
+        if type(data) is not bytes:
+            raise TraceInputError(f"sample_bytes for {point!r} in {batch!r} must be bytes.")
         samples[point] = data
+    seen = set()
     for key in skipped:
         point = _segment(key, "skipped", (batch, 0))
         if point in samples:
             raise TraceInputError(f"skipped_emission {point!r} in {batch!r}.")
+        if point in seen:
+            raise TraceInputError(f"duplicate_skip {point!r} in {batch!r}.")
+        seen.add(point)
 
-    values = {}
+    returns = {}
     links = {}
     results = (e["extern_return"] for e in log["events"] if e["extern_return"] is not None)
     for result, row in zip(results, log["emissions"], strict=True):
         call = result["visit"][1], result["call_site"]
-        if call in values:
+        if call in returns:
             raise TraceInputError(f"duplicate_return {call!r} in {batch!r}.")
-        values[call] = result["value"]
+        returns[call] = result
         targets = {
             _segment(ref["content"], "linked", (batch, call[0]))
             for ref in row["emission_link"]["emissions"]
@@ -220,14 +226,17 @@ def _observations(
         if targets - samples.keys():
             raise TraceInputError(f"missing_emission {targets - samples.keys()!r} in {batch!r}.")
         links[call] = targets
-    return values, links, samples
+    return returns, links, samples
 
 
 def verify_changes(before: _Run, after: _Run) -> set[_Segment]:
     """按共同访问号和静态点检查一次改值。仅换批次时返回空集。
 
     每次执行提供已读验的日志、独立实发清单和控制路径上跳过的段键。
-    实发清单逐项给出段键和样本字节。日志读者已检查跳过原因和返回引用。
+    两次执行须使用同一后端和计划。输入摘要可以不同。
+    每对调用的函数号和返回类型须相同。检查范围含返回值未变的调用。
+    调用方按实际段类型与样本区间检查原始字节数。空闲段的段体为 ``b""``。
+    调用方按控制路径独立列出全部跳过键。每个键只列一次。
 
     Args:
         before: 改值前的日志、实发清单和跳过键列表。
@@ -237,18 +246,28 @@ def verify_changes(before: _Run, after: _Run) -> set[_Segment]:
         存在性或样本字节变化的段键集合。
 
     Raises:
-        TraceInputError: 调用无法配对、改值超过一次或实发变化与链接不符。
+        TraceInputError: 执行或调用无法配对、清单无效、改值超过一次或实发变化与链接不符。
     """
     _compare(
         "backend",
         before[0]["identity"]["execution"]["backend"],
         after[0]["identity"]["execution"]["backend"],
     )
+    _compare(
+        "plan_sha256",
+        after[0]["identity"]["execution"]["plan_sha256"],
+        before[0]["identity"]["execution"]["plan_sha256"],
+    )
     left, first, a = _observations(before)
     right, second, b = _observations(after)
     if left.keys() != right.keys():
         raise TraceInputError(f"wrong_visit calls differ: {left.keys() ^ right.keys()!r}.")
-    changed = {call for call in left.keys() & right.keys() if left[call] != right[call]}
+    changed = set()
+    for call in sorted(left.keys() & right.keys()):
+        for field in ("function_id", "result_type"):
+            _compare(f"{field} for {call!r}", right[call][field], left[call][field])
+        if left[call]["value"] != right[call]["value"]:
+            changed.add(call)
     if len(changed) > 1:
         raise TraceInputError(f"multiple_returns {changed!r}.")
     expected: set[_Segment] = set()
