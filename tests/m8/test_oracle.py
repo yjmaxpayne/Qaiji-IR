@@ -3781,3 +3781,93 @@ print(json.dumps([program.__file__, trace.__file__, waveform.__file__]))
         )
         for name, origin in zip(("program", "trace", "waveform"), json.loads(origins), strict=True):
             assert Path(origin).resolve() == installed / "core" / name / "__init__.py"
+
+
+class TestTraceLogInputs:
+    @pytest.mark.parametrize(
+        ("case", "expected"),
+        [
+            pytest.param(f"{side}.{name}", message, id=f"{side}.{name}")
+            for name, sides, message in (
+                ("subtype", "d", "document keys must be strings."),
+                ("integer", "d", "document keys must be strings."),
+                ("event_digests", "dl", "event_digests must contain 3 entries."),
+                ("emission_digests", "dl", "emission_digests must contain 2 entries."),
+                ("targets", "dl", "targets must contain 2 entries."),
+                ("bad_emissions", "dl", "emissions must be an array."),
+            )
+            for side in sides
+        ],
+    )
+    def test_oracle_03(self, case, expected):
+        from qaiji.core.trace import TraceInputError, dump_trace_log_v2, load_trace_log_v2
+
+        class Label(str):
+            pass
+
+        side, field = case.split(".")
+        record, targets = _log_document("base")
+        evidence = dict(
+            identity_digest=_identity_digest(record["identity"]),
+            event_digests=[_identity_digest(item) for item in record["events"]],
+            emission_digests=[_identity_digest(item) for item in record["emissions"]],
+            targets=targets,
+        )
+        fields = ("event_digests", "emission_digests", "targets")
+        assert [len(evidence[key]) for key in fields] == [3, 2, 2]
+        if field == "subtype":
+            record = {Label(k) if k == "schema" else k: v for k, v in record.items()}
+            assert any(type(k) is Label for k in record)
+        elif field == "integer":
+            record[7] = False
+        elif field == "bad_emissions":
+            record["emissions"] = {}
+            evidence["emission_digests"] = []
+        else:
+            assert type(evidence[field]) is list
+            evidence[field] = tuple(evidence[field])
+
+        actual = None
+        try:
+            if side == "d":
+                dump_trace_log_v2(record, **evidence)
+            else:
+                load_trace_log_v2(_wire_bytes(record), **evidence)
+        except TraceInputError as exc:
+            actual = str(exc)
+        assert actual == expected
+
+
+class TestEvidenceInputs:
+    @pytest.mark.parametrize(
+        ("case", "expected"),
+        [
+            pytest.param("empty", "catalog must contain evidence.", id="empty"),
+            pytest.param(
+                "badjson", "samples.S2/oracle.input must contain JSON data.", id="badjson"
+            ),
+            pytest.param(
+                "leaf",
+                "index.by_requirement.fr.FR-38 must list string references.",
+                id="leaf",
+            ),
+        ],
+    )
+    def test_oracle_04(self, case, expected):
+        from qaiji.core.trace import TraceInputError, verify_evidence
+
+        manifest, seal = _evidence_fixture()
+        assert verify_evidence(manifest, seal) == _EVIDENCE_ROOT
+        if case == "empty":
+            seal["catalog"].clear()
+        elif case == "badjson":
+            manifest["samples"]["S2/oracle"]["input"] = set()
+        else:
+            manifest["index"]["by_requirement"]["fr"]["FR-38"] = [0]
+
+        actual = None
+        try:
+            verify_evidence(manifest, seal)
+        except TraceInputError as exc:
+            actual = str(exc)
+        assert actual == expected
