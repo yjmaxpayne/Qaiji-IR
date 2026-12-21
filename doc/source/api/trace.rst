@@ -111,8 +111,31 @@ T 层轨迹与保持证书接口
 否则返回 ``UP_TO_PHASE``。参数不是 ``NativeValidationReport`` 时抛出 ``TraceInputError``。
 该函数从 ``qaiji.core.native`` 导入，接口说明见 :doc:`native`。
 
+轨迹 2 与证书 2.0
+------------------
+
+本节介绍新版字典接口。上文的值类型和读写入口保留原有版本限制。
+
+1. ``dump_trace_log_v2`` 和 ``load_trace_log_v2`` 读写 ``qaiji.trace/2``。
+   调用方须独立提供身份、访问和实发记录的摘要。
+   每次返回还需要对应的实发键列表。
+2. ``read_identity`` 分开编译与执行身份。``partition`` 按批次和后端分组。
+   ``read_events`` 检查访问与调用。``read_emissions`` 检查返回影响的实发键。
+3. ``verify_links`` 检查双向引用。``verify_changes`` 按共同访问和静态点比较两次执行。
+   ``verify_evidence`` 用独立封存的目录检查样例与需求索引。
+4. ``dump_certificate_v2`` 和 ``load_certificate_v2`` 读写
+   ``qaiji.t.preservation_certificate/2.0``。
+   ``read_certificate`` 检查参照、能力、判定和摘要。读者拒收未知能力。
+   ``certificate_status`` 返回 ``pass``、``fail``、``unsupported`` 或 ``undetermined``。
+
 自动生成的接口说明
 ------------------
+
+.. autodata:: qaiji.core.trace.CERTIFICATE_SCHEMA
+
+.. autodata:: qaiji.core.trace.TOLERANCES_SCHEMA
+
+.. autodata:: qaiji.core.trace.TRACE_LOG_SCHEMA
 
 .. automodule:: qaiji.core.trace
    :members:

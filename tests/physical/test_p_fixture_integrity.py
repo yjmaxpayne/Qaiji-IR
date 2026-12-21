@@ -17,6 +17,7 @@ from factories import (
     LOOP_ERROR_PUBLIC_NAMES,
     LOOP_PUBLIC_NAMES,
     LOOPED_CODEC_PUBLIC_NAMES,
+    PROGRAM_GRAPH_PUBLIC_NAMES,
     PROGRAM_V1_PUBLIC_NAMES,
     REGION_PUBLIC_NAMES,
 )
@@ -332,7 +333,7 @@ def test_p_legacy_baseline_is_explicit() -> None:
             "qaiji.codec": LOOPED_CODEC_PUBLIC_NAMES,
             "qaiji.core": LOOP_PUBLIC_NAMES | {"ClassicalAssign", "ClassicalVar", "FprocRegister"},
             "qaiji.core.native": {"ClassicalAssignment"},
-            "qaiji.core.program": PROGRAM_V1_PUBLIC_NAMES,
+            "qaiji.core.program": PROGRAM_V1_PUBLIC_NAMES | PROGRAM_GRAPH_PUBLIC_NAMES,
             "qaiji.core.semantics": REGION_PUBLIC_NAMES,
         }.get(module_name, frozenset())
         _require(set(exported) == set(expected) | additions, f"legacy.public_exports.{module_name}")

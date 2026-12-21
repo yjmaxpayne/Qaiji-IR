@@ -114,7 +114,19 @@ def _index(manifest: dict[str, Any], catalog: dict[str, Any]) -> None:
 
 
 def verify_evidence(manifest: dict[str, Any], seal: dict[str, Any]) -> str:
-    """逐项检查清单。调用者须提供独立封存的可信目录、批次头和根摘要。"""
+    """逐项检查清单。调用者须提供独立封存的可信目录、批次头和根摘要。
+
+    Args:
+        manifest: 样例与需求索引清单。
+        seal: 可信记录。含 header、catalog 和 root。
+
+    Returns:
+        清单的根摘要。
+
+    Raises:
+        TraceInputError: 目录为空或清单与封存依据不符。
+        KeyError: 封存记录缺少必需的键。
+    """
     _header(manifest, seal["header"])
     catalog = seal["catalog"]
     if not catalog:

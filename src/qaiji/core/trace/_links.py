@@ -159,6 +159,15 @@ def verify_links(
     正向表从原位置指向 P 层。反向表从实发键指向原位置。
     两张表分别提供带摘要的引用。返回可在实发前的访问发生。
 
+    Args:
+        log: 已检查的日志。
+        anchors: 按实发键独立构造的路径。
+        forward: 正向引用表。
+        reverse: 反向引用表。
+
+    Returns:
+        检查通过时返回 None。
+
     Raises:
         TraceInputError: 引用、原边、返回时序或实发记录与路径不符。
     """
@@ -219,6 +228,13 @@ def verify_changes(before: _Run, after: _Run) -> set[_Segment]:
 
     每次执行提供已读验的日志、独立实发清单和控制路径上跳过的段键。
     实发清单逐项给出段键和样本字节。日志读者已检查跳过原因和返回引用。
+
+    Args:
+        before: 改值前的日志、实发清单和跳过键列表。
+        after: 改值后按相同顺序提供的三项记录。
+
+    Returns:
+        存在性或样本字节变化的段键集合。
 
     Raises:
         TraceInputError: 调用无法配对、改值超过一次或实发变化与链接不符。

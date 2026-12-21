@@ -152,7 +152,19 @@ def _shifts(rows: list[dict[str, Any]], call: tuple[str, int, str], result: dict
 
 
 def read_events(record: dict[str, Any], digest: str, execution: Execution) -> VisitEvents:
-    """检查访问与调用引用。按绝对拍差检查各核记录。"""
+    """检查访问与调用引用。按绝对拍差检查各核记录。
+
+    Args:
+        record: 访问、返回和时钟修正字典。
+        digest: 访问记录的预期摘要。
+        execution: 这次访问所属的执行记录。
+
+    Returns:
+        访问键、可选调用键和记录副本。
+
+    Raises:
+        TraceInputError: 访问字段、调用引用、修正或摘要无效。
+    """
     _fields(record, "", ("schema", "visit", "extern_return", "clock_shift"))
     if record["schema"] != "qaiji.trace/2":
         raise TraceInputError("schema must be qaiji.trace/2.")
@@ -272,7 +284,20 @@ def _segments(rows: Any, path: str, visit: tuple[str, int]) -> set[tuple[Any, ..
 def read_emissions(
     record: dict[str, Any], digest: str, source: VisitEvents, targets: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """按已检查的返回与独立提供的受影响实发键检查记录。帧可在后访显现。"""
+    """按已检查的返回与独立提供的受影响实发键检查记录。帧可在后访显现。
+
+    Args:
+        record: 实发链接和物理记录字典。
+        digest: 实发记录的预期摘要。
+        source: 含返回事件的访问记录。
+        targets: 独立提供的受影响实发键列表。
+
+    Returns:
+        通过检查的实发记录副本。
+
+    Raises:
+        TraceInputError: 返回、实发键、物理记录、跳过原因或摘要无效。
+    """
     _fields(record, "", ("schema", "emission_link", "physical"))
     if record["schema"] != "qaiji.trace/2":
         raise TraceInputError("schema must be qaiji.trace/2.")

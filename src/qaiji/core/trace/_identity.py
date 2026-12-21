@@ -38,6 +38,8 @@ class Execution(NamedTuple):
 
 
 class TraceIdentity(NamedTuple):
+    """将编译记录与使用同一计划的执行记录配对。"""
+
     compilation: Compilation
     execution: Execution
 
@@ -96,7 +98,18 @@ def _execution(row: dict[str, Any], plan: str) -> Execution:
 
 
 def read_identity(record: dict[str, Any], digest: str) -> TraceIdentity:
-    """检查身份记录的摘要。步骤来自实调记录。"""
+    """检查身份记录的摘要。步骤来自实调记录。
+
+    Args:
+        record: 含编译与执行字段的身份字典。
+        digest: 独立提供的身份记录摘要。
+
+    Returns:
+        共享计划摘要的编译记录与执行记录。
+
+    Raises:
+        TraceInputError: 身份字段、计划引用或摘要无效。
+    """
     _fields(record, "", ("schema", "compilation", "execution"))
     if record["schema"] != "qaiji.trace/2":
         raise TraceInputError("schema must be qaiji.trace/2.")
@@ -108,7 +121,17 @@ def read_identity(record: dict[str, Any], digest: str) -> TraceIdentity:
 
 
 def partition(records: Iterable[TraceIdentity]) -> dict[tuple[str, str], list[TraceIdentity]]:
-    """按批次和后端分组。保留每组内的输入顺序。"""
+    """按批次和后端分组。保留每组内的输入顺序。
+
+    Args:
+        records: 依次读取的身份记录。
+
+    Returns:
+        以批次和后端为键的身份列表。
+
+    Raises:
+        AttributeError: 输入项缺少执行记录或分组字段。
+    """
     groups: dict[tuple[str, str], list[TraceIdentity]] = {}
     for record in records:
         run = record.execution

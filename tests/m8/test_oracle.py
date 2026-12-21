@@ -3450,3 +3450,94 @@ class TestEvidenceManifest:
         with pytest.raises(TraceInputError) as caught:
             verify_evidence(manifest, seal)
         assert str(caught.value).split()[0] == first
+
+
+class TestPublicExports:
+    """按旧清单和各定义模块的约定检查公开名称。"""
+
+    @pytest.mark.parametrize(
+        ("package", "legacy", "sources"),
+        [
+            (
+                "program",
+                (
+                    "PROGRAM_SCHEMA_VERSION ExperimentMetadata ProgramCall ProgramIR "
+                    "ProgramIRV1 ProgramIf ProgramValidationError QuantumInvocation "
+                    "ResultOutput compute_kernel_ref dump_program load_program "
+                    "validate_program"
+                ).split(),
+                {
+                    "cfg": "CFG_VERSION GraphError Region Block Edge ControlFlowGraph".split(),
+                    "graph_codec": (
+                        "dump_graph load_graph canonical_graph canonical_bytes semantic_id "
+                        "SourceLink GraphIndex index_graph"
+                    ).split(),
+                    "origin": "index_program".split(),
+                    "flow": "check_values reaching_definitions".split(),
+                    "call": "ExternCall FunctionSpec BoundCall bind_calls".split(),
+                },
+            ),
+            (
+                "trace",
+                (
+                    "CERTIFICATE_SCHEMA TOLERANCES_SCHEMA TRACE_LOG_SCHEMA Assumptions "
+                    "Comparison Exclusion PreservationCertificate ResultLatency "
+                    "SymbolicLevel ToleranceEntry ToleranceSource ToleranceTable TraceEvent "
+                    "TraceInputError TraceLog TraceSource check_certificate "
+                    "dump_certificate dump_integer_sequence dump_tolerances dump_trace_log "
+                    "load_certificate load_tolerances load_trace_log numerical_verdict_of "
+                    "sequence_delta verify_declared_limits"
+                ).split(),
+                {
+                    "_identity": "Compilation Execution TraceIdentity read_identity partition".split(),
+                    "_events": "VisitEvents read_events read_emissions".split(),
+                    "_certificate": (
+                        "read_certificate certificate_status dump_certificate_v2 "
+                        "load_certificate_v2"
+                    ).split(),
+                    "_trace_log": "dump_trace_log_v2 load_trace_log_v2".split(),
+                    "_links": "verify_links verify_changes".split(),
+                    "_evidence": "verify_evidence".split(),
+                },
+            ),
+            (
+                "waveform",
+                (
+                    "WAVEFORM_SCHEMA Channel Segment TransformRecord WaveformContractError "
+                    "WaveformDiagnostic WaveformIR dump_waveform load_waveform sample_count "
+                    "sample_digests sample_envelope sample_play waveform_id"
+                ).split(),
+                {
+                    "layout": (
+                        "LayoutError LayoutRow ChannelLayout dump_layout layout_digest "
+                        "load_layout PortGrid LayoutBinding"
+                    ).split(),
+                    "wire": (
+                        "WireError WireRecord dump_wire load_wire MigratedSegment migrate_segment"
+                    ).split(),
+                    "replay": "ReplayError dump_replay load_replay load_stream verify_replay".split(),
+                },
+            ),
+        ],
+        ids=["program", "trace", "waveform"],
+    )
+    def test_oracle_04(self, package, legacy, sources):
+        from importlib import import_module
+
+        import qaiji
+        import qaiji.core
+
+        module = import_module(f"qaiji.core.{package}")
+        added = {name for names in sources.values() for name in names}
+        exported = module.__all__
+        assert set(exported) == set(legacy) | added
+        assert len(exported) == len(set(exported))
+        if package == "waveform":
+            assert [name for name in exported if name in legacy] == legacy
+
+        for source, names in sources.items():
+            owner = import_module(f"{module.__name__}.{source}")
+            for name in names:
+                assert getattr(module, name, None) is getattr(owner, name), name
+                assert not hasattr(qaiji, name), name
+                assert not hasattr(qaiji.core, name), name

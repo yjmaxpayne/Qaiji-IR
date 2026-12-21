@@ -102,6 +102,59 @@ v0 缺少权威控制树，不能认证该深度不变量。
 
 .. autofunction:: qaiji.core.program.load_program
 
+控制流图与静态调用
+------------------
+
+``ControlFlowGraph`` 保存原始块、边和区域。图版本为 ``qaiji.cfg/1``。
+``dump_graph`` 保留原始标识和声明顺序。``load_graph`` 从文档恢复原图。
+``canonical_graph`` 生成规范投影。``semantic_id`` 对规范字节计算摘要。
+``index_graph`` 在规范编号与原始标识之间生成索引。
+``index_program`` 还检查 L4 载荷和来源。
+``check_values`` 和 ``reaching_definitions`` 检查变量与形参。
+``bind_calls`` 按静态调用点匹配函数声明。调用方另行检查动态测量代次。
+
+.. autodata:: qaiji.core.program.CFG_VERSION
+
+.. autoclass:: qaiji.core.program.GraphError
+
+.. autoclass:: qaiji.core.program.Region
+
+.. autoclass:: qaiji.core.program.Block
+
+.. autoclass:: qaiji.core.program.Edge
+
+.. autoclass:: qaiji.core.program.ControlFlowGraph
+
+.. autofunction:: qaiji.core.program.dump_graph
+
+.. autofunction:: qaiji.core.program.load_graph
+
+.. autofunction:: qaiji.core.program.canonical_graph
+
+.. autofunction:: qaiji.core.program.canonical_bytes
+
+.. autofunction:: qaiji.core.program.semantic_id
+
+.. autoclass:: qaiji.core.program.SourceLink
+
+.. autoclass:: qaiji.core.program.GraphIndex
+
+.. autofunction:: qaiji.core.program.index_graph
+
+.. autofunction:: qaiji.core.program.index_program
+
+.. autofunction:: qaiji.core.program.check_values
+
+.. autofunction:: qaiji.core.program.reaching_definitions
+
+.. autoclass:: qaiji.core.program.ExternCall
+
+.. autoclass:: qaiji.core.program.FunctionSpec
+
+.. autoclass:: qaiji.core.program.BoundCall
+
+.. autofunction:: qaiji.core.program.bind_calls
+
 不变量输入绑定
 --------------
 

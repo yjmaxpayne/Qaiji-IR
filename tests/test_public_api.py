@@ -17,6 +17,7 @@ import qaiji.core.trace as trace
 from factories import (
     LOOP_PUBLIC_NAMES,
     LOOPED_CODEC_PUBLIC_NAMES,
+    PROGRAM_GRAPH_PUBLIC_NAMES,
     PROGRAM_V1_PUBLIC_NAMES,
     REGION_PUBLIC_NAMES,
 )
@@ -99,16 +100,20 @@ SEMANTICS_PUBLIC_NAMES = REGION_PUBLIC_NAMES | {
     "freeze_summary",
 }
 
-PROGRAM_PUBLIC_NAMES = PROGRAM_V1_PUBLIC_NAMES | {
-    "PROGRAM_SCHEMA_VERSION",
-    "ExperimentMetadata",
-    "ProgramIR",
-    "ProgramValidationError",
-    "QuantumInvocation",
-    "ResultOutput",
-    "compute_kernel_ref",
-    "validate_program",
-}
+PROGRAM_PUBLIC_NAMES = (
+    PROGRAM_GRAPH_PUBLIC_NAMES
+    | PROGRAM_V1_PUBLIC_NAMES
+    | {
+        "PROGRAM_SCHEMA_VERSION",
+        "ExperimentMetadata",
+        "ProgramIR",
+        "ProgramValidationError",
+        "QuantumInvocation",
+        "ResultOutput",
+        "compute_kernel_ref",
+        "validate_program",
+    }
+)
 
 TRACE_PUBLIC_NAMES = {
     "CERTIFICATE_SCHEMA",
@@ -138,6 +143,23 @@ TRACE_PUBLIC_NAMES = {
     "numerical_verdict_of",
     "sequence_delta",
     "verify_declared_limits",
+    "Compilation",
+    "Execution",
+    "TraceIdentity",
+    "read_identity",
+    "partition",
+    "VisitEvents",
+    "read_events",
+    "read_emissions",
+    "read_certificate",
+    "certificate_status",
+    "dump_certificate_v2",
+    "load_certificate_v2",
+    "dump_trace_log_v2",
+    "load_trace_log_v2",
+    "verify_links",
+    "verify_changes",
+    "verify_evidence",
 }
 
 

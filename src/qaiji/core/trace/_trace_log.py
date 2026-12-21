@@ -90,6 +90,16 @@ def dump_trace_log_v2(
 ) -> bytes:
     """按外部摘要和每次返回的目标检查日志。返回规范 UTF-8 字节。
 
+    Args:
+        record: 日志字典。
+        identity_digest: 预期的身份摘要。
+        event_digests: 按访问顺序给出的记录摘要。
+        emission_digests: 实发记录的预期摘要列表。
+        targets: 每次返回影响的实发键列表。
+
+    Returns:
+        日志的规范 UTF-8 字节串。
+
     Raises:
         TraceInputError: 日志格式无效，或日志与外部依据不符。
     """
@@ -106,6 +116,16 @@ def load_trace_log_v2(
     targets: list[list[dict[str, Any]]],
 ) -> dict[str, Any]:
     """读取 UTF-8 字节。返回按外部摘要和每次返回的目标检查的日志。
+
+    Args:
+        data: 日志的 UTF-8 字节串。
+        identity_digest: 预期的身份摘要。
+        event_digests: 按访问顺序给出的记录摘要。
+        emission_digests: 实发记录的预期摘要列表。
+        targets: 每次返回影响的实发键列表。
+
+    Returns:
+        通过检查的日志字典。
 
     Raises:
         TraceInputError: 文档格式无效，或日志与外部依据不符。

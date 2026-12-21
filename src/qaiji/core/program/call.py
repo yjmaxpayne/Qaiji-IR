@@ -170,6 +170,9 @@ def bind_calls(
         sites: 原块标识和操作下标对应的静态调用点名。
         schema: 调用接口版本。
 
+    Returns:
+        每个静态调用点及其匹配的函数声明。
+
     Raises:
         GraphError: 函数声明、静态调用或调用点有误。
     """

@@ -50,7 +50,22 @@ def read_certificate(
     known: Set[str],
     expected_status: str,
 ) -> dict[str, Any]:
-    """按外部参照、能力和判定检查记录。返回独立副本。"""
+    """按外部参照、能力和判定检查记录。返回独立副本。
+
+    Args:
+        record: 2.0 证书字典。
+        digest: 证书的预期摘要。
+        reference: 独立提供的参照记录。
+        required: 本次要求的能力集。
+        known: 读者识别的能力集。
+        expected_status: 独立判定的状态。
+
+    Returns:
+        通过检查的证书副本。
+
+    Raises:
+        TraceInputError: 字段、能力、参照、状态或摘要无效。
+    """
     _fields(record, "", _FIELDS)
     _capabilities(record["capabilities"], required, known)
     if record["schema"] != "qaiji.t.preservation_certificate/2.0":
@@ -89,7 +104,26 @@ def certificate_status(
     expected_controls: Mapping[str, str],
     controls: Mapping[str, tuple[bool, str | None]],
 ) -> str:
-    """优先报告承诺内的失败。缺输入的样例不能通过。"""
+    """优先报告承诺内的失败。缺输入的样例不能通过。
+
+    Args:
+        in_scope: 样例是否在承诺范围内。
+        diagnostic: 范围外样例的诊断。
+        version: 证书版本。
+        terminal_state: 执行终态。
+        results: 各项检查的状态。
+        parameters: 参数表。缺失时传 None。
+        measurements: 测量序列。缺失时传 None。
+        reference: 参照标识。
+        expected_controls: 每项对照预期的首差。
+        controls: 每项对照是否命中及实际首差。
+
+    Returns:
+        pass、fail、unsupported 或 undetermined。
+
+    Raises:
+        TraceInputError: 范围外样例缺少有效诊断。
+    """
     if not in_scope:
         _text("diagnostic", diagnostic)
         return "unsupported"
@@ -164,6 +198,17 @@ def dump_certificate_v2(
 ) -> bytes:
     """按外部依据检查证书 2.0。返回规范 UTF-8 字节。
 
+    Args:
+        record: 2.0 证书字典。
+        digest: 证书的预期摘要。
+        reference: 独立提供的参照记录。
+        required: 本次要求的能力集。
+        known: 读者识别的能力集。
+        expected_status: 独立判定的状态。
+
+    Returns:
+        证书的规范 UTF-8 字节串。
+
     Raises:
         TraceInputError: 证书编码无效，或证书与外部依据不符。
     """
@@ -188,6 +233,17 @@ def load_certificate_v2(
     expected_status: str,
 ) -> dict[str, Any]:
     """读取 UTF-8 字节。返回按外部依据检查的证书 2.0。
+
+    Args:
+        data: 2.0 证书的 UTF-8 字节串。
+        digest: 证书的预期摘要。
+        reference: 独立提供的参照记录。
+        required: 本次要求的能力集。
+        known: 读者识别的能力集。
+        expected_status: 独立判定的状态。
+
+    Returns:
+        通过检查的证书字典。
 
     Raises:
         TraceInputError: 文档编码无效，或证书与外部依据不符。

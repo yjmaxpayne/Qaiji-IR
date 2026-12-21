@@ -75,8 +75,24 @@ L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.na
 ``TransformRecord.params`` 中的浮点数编码为 ``{"$f64": <十六进制>}``。
 以 ``$`` 开头的其他键不合法。嵌套上限为 29 层。
 
+布局、实发片与回放
+------------------
+
+1. ``ChannelLayout`` 记录通道与端口。``LayoutBinding`` 检查端口声明。
+   ``dump_layout`` 和 ``load_layout`` 读写 QL1。布局错误抛出 ``LayoutError``。
+2. ``dump_wire`` 和 ``load_wire`` 按布局读写 QW01。
+   ``WireRecord`` 的周期相对片首。片格式错误抛出 ``WireError``。
+   ``migrate_segment`` 把已有波形的一段迁移为实数切片。
+3. ``dump_replay`` 和 ``load_replay`` 读写 ``qaiji.replay/1``。
+   清单编码错误抛出 ``ReplayError``。
+   ``load_stream`` 按独立清单检查片序与时间。
+   ``verify_replay`` 还检查根摘要、变换链与目标字摘要。
+   调用方另行复算变换和量化。
+
 自动生成的接口说明
 ------------------
+
+.. autodata:: qaiji.core.waveform.WAVEFORM_SCHEMA
 
 .. automodule:: qaiji.core.waveform
    :members:

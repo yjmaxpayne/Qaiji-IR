@@ -68,6 +68,9 @@ def check_values(
         declarations: 每个变量的声明区域。只有单区域图可省略此表。
         entry_values: 入口已提供的变量值。静态检查只使用变量名。
 
+    Returns:
+        原边标识到有序配对元组的映射。
+
     Raises:
         GraphError: 变量缺少定义、越过声明区域或类型不符。
     """
@@ -250,6 +253,9 @@ def reaching_definitions(
         graph: 已通过结构检查的图。
         declarations: 变量的声明区域。单区域图可省略此表。
         entry_values: 入口初值。分析只使用变量名。
+
+    Returns:
+        按原块和形参索引的定义点集合。
 
     Raises:
         GraphError: 变量缺少定义、越过声明区域或类型不符。
