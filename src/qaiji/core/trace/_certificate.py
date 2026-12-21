@@ -10,7 +10,8 @@ from copy import deepcopy
 from hashlib import sha256
 from typing import Any
 
-from qaiji.core.program.graph_codec import _canonical_bytes
+from qaiji.core._codec import _MAX_DEPTH, json_pointer
+from qaiji.core.program.graph_codec import _canonical_bytes, _ObjectPairs, _read_json
 from qaiji.core.trace._identity import _fields
 from qaiji.core.trace.model import TraceInputError, _text
 
@@ -110,3 +111,99 @@ def certificate_status(
     if not results or any(result != "pass" for result in results):
         return "undetermined"
     return "pass"
+
+
+def _certificate_tree(value: Any, path: str = "", depth: int = 0) -> Any:
+    """在复制前限制容器深度。原始对象保留键对，直至检查重复键。"""
+    if type(value) in (dict, list, _ObjectPairs):
+        if depth >= _MAX_DEPTH:
+            raise TraceInputError(f"depth exceeds the limit at {path}.")
+        if type(value) is list:
+            return [
+                _certificate_tree(child, json_pointer(path, i), depth + 1)
+                for i, child in enumerate(value)
+            ]
+        result: dict[str, Any] = {}
+        for key, child in value.items() if type(value) is dict else value:
+            if type(key) is not str:
+                raise TraceInputError(f"{path} contains a non-string key.")
+            _check_unicode(key, path)
+            location = json_pointer(path, key)
+            if key in result:
+                raise TraceInputError(f"duplicate key at {location}.")
+            result[key] = _certificate_tree(child, location, depth + 1)
+        return result
+    if type(value) is str:
+        _check_unicode(value, path)
+    elif type(value) is int:
+        if not -(1 << 63) <= value < (1 << 63):
+            raise TraceInputError(f"{path} must contain a signed 64-bit integer.")
+    elif type(value) is float:
+        if not math.isfinite(value):
+            raise TraceInputError(f"{path} must contain a finite number.")
+    elif value is not None and type(value) is not bool:
+        raise TraceInputError(f"{path} contains an invalid JSON value.")
+    return value
+
+
+def _check_unicode(text: str, path: str) -> None:
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise TraceInputError(f"unicode error at {path}.") from None
+
+
+def dump_certificate_v2(
+    record: dict[str, Any],
+    digest: str,
+    *,
+    reference: dict[str, Any],
+    required: Set[str],
+    known: Set[str],
+    expected_status: str,
+) -> bytes:
+    """按外部依据检查证书 2.0。返回规范 UTF-8 字节。
+
+    Raises:
+        TraceInputError: 证书编码无效，或证书与外部依据不符。
+    """
+    checked = read_certificate(
+        _certificate_tree(record),
+        digest,
+        reference=_certificate_tree(reference, "/reference", 1),
+        required=required,
+        known=known,
+        expected_status=expected_status,
+    )
+    return _canonical_bytes(checked)
+
+
+def load_certificate_v2(
+    data: bytes,
+    digest: str,
+    *,
+    reference: dict[str, Any],
+    required: Set[str],
+    known: Set[str],
+    expected_status: str,
+) -> dict[str, Any]:
+    """读取 UTF-8 字节。返回按外部依据检查的证书 2.0。
+
+    Raises:
+        TraceInputError: 文档编码无效，或证书与外部依据不符。
+    """
+    if type(data) is not bytes:
+        raise TraceInputError("document must contain bytes.")
+    try:
+        # 图解析器用显式栈展开容器，不消耗 Python 递归深度。
+        document = _read_json(data.decode())
+    except ValueError:
+        raise TraceInputError("document must contain valid UTF-8 JSON.") from None
+    return read_certificate(
+        _certificate_tree(document),
+        digest,
+        reference=_certificate_tree(reference, "/reference", 1),
+        required=required,
+        known=known,
+        expected_status=expected_status,
+    )

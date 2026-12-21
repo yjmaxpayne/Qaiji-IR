@@ -2014,9 +2014,186 @@ def _check_legacy_certificate(case):
     assert codes == expected.get(case, ())
 
 
+_WIRE_INVALID = {
+    **{"missing_" + field: field for field in _CERT_MISSING.values()},
+    "extra": "future",
+    "version": "schema",
+    "bad_quantity": "quantity",
+    "bad_diff": "first_difference",
+    "bool": "residual",
+    "cap": "capabilities",
+    "omit": "capabilities",
+    "repeat": "capabilities",
+    "required": "capabilities",
+    "limit": "capabilities",
+    "ref": "reference",
+    "inner": "reference_sha256",
+    "status": "status",
+    "outer": "digest",
+    "empty": "reference",
+    "external": "/reference/values",
+    "root_type": "must",
+    "surrogate": "unicode",
+    "bad_key": "unicode",
+    "depth33": "depth",
+    "depth2002": "depth",
+}
+_WIRE_LOAD = {
+    "root": "duplicate",
+    "nested": "duplicate",
+    "input": "document",
+    **dict.fromkeys(("utf8", "json", "tail", "long"), "document"),
+}
+_WIRE_DUMP = {"key": "/reference", "tuple": "/reference/values"}
+_WIRE_VALUES = {
+    "low": -(2**63),
+    "high": 2**63 - 1,
+    "low_bad": -(2**63) - 1,
+    "high_bad": 2**63,
+    "nan": float("nan"),
+    "inf": float("inf"),
+    "minus_inf": float("-inf"),
+    "overflow": 0.125,
+}
+for _name, _path in (("reference", "/reference/values/1"), ("residual", "/residual")):
+    _WIRE_INVALID.update(
+        {f"{_name}_{key}": _path for key in ("low_bad", "high_bad", "nan", "inf", "minus_inf")}
+    )
+    _WIRE_LOAD[f"{_name}_overflow"] = _path
+_WIRE_VALID = (
+    "canonical",
+    "finite",
+    "depth32",
+    "reference_low",
+    "reference_high",
+    "residual_low",
+    "residual_high",
+)
+_WIRE_CASES = [
+    ("C34" if name.startswith("depth") else "C33") + f".{side}.{name}"
+    for side, special in (("d", _WIRE_DUMP), ("l", _WIRE_LOAD))
+    for name in (*_WIRE_VALID, *_WIRE_INVALID, *special)
+]
+
+
+def _wire_bytes(record):
+    text = json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return text.replace(r"\n", r"\u000a").encode()
+
+
+def _check_wire(case):
+    from qaiji.core.trace._certificate import dump_certificate_v2, load_certificate_v2
+    from qaiji.core.trace.model import TraceInputError
+
+    _, side, name = case.split(".")
+    field = (_WIRE_INVALID | _WIRE_DUMP | _WIRE_LOAD).get(name)
+    reference = {"sample": "分支乙", "values": [1, -0.0, None, True]}
+    record = {
+        "schema": "qaiji.t.preservation_certificate/2.0",
+        "quantity": "布居\n差",
+        "reference": {"values": [1, -0.0, None, True], "sample": "分支乙"},
+        "residual": 0.125,
+        "first_difference": "P[1]",
+        "capabilities": ["visits", "emissions"],
+        "status": "fail",
+    }
+    ref = record["reference"]
+    known = {"visits", "emissions", "frames"}
+    if name.startswith("reference_"):
+        reference["values"][1] = ref["values"][1] = _WIRE_VALUES[name[10:]]
+    elif name.startswith("residual_"):
+        record["residual"] = _WIRE_VALUES[name[9:]]
+    elif name == "finite":
+        reference["values"][1] = ref["values"][1] = float.fromhex("0x1p-1074")
+        record["residual"] = sys.float_info.max
+    elif name.startswith("depth"):
+        for item in (reference, ref):
+            for _ in range(29 if name == "depth32" else 30):
+                item["values"] = [item["values"]]
+    elif name == "ref":
+        ref["values"][0] = 1.0
+        assert _identity_digest(ref) != _identity_digest(reference)
+    elif name == "empty":
+        reference.clear()
+        ref.clear()
+    elif name == "external":
+        reference["values"] = tuple(reference["values"])
+    elif name == "limit":
+        known.remove("visits")
+    record["reference_sha256"] = _identity_digest(ref)
+    edits = {
+        "extra": ("future", 0),
+        "version": ("schema", "qaiji.t.preservation_certificate/1.1"),
+        "bad_quantity": ("quantity", ""),
+        "bad_diff": ("first_difference", ""),
+        "bool": ("residual", True),
+        "cap": ("capabilities", ["visits", "future", "emissions"]),
+        "omit": ("capabilities", ["visits"]),
+        "repeat": ("capabilities", ["visits", "emissions", "visits"]),
+        "required": ("capabilities", ["visits", "emissions", "frames"]),
+        "status": ("status", "pass"),
+        "inner": ("reference_sha256", "0" * 64),
+    }
+    if name.startswith("missing_"):
+        del record[field]
+    elif name in edits:
+        key, value = edits[name]
+        record[key] = value
+    elif name == "root_type":
+        record = [record]
+    raw = _wire_bytes(record)
+    digest = "0" * 64 if name == "outer" else sha256(raw).hexdigest()
+    data = json.dumps(record, ensure_ascii=False).encode()
+    if name == "depth2002":
+        for _ in range(1969):
+            ref["values"] = [ref["values"]]
+        data = raw.replace(b"[1,-0.0,null,true]", b"[" * 1969 + b"[1,-0.0,null,true]" + b"]" * 1969)
+    elif name == "tuple":
+        ref["values"] = tuple(ref["values"])
+    elif name == "key":
+        ref[2] = "bad"
+    elif name == "bad_key":
+        ref["\ud800"] = 0
+        data = raw.replace(b'"sample":', b'"\\ud800":0,"sample":')
+    elif name == "surrogate":
+        ref["sample"] = "\ud800"
+        data = raw.replace("分支乙".encode(), b"\\ud800")
+    elif name == "root":
+        data = b'{"schema":"qaiji.t.preservation_certificate/2.0",' + raw[1:]
+    elif name == "nested":
+        data = raw.replace(b'"sample":', b'"\\u0073ample":null,"sample":')
+    elif name == "input":
+        data = bytearray(raw)
+    elif name == "utf8":
+        data = b"\xff"
+    elif name == "json":
+        data = raw[:-1]
+    elif name == "tail":
+        data = raw + b"0"
+    elif name == "long":
+        data = raw.replace(b"0.125", b"1" * 5000)
+    elif name.endswith("_overflow"):
+        data = raw.replace(b"0.125", b"1e999", 1)
+    evidence = dict(
+        reference=reference, required={"visits", "emissions"}, known=known, expected_status="fail"
+    )
+    try:
+        if side == "d":
+            actual = dump_certificate_v2(record, digest, **evidence)
+            assert type(actual) is bytes
+        else:
+            result = load_certificate_v2(data, digest, **evidence)
+            assert type(result) is dict
+            actual = _wire_bytes(result)
+    except TraceInputError as error:
+        actual = str(error).split()[0]
+    assert actual == (field or raw)
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        *_WIRE_CASES,
         *_LEGACY_CASES,
         *_EVENT_CASES,
         *_CERT_MISSING,
@@ -2040,6 +2217,9 @@ def test_oracle_03(case, tmp_path):
     from qaiji.core.trace._identity import partition, read_identity
     from qaiji.core.trace.model import TraceInputError
 
+    if case in _WIRE_CASES:
+        _check_wire(case)
+        return
     if case in _LEGACY_CASES:
         _check_legacy_certificate(case)
         return
