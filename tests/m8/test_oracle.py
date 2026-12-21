@@ -3143,3 +3143,310 @@ class TestEmissionChanges:
         if bit:
             expected = {(1, "F:X", 2, "d1", 0)}
         assert verify_changes(before, after) == expected
+
+
+# 根摘要和目录来自独立手列的演练包。不能用待验清单生成封存值。
+_EVIDENCE_ROOT = "59154b8c2f692f56a1fa3445d995097433570fa80e088ddb559317b89460f29e"
+_EVIDENCE_AXES = ("row", "fr", "ac", "criterion", "capability")
+
+
+def _evidence_hash(value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return sha256(raw.encode()).hexdigest()
+
+
+def _evidence_seal():
+    header = {
+        "schema": "m8.evidence/1",
+        "mode": "rehearsal",
+        "batch": "甲二",
+        "build": "989de62df4eb2fd9766c6cc33194e7fa6a72ae2933f5c755281d5dc47321f9e6",
+        "plan": "ff02b2a95fe58215006fd556ce8457b9357f73be1e369275480b81bbd759f0e8",
+        "steps": "9c639862b1d0fdf4f1c894a105706a504eb38fe5d56cd8994e7db86a08e70b64",
+    }
+    rows = [
+        (
+            "S2/oracle",
+            "positive",
+            "qaiji.cfg/1",
+            "e61b9f584dbe27741cef6e9ee440831d7d94470c0871b0871541f0308916efea",
+            ["S2"],
+            ["FR-32"],
+            ["AC-37"],
+            ["branch"],
+            ["evaluate"],
+        ),
+        (
+            "S7/prefix",
+            "pending",
+            "qaiji.cfg/1",
+            "080a9ed428559ef602668b4c00f114f1a11c3f6b02a435f0bdc154578e4d7f22",
+            ["S7"],
+            ["FR-40"],
+            ["AC-48"],
+            ["cursor"],
+            ["evaluate"],
+        ),
+        (
+            "S9/target",
+            "reject",
+            "qaiji.cfg/1",
+            "590889dc55511f13405a5aecbfa941793c15547b3140873d030fb0a83d3144ca",
+            ["S9"],
+            ["FR-28", "FR-30"],
+            ["AC-33", "AC-35"],
+            ["target"],
+            ["reject"],
+        ),
+        (
+            "AC-44/cert",
+            "control",
+            "1.1",
+            "39cd17163da39bd60adc455234e460940758bf1873cfc4bf5784cb18d65c1509",
+            ["AC-44"],
+            ["FR-38"],
+            ["AC-44"],
+            ["legacy"],
+            ["reject"],
+        ),
+        (
+            "AC-44/program",
+            "control",
+            "0.8.4",
+            "035437875f0ed4a0826b8a29cec1daf6a902762cb186d7cf63a30de205bf4c49",
+            ["AC-44"],
+            ["FR-38"],
+            ["AC-44"],
+            ["legacy"],
+            ["reject"],
+        ),
+    ]
+    catalog = {
+        path: [kind, version, digest, dict(zip(_EVIDENCE_AXES, axes, strict=True))]
+        for path, kind, version, digest, *axes in rows
+    }
+    return {"header": header, "catalog": catalog, "root": _EVIDENCE_ROOT}
+
+
+def _evidence_fixture():
+    a, b, c, d, e = "S2/oracle", "S7/prefix", "S9/target", "AC-44/cert", "AC-44/program"
+    samples = {
+        a: dict(
+            kind="positive",
+            version="qaiji.cfg/1",
+            input=[1, 1],
+            expected=["E1", "I1", "HJ"],
+            environment="隔离",
+            first_difference=None,
+        ),
+        b: dict(
+            kind="pending",
+            version="qaiji.cfg/1",
+            input=[1],
+            expected="missing_input",
+            environment="隔离",
+            first_difference="measurements[1]",
+        ),
+        c: dict(
+            kind="reject",
+            version="qaiji.cfg/1",
+            input={"E1": "Z"},
+            expected="reject",
+            environment="reader",
+            first_difference="edges.E1.target",
+            reason="dangling_target",
+        ),
+        d: dict(
+            kind="control",
+            version="1.1",
+            input={"required": ["unknown"]},
+            expected="reject",
+            environment="reader",
+            first_difference="required",
+            mutation="certificate",
+            hit=True,
+            expected_reason="unknown required",
+            actual_reason="unknown required",
+        ),
+        e: dict(
+            kind="control",
+            version="0.8.4",
+            input={"required": ["new"]},
+            expected="reject",
+            environment="reader",
+            first_difference="required",
+            mutation="program",
+            hit=True,
+            expected_reason="exactly keys",
+            actual_reason="exactly keys",
+        ),
+    }
+    for item in samples.values():
+        item["input_digest"] = _evidence_hash(item["input"])
+        item["digest"] = _evidence_hash(item)
+
+    # 分别列出两个方向。S9 有两个验收键。旧读者的两个样例共享需求。
+    forward = {
+        "row": {"AC-44": [d, e], "S7": [b], "S2": [a], "S9": [c]},
+        "fr": {"FR-38": [d, e], "FR-32": [a], "FR-28": [c], "FR-30": [c], "FR-40": [b]},
+        "ac": {"AC-37": [a], "AC-48": [b], "AC-33": [c], "AC-35": [c], "AC-44": [d, e]},
+        "criterion": {"legacy": [d, e], "target": [c], "cursor": [b], "branch": [a]},
+        "capability": {"evaluate": [a, b], "reject": [c, d, e]},
+    }
+    reverse = {
+        a: dict(
+            row=["S2"], fr=["FR-32"], ac=["AC-37"], criterion=["branch"], capability=["evaluate"]
+        ),
+        b: dict(
+            row=["S7"], fr=["FR-40"], ac=["AC-48"], criterion=["cursor"], capability=["evaluate"]
+        ),
+        c: dict(
+            row=["S9"],
+            fr=["FR-28", "FR-30"],
+            ac=["AC-33", "AC-35"],
+            criterion=["target"],
+            capability=["reject"],
+        ),
+        d: dict(
+            row=["AC-44"], fr=["FR-38"], ac=["AC-44"], criterion=["legacy"], capability=["reject"]
+        ),
+        e: dict(
+            row=["AC-44"], fr=["FR-38"], ac=["AC-44"], criterion=["legacy"], capability=["reject"]
+        ),
+    }
+    manifest = dict(
+        schema="m8.evidence/1",
+        mode="rehearsal",
+        batch="甲二",
+        samples=samples,
+        plan=_evidence_hash(["entry", "visit"]),
+        steps=_evidence_hash(["parse", "evaluate"]),
+        build=_evidence_hash("qaiji-only"),
+        index=dict(by_requirement=forward, by_evidence=reverse),
+    )
+    return manifest, _evidence_seal()
+
+
+_EVIDENCE_CHANGES = {
+    "samples.S9/target.reason": "",
+    "samples.AC-44/cert.hit": False,
+    "samples.AC-44/program.hit": 1,
+    "samples.AC-44/program.actual_reason": "other",
+    "samples.AC-44/program.mutation": "certificate",
+    "samples.S2/oracle.environment": "",
+    "samples.S2/oracle.input": [0],
+    "samples.S7/prefix.first_difference": "",
+    "samples.S7/prefix.expected": "returned",
+}
+
+
+def _evidence_cases():
+    yield "pass-root", "root"
+    yield "stale-root", "root"
+    yield "formal-mode", "mode"
+    doc, seal = _evidence_fixture()
+    for field in ("samples", "index", *seal["header"]):
+        yield f"drop-{field}", field
+    for field in seal["header"]:
+        yield f"change-{field}", field
+    for name in seal["catalog"]:
+        path = f"samples.{name}"
+        yield f"drop-{path}", path
+        for field in doc["samples"][name]:
+            yield f"drop-{path}.{field}", f"{path}.{field}"
+        for field in ("kind", "version", "digest", "input_digest"):
+            yield f"change-{path}.{field}", f"{path}.{field}"
+    for path in _EVIDENCE_CHANGES:
+        first = {
+            "samples.S2/oracle.input": "samples.S2/oracle.input_digest",
+            "samples.S7/prefix.expected": "root",
+        }.get(path, path)
+        yield f"change-{path}", first
+    for side, table in doc["index"].items():
+        yield f"drop-index.{side}", f"index.{side}"
+        for key, row in table.items():
+            path = f"index.{side}.{key}"
+            yield f"drop-{path}", path
+            for token, refs in row.items():
+                leaf = f"{path}.{token}"
+                yield f"drop-{leaf}", leaf
+                for ref in refs:
+                    yield f"remove-{ref}-{leaf}", leaf
+    for path in ("index.by_requirement.fr.FR-38", "index.by_evidence.S9/target.ac"):
+        for edit in ("extra", "duplicate", "swap"):
+            yield f"{edit}-{path}", path
+    yield "both-index.by_requirement.fr.FR-30", "index.by_requirement.fr.FR-30"
+    for path in ("samples.S2/stray", "index.by_requirement.fr.extra", "index.by_evidence.S2/stray"):
+        yield f"extra-{path}", path
+
+
+def _edit_evidence(doc, seal, case):
+    edit, _, path = case.partition("-")
+    if edit == "pass":
+        return
+    if edit == "stale":
+        seal["root"] = "0" * 64
+        return
+    if edit == "formal":
+        seal["header"]["mode"] = "formal"
+        return
+    if edit == "remove":
+        ref, path = path.split("-index.")
+        path = "index." + path
+    node = doc
+    *keys, field = path.split(".")
+    for key in keys:
+        node = node[key]
+    if edit == "drop":
+        del node[field]
+    elif edit == "change":
+        values = {
+            "schema": "m8.evidence/2",
+            "mode": "formal",
+            "batch": "乙三",
+            "version": "old",
+            "kind": "other",
+        }
+        node[field] = _EVIDENCE_CHANGES.get(path, values.get(field, "f" * 64))
+    elif edit == "remove":
+        node[field].remove(ref)
+    elif edit == "both":
+        del node[field]
+        doc["index"]["by_evidence"]["S9/target"]["fr"].remove("FR-30")
+    elif edit == "swap":
+        node[field][-1] = "AC-48" if field == "ac" else "S7/prefix"
+    elif edit == "duplicate":
+        node[field].append(node[field][0])
+    else:
+        assert edit == "extra"
+        if field == "S2/stray":
+            node[field] = node["S2/oracle"].copy()
+        elif field == "extra":
+            node[field] = ["S2/oracle"]
+        else:
+            node[field].append("unknown")
+    if path.startswith("samples.") and len(keys) == 2 and field != "digest":
+        del node["digest"]
+        node["digest"] = _evidence_hash(node)
+
+
+class TestEvidenceManifest:
+    @pytest.mark.parametrize(
+        ("case", "first"), [pytest.param(case, first, id=case) for case, first in _evidence_cases()]
+    )
+    def test_oracle_04(self, case, first):
+        from qaiji.core.trace._evidence import verify_evidence
+        from qaiji.core.trace.model import TraceInputError
+
+        manifest, seal = _evidence_fixture()
+        assert _evidence_hash(manifest) == _EVIDENCE_ROOT
+        assert manifest["index"]["by_requirement"]["fr"]["FR-38"] == ["AC-44/cert", "AC-44/program"]
+        assert manifest["index"]["by_evidence"]["S9/target"]["fr"] == ["FR-28", "FR-30"]
+        _edit_evidence(manifest, seal, case)
+        if case == "pass-root":
+            assert verify_evidence(manifest, seal) == _EVIDENCE_ROOT
+            return
+        assert _evidence_hash(manifest) != _EVIDENCE_ROOT or seal != _evidence_seal()
+        with pytest.raises(TraceInputError) as caught:
+            verify_evidence(manifest, seal)
+        assert str(caught.value).split()[0] == first
