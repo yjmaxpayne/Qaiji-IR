@@ -1666,6 +1666,7 @@ _CERT_INVALID = {
     "C16.null": ("capabilities", None),
     "C16.non_text": ("capabilities", ["visits", [], "emissions"]),
     "C16.unverified": ("capabilities", ["visits", "emissions", "frames"]),
+    "C17.schema": ("schema", "qaiji.t.preservation_certificate/1.1"),
     "C08.version": ("schema", "qaiji.t.preservation_certificate/2.1"),
     "C08.quantity_empty": ("quantity", ""),
     "C08.digest": ("digest", "0" * 64),
@@ -1851,9 +1852,172 @@ def _check_certificate_status(case, tmp_path):
     assert certificate_status(**evidence) == expected
 
 
+_LEGACY_DIGESTS = {
+    "program": "877816846eb8a25a38f44d3134f6fff717766e5dcefefd14b53b9cc7c22db08e",
+    "waveform": "91c69430ce271bc8e20cd9ab6b72dc711f037e4fa5b64f8a8aba5f3ed0b64f99",
+    "certificate": "a600ae58a57b715efe91a054c9f4eb1dcbdd93e9b8924e23af0ca1505e52f27c",
+}
+_LEGACY_CASES = (
+    "C17.capabilities",
+    "C18.readout_chain_bypassed",
+    "C18.readout_resonator_static",
+    "C18.measurement_source",
+    "C18.readout_model",
+    "C18.adc",
+    "C19.rtl",
+    "C19.native",
+    "C19.l0",
+    "C19.declared",
+    "C20.missing",
+    "C20.extra",
+    "C20.match",
+    "C21",
+    "C22.emission_cycles",
+    "C22.branch_sequence",
+    "C23.injected",
+    "C23.rtl",
+    *(
+        f"{check}.{version}.{name}"
+        for check in ("C24", "C25")
+        for version in ("0.8.3", "0.8.4")
+        for name in _LEGACY_DIGESTS
+    ),
+)
+
+
+def _check_legacy_document(case, data):
+    from qaiji.core.program import ProgramIR
+    from qaiji.core.trace import TraceInputError, dump_certificate, load_certificate
+    from qaiji.core.waveform import WaveformContractError, dump_waveform, load_waveform
+
+    check, label = case.split(".", 1)
+    version, name = label.rsplit(".", 1)
+    # 两版写出的三个样例逐字节相同。
+    assert data["tags"] == ["0.8.3", "0.8.4"]
+    assert version in data["tags"]
+    raw = data[name].encode()
+    assert sha256(raw).hexdigest() == _LEGACY_DIGESTS[name]
+    if check == "C24":
+        if name == "program":
+            actual = ProgramIR.from_json(raw.decode()).to_json().encode()
+        elif name == "waveform":
+            actual = dump_waveform(load_waveform(raw))
+        else:
+            cert = load_certificate(raw)
+            assert cert.schema == "qaiji.t.preservation_certificate/1.1"
+            assert cert.assumptions.measurement_source == "injected"
+            assert cert.assumptions.readout_model == "static_photon_number"
+            assert cert.declared_limits == ("readout_chain_bypassed", "readout_resonator_static")
+            actual = dump_certificate(cert)
+        assert actual == raw
+        return
+    invalid = json.dumps({**json.loads(raw), "required": ["unknown"]})
+    if name == "program":
+        with pytest.raises(ValueError, match="exactly keys"):
+            ProgramIR.from_json(invalid)
+    elif name == "waveform":
+        with pytest.raises(WaveformContractError, match="INVALID_WAVEFORM/KEYS"):
+            load_waveform(invalid.encode())
+    else:
+        with pytest.raises(TraceInputError, match=r"unknown .*required"):
+            load_certificate(invalid.encode())
+
+
+def _check_legacy_certificate(case):
+    from base64 import b64decode
+
+    from qaiji.core.trace import (
+        TraceInputError,
+        TraceLog,
+        TraceSource,
+        dump_certificate,
+        load_certificate,
+        verify_declared_limits,
+    )
+
+    tests = Path(__file__).parents[1]
+    data = json.loads((tests / "m8/fixtures/legacy.json").read_bytes())
+    if case.startswith(("C24.", "C25.")):
+        _check_legacy_document(case, data)
+        return
+    if case.startswith(("C21", "C22.", "C23.")):
+        archive = json.loads((tests / "trace/data/incubation_bytes.json").read_bytes())
+        raw = b64decode(archive["certificate_within"]["base64"])
+        assert sha256(raw).hexdigest() == (
+            "8e202b12c348879462f1349654f11725e4dcd79faa90b959755633e85a7c83c9"
+        )
+        if case == "C21":
+            cert = load_certificate(raw)
+            assert cert.schema == "qaiji.t.preservation_certificate/1.0"
+            assert cert.assumptions.measurement_source is None
+            assert cert.assumptions.readout_model is None
+            assert cert.declared_limits == ()
+            assert dump_certificate(cert) == raw
+            return
+    else:
+        raw = data["certificate"].encode()
+
+    doc = json.loads(raw)
+    if case.startswith(("C17.", "C18.", "C22.")) and case != "C18.adc":
+        field = case.split(".")[1]
+        if field == "capabilities":
+            doc[field] = ["visits", "emissions"]
+        elif case.startswith("C22."):
+            doc["comparisons"][1].update(
+                name=field, delta="0000000000000000", tolerance="0000000000000000"
+            )
+        elif field in doc["assumptions"]:
+            del doc["assumptions"][field]
+        else:
+            doc["declared_limits"].remove(field)
+        with pytest.raises(TraceInputError, match=field):
+            load_certificate(json.dumps(doc).encode())
+        return
+
+    injected = "qubic_verilator_injected"
+    if case == "C18.adc":
+        doc["assumptions"]["measurement_source"] = "adc"
+        doc["declared_limits"].remove("readout_chain_bypassed")
+    if case == "C19.declared":
+        doc["declared_limits"].append("sync_controller_harness")
+    if case.startswith("C20."):
+        doc["comparisons"][0]["evidence_refs"].append(["sha256:bb", "o:population"])
+    cert = load_certificate(json.dumps(doc).encode())
+
+    def log(digest, kind="plain", layer="l0"):
+        source = TraceSource(kind=kind, digest=digest, program_ref="k-1", layer=layer)
+        return TraceLog(source=source, events=())
+
+    rtl = case in ("C19.rtl", "C19.native", "C19.declared", "C23.rtl")
+    kind = injected if case in ("C18.adc", "C23.injected") else "plain"
+    logs = [log("sha256:aa", kind, "rtl" if rtl else "l0")]
+    if case.startswith("C23."):
+        logs.append(log("sha256:bb"))
+    if case in ("C20.match", "C20.extra"):
+        logs.insert(0, log("sha256:bb"))
+    if case == "C20.extra":
+        logs.append(log("sha256:cc"))
+    expected = {
+        "C18.adc": ("INJECTED_SOURCE_UNDECLARED",),
+        "C19.rtl": ("HARNESS_SYNC_UNDECLARED",),
+        "C20.missing": ("LOG_SET_MISMATCH",),
+        "C20.extra": ("LOG_SET_MISMATCH",),
+        "C23.injected": ("INJECTED_SOURCE_UNDECLARED", "LEGACY_EVIDENCE_REJECTED"),
+        "C23.rtl": ("LEGACY_EVIDENCE_REJECTED",),
+    }
+    codes = verify_declared_limits(
+        cert,
+        logs,
+        injected_kinds=frozenset({injected}),
+        harness_sync=case in ("C19.rtl", "C19.l0", "C19.declared"),
+    )
+    assert codes == expected.get(case, ())
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        *_LEGACY_CASES,
         *_EVENT_CASES,
         *_CERT_MISSING,
         *_CERT_INVALID,
@@ -1876,6 +2040,9 @@ def test_oracle_03(case, tmp_path):
     from qaiji.core.trace._identity import partition, read_identity
     from qaiji.core.trace.model import TraceInputError
 
+    if case in _LEGACY_CASES:
+        _check_legacy_certificate(case)
+        return
     if case in _CERT_STATES:
         _check_certificate_status(case, tmp_path)
         return
