@@ -171,3 +171,81 @@ def verify_links(
         raise
     except (KeyError, TypeError, ValueError) as exc:
         raise TraceInputError(f"Invalid link record: {exc}") from exc
+
+
+_Segment = tuple[Any, ...]
+_Run = tuple[_Record, list[tuple[_Record, bytes]], list[_Record]]
+_Call = tuple[int, str]
+
+
+def _observations(
+    run: _Run,
+) -> tuple[dict[_Call, int], dict[_Call, set[_Segment]], dict[_Segment, bytes]]:
+    from qaiji.core.trace._events import _segment
+
+    log, sent, skipped = run
+    batch = log["identity"]["execution"]["batch"]
+    samples = {}
+    for key, data in sent:
+        point = _segment(key, "sent", (batch, 0))
+        if point in samples:
+            raise TraceInputError(f"duplicate_emission {point!r} in {batch!r}.")
+        samples[point] = data
+    for key in skipped:
+        point = _segment(key, "skipped", (batch, 0))
+        if point in samples:
+            raise TraceInputError(f"skipped_emission {point!r} in {batch!r}.")
+
+    values = {}
+    links = {}
+    results = (e["extern_return"] for e in log["events"] if e["extern_return"] is not None)
+    for result, row in zip(results, log["emissions"], strict=True):
+        call = result["visit"][1], result["call_site"]
+        if call in values:
+            raise TraceInputError(f"duplicate_return {call!r} in {batch!r}.")
+        values[call] = result["value"]
+        targets = {
+            _segment(ref["content"], "linked", (batch, call[0]))
+            for ref in row["emission_link"]["emissions"]
+        }
+        if targets - samples.keys():
+            raise TraceInputError(f"missing_emission {targets - samples.keys()!r} in {batch!r}.")
+        links[call] = targets
+    return values, links, samples
+
+
+def verify_changes(before: _Run, after: _Run) -> set[_Segment]:
+    """按共同访问号和静态点检查一次改值。仅换批次时返回空集。
+
+    每次执行提供已读验的日志、独立实发清单和控制路径上跳过的段键。
+    实发清单逐项给出段键和样本字节。日志读者已检查跳过原因和返回引用。
+
+    Raises:
+        TraceInputError: 调用无法配对、改值超过一次或实发变化与链接不符。
+    """
+    _compare(
+        "backend",
+        before[0]["identity"]["execution"]["backend"],
+        after[0]["identity"]["execution"]["backend"],
+    )
+    left, first, a = _observations(before)
+    right, second, b = _observations(after)
+    if left.keys() != right.keys():
+        raise TraceInputError(f"wrong_visit calls differ: {left.keys() ^ right.keys()!r}.")
+    changed = {call for call in left.keys() & right.keys() if left[call] != right[call]}
+    if len(changed) > 1:
+        raise TraceInputError(f"multiple_returns {changed!r}.")
+    expected: set[_Segment] = set()
+    for call in changed:
+        missing = (first[call] ^ second[call]) & a.keys() & b.keys()
+        if missing:
+            raise TraceInputError(f"missing_link {missing!r} for {call!r}.")
+        expected.update(first[call] | second[call])
+    if changed and not expected:
+        raise TraceInputError(f"empty_link for {changed!r}.")
+    actual = {point for point in a.keys() | b.keys() if a.get(point) != b.get(point)}
+    if actual != expected:
+        raise TraceInputError(
+            f"wrong_change for {changed!r}: expected {expected!r}, got {actual!r}."
+        )
+    return actual

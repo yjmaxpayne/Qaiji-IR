@@ -2985,3 +2985,161 @@ class TestLinkPartitions:
             verify_links(log, anchors=anchors, forward=forward, reverse=reverse)
         for field in reason.split():
             assert field in str(caught.value)
+
+
+def _wave_key(batch, key):
+    ordinal, operation, core, element, part = key
+    return dict(visit=[batch, ordinal], operation=operation, core=core, element=element, slice=part)
+
+
+def _wave_log(batch, values, bit, edit):
+    from qaiji.core.trace._trace_log import load_trace_log_v2
+
+    identity = _trace_record(batch, "vppu" if edit == "other" else "rtl", terminal="returned")
+    events, records, targets = [], [], []
+    for ordinal, value in zip((0, 3), values, strict=True):
+        site = "E:2" if edit == "site" and ordinal else "E:1"
+        event = _events()
+        event["visit"].update(batch=batch, ordinal=ordinal)
+        result = event["extern_return"]
+        result.update(visit=[batch, ordinal], call_site=site, value=value, return_cycle=4)
+        if bit:
+            result.update(result_type="bit", function_id=129)
+        event["clock_shift"] = []
+        play = _events()
+        play["visit"].update(batch=batch, ordinal=ordinal + 1, original_block="F")
+        play.update(extern_return=None, clock_shift=[])
+        events.extend((event, play))
+        parts = [0] if bit else [1, 0]
+        if not ordinal and edit in ("early", "late"):
+            parts = [1] if edit == "early" else [0]
+        if (bit and value == 0) or (not ordinal and edit == "empty"):
+            parts = []
+        keys = [
+            dict(
+                visit=[batch, ordinal + 1],
+                operation="F:X" if bit else "F:Play",
+                core=3 if not ordinal and edit == "wrong" else 2,
+                element="d1",
+                slice=part,
+            )
+            for part in parts
+        ]
+        targets.append(keys)
+        link = dict(
+            extern_return=_log_ref([batch, ordinal, site]),
+            emissions=[_log_ref(key) for key in keys],
+            skip_reason=None if keys else "未选中",
+        )
+        physical = [
+            dict(_segment_record([key, key])["physical"][0], emission=_log_ref(key)) for key in keys
+        ]
+        records.append(dict(schema="qaiji.trace/2", emission_link=link, physical=physical))
+    if edit == "call":
+        events.append(events[-2])
+        records.append(records[-1])
+        targets.append(targets[-1])
+    record = dict(schema="qaiji.trace/2", identity=identity, events=events, emissions=records)
+    return load_trace_log_v2(
+        _wire_bytes(record),
+        identity_digest=_identity_digest(identity),
+        event_digests=[_identity_digest(event) for event in events],
+        emission_digests=[_identity_digest(row) for row in records],
+        targets=targets,
+    )
+
+
+def _wave_run(batch, values, bit, edit):
+    # 手列实发。未选中的操作只进入控制表。
+    sent, skipped = [], []
+    for visit, value in zip((1, 4), values, strict=True):
+        if bit:
+            key = _wave_key(batch, (visit, "F:X", 2, "d1", 0))
+            if not value:
+                skipped.append(key)
+            if (value and (edit != "lost" or visit == 4)) or edit == "phantom":
+                sent.append((key, b"X"))
+        else:
+            for part in (0, 1):
+                fresh = value == 9 and edit != "empty" and (edit != "stale" or part == 1)
+                key = _wave_key(batch, (visit, "F:Play", 2, "d1", part))
+                sent.append((key, b"aZc" if fresh else b"abc"))
+    sent.extend([(_wave_key(batch, (1, "F:Play", 3, "d1", part)), b"h") for part in (0, 1)])
+    sent.append((_wave_key(batch, (1, "F:Idle", 2, "d1", 0)), b"x"))
+    sent.append(
+        (_wave_key(batch, (1, "F:Play", 2, "d0", 0)), b"y" if edit in ("extra", "silent") else b"z")
+    )
+    if edit == "old":
+        sent.append(sent[0])
+    if edit == "foreign":
+        sent[-1][0]["visit"][0] = "甲"
+    return _wave_log(batch, values, bit, edit), sent, skipped
+
+
+class TestEmissionChanges:
+    @pytest.mark.parametrize(
+        "case,reason",
+        [
+            ("fall", None),
+            ("rise", None),
+            ("phase", None),
+            ("batch", None),
+            ("tail", None),
+            ("extra", "wrong_change"),
+            ("stale", "wrong_change"),
+            ("wrong", "wrong_change"),
+            ("empty", "empty_link"),
+            ("phantom", "skipped_emission"),
+            ("lost", "missing_emission"),
+            ("old", "duplicate_emission"),
+            ("second", "multiple_returns"),
+            ("site", "wrong_visit"),
+            ("foreign", "wrong_visit"),
+            ("late", "missing_link"),
+            ("early", "missing_link"),
+            ("silent", "wrong_change"),
+            ("call", "duplicate_return"),
+            ("other", "wrong_visit"),
+        ],
+        ids=lambda value: str(value),
+    )
+    def test_oracle_04(self, case, reason):
+        from qaiji.core.trace._links import verify_changes
+        from qaiji.core.trace.model import TraceInputError
+
+        bit = case in ("fall", "rise", "phantom", "lost")
+        if bit:
+            left = (int(case in ("fall", "lost")), 1)
+            right = (int(case in ("rise", "lost")), 1)
+        else:
+            left = (-7, -7)
+            right = {
+                "batch": left,
+                "silent": left,
+                "tail": (-7, 9),
+                "second": (9, 9),
+            }.get(case, (9, -7))
+        before = _wave_run(
+            "甲", left, bit, case if case in ("wrong", "empty", "phantom", "lost", "early") else ""
+        )
+        after = _wave_run("乙", right, bit, "" if case == "early" else case)
+        for run, values in ((before, left), (after, right)):
+            log = run[0]
+            assert tuple(event["extern_return"]["value"] for event in log["events"][:4:2]) == values
+            assert log["events"][1]["visit"]["ordinal"] == 1
+            if bit and not values[0]:
+                assert log["emissions"][0]["emission_link"]["skip_reason"] == "未选中"
+                assert not log["emissions"][0]["physical"]
+        if reason:
+            with pytest.raises(TraceInputError) as caught:
+                verify_changes(before, after)
+            assert reason in str(caught.value)
+            return
+        assert sum(a != b for a, b in zip(left, right, strict=True)) == int(case != "batch")
+        visit = 4 if case == "tail" else 1
+        expected = {(visit, "F:Play", 2, "d1", 0), (visit, "F:Play", 2, "d1", 1)}
+        if case == "batch":
+            expected = set()
+        if bit:
+            expected = {(1, "F:X", 2, "d1", 0)}
+        assert verify_changes(before, after) == expected
