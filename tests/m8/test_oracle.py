@@ -2190,9 +2190,299 @@ def _check_wire(case):
     assert actual == (field or raw)
 
 
+_LOG_VALID = ("base", "edges", "window", "digits", "long")
+_LOG_INVALID = {
+    **({"limit": "document"} if sys.get_int_max_str_digits() else {}),
+    "schema": "schema",
+    "unknown": "extra",
+    "identity": "identity",
+    "events": "events",
+    "emissions": "emissions",
+    "bad_events": "events",
+    "bad_emissions": "emissions",
+    "identity_digest": "digest",
+    "event_digest": "digest",
+    "emission_digest": "digest",
+    "event_digests_short": "event_digests",
+    "event_digests_extra": "event_digests",
+    "emission_digests_short": "emission_digests",
+    "emission_digests_extra": "emission_digests",
+    "targets_short": "targets",
+    "targets_extra": "targets",
+    "absent": "emissions",
+    "orphan": "emissions",
+    "wrong_target": "emission_link.emissions",
+    "plan": "execution.plan_sha256",
+    "batch": "visit.batch",
+    "call": "extern_return.visit",
+    "shift": "clock_shift.shift_cycles",
+    "skip": "emission_link.skip_reason",
+    "link": "emission_link.extern_return.content",
+    "physical": "physical.1.L0.samples",
+    "ref": "physical.1.JC_reference.sha256",
+    "nested": "visit.extra",
+    "lower": "execution.window",
+    "core": "clock_shift.core",
+    "clock": "clock_shift.qclk",
+    "value": "extern_return.value",
+    "frame": "visit.frames",
+    "depth9": "physical.1.emission.content.visit.1",
+    "deep": "depth",
+    "surrogate": "unicode",
+    "nan": "number",
+    "infinity": "number",
+    "float": "visit.ordinal",
+    "boolean": "visit.ordinal",
+}
+_LOG_BYTES = {
+    "duplicate": "duplicate",
+    "utf8": "document",
+    "trailing": "document",
+    "type": "document",
+    "overflow": "number",
+}
+_LOG_CASES = [
+    f"log.{side}.{name}"
+    for side in ("d", "l")
+    for name in (*_LOG_VALID, *_LOG_INVALID, *(_LOG_BYTES if side == "l" else ()))
+]
+
+
+def _log_document(name):
+    from copy import deepcopy
+
+    identity = _trace_record(batch="甲", window=1 if name == "window" else 17)
+    first = _events()
+    last = _events()
+    last["visit"].update(ordinal=5, round=2)
+    last["extern_return"].update(visit=["甲", 5], request_cycle=1004, return_cycle=1004)
+    last["clock_shift"] = []
+    middle = _events()
+    middle["visit"].update(ordinal=4, original_block="S")
+    middle.update(extern_return=None, clock_shift=[])
+    events = [first, middle, last]
+    targets = [
+        dict(visit=["甲", 3], operation="E:X", core=13, element="qdrv", slice=7),
+        dict(visit=["甲", 4], operation="S:玩", core=0, element="rdrv", slice=0),
+    ]
+    if name == "long":
+        identity["execution"].update(window=19, terminal_state="missing_input")
+        for ordinal in range(6, 22):
+            event = deepcopy(middle)
+            event["visit"].update(ordinal=ordinal, round=ordinal - 3)
+            events.append(event)
+        assert len(events) == 19 and events[-1]["extern_return"] is None
+    elif name == "edges":
+        n = 2**64
+        identity["execution"].update(window=n, terminal_state="returned")
+        first["visit"].update(ordinal=0, round=0, incoming_edge=None, frames={"x": 0, "y": 131071})
+        first["extern_return"].update(
+            visit=["甲", 0],
+            function_id=128,
+            result_type="fixed(32,31,signed)",
+            value=-(2**31),
+            request_cycle=0,
+            return_cycle=2**32 - 1,
+            bound=2**31 - 1,
+        )
+        first["clock_shift"] = [
+            dict(
+                call=["甲", 0, "E:1"],
+                core=core,
+                pc=pc,
+                qclk=qclk,
+                latency_cycles=2**32 - 1,
+                shift_cycles=-(2**31),
+                sync_epoch=epoch,
+            )
+            for core, pc, qclk, epoch in [(13, 2047, 2**32 - 1, n), (0, 0, 0, 0)]
+        ]
+        middle["visit"].update(ordinal=n, round=n, slot_generation=[0, n])
+        last["visit"].update(ordinal=n + 1, round=n + 1)
+        last["extern_return"].update(
+            visit=["甲", n + 1],
+            function_id=254,
+            result_type="fixed(32,0,signed)",
+            value=2**31 - 1,
+            request_cycle=2 * n,
+            return_cycle=2 * n,
+            bound=2**65,
+        )
+        targets[0]["visit"][1] = 0
+        targets[1].update(visit=["甲", n], slice=n - 1)
+    emitted = _segment_record(deepcopy(targets))
+    if name == "edges":
+        emitted["physical"][1]["L0"]["samples"] = [n - 1, n]
+    emitted["emission_link"]["extern_return"] = _log_ref(first["extern_return"]["visit"] + ["E:1"])
+    skipped = {
+        "schema": "qaiji.trace/2",
+        "emission_link": {
+            "extern_return": _log_ref(last["extern_return"]["visit"] + ["E:1"]),
+            "emissions": [],
+            "skip_reason": "条件为零",
+        },
+        "physical": [],
+    }
+    assert targets[1]["visit"][1] == middle["visit"]["ordinal"]
+    assert first["visit"]["ordinal"] != last["visit"]["ordinal"]
+    assert first["extern_return"]["call_site"] == last["extern_return"]["call_site"]
+    return {
+        "schema": "qaiji.trace/2",
+        "identity": identity,
+        "events": events,
+        "emissions": [emitted, skipped],
+    }, [targets, []]
+
+
+def _log_ref(content):
+    return {"content": content, "sha256": _identity_digest(content)}
+
+
+def _edit_log(record, name):
+    identity = record["identity"]
+    first, last = record["events"][0], record["events"][-1]
+    physical = record["emissions"][0]["physical"][1]
+    skip = record["emissions"][1]["emission_link"]
+    if name == "schema":
+        record["schema"] = "qaiji.trace/1"
+    elif name == "unknown":
+        record["extra"] = 0
+    elif name == "bad_events":
+        record["events"] = {}
+    elif name == "bad_emissions":
+        record["emissions"] = {}
+    elif name == "absent":
+        record["emissions"].pop()
+    elif name == "orphan":
+        last["extern_return"] = None
+    elif name == "plan":
+        identity["execution"]["plan_sha256"] = "a" * 64
+    elif name == "batch":
+        last["visit"]["batch"] = "乙"
+    elif name == "call":
+        last["extern_return"]["visit"][1] = 3
+    elif name == "shift":
+        first["clock_shift"][0]["shift_cycles"] = 0
+    elif name == "skip":
+        skip["skip_reason"] = None
+    elif name == "link":
+        skip["extern_return"] = _log_ref(["甲", 3, "E:1"])
+    elif name == "physical":
+        physical["L0"]["samples"] = [9, 9]
+    elif name == "ref":
+        physical["JC_reference"]["sha256"] = "a" * 64
+    elif name == "nested":
+        last["visit"]["extra"] = 0
+    elif name == "lower":
+        identity["execution"]["window"] = 0
+    elif name == "core":
+        first["clock_shift"][0]["core"] = 14
+    elif name == "clock":
+        first["clock_shift"][0]["qclk"] = 2**32
+    elif name == "value":
+        last["extern_return"]["value"] = 32768
+    elif name == "frame":
+        last["visit"]["frames"]["d1"] = 131072
+    elif name == "depth9":
+        key = physical["emission"]["content"]
+        key["visit"] = ["甲", [4]]
+        physical["emission"] = _log_ref(key)
+    elif name == "float":
+        record["events"][1]["visit"]["ordinal"] = 4.0
+    elif name == "boolean":
+        record["events"][1]["visit"]["ordinal"] = False
+    elif name in ("digits", "limit"):
+        limit = sys.get_int_max_str_digits() or 4300
+        last["extern_return"].update(request_cycle=10**limit - 1, return_cycle=10**limit - 1)
+
+
+def _check_log(case):
+    from qaiji.core.trace._trace_log import dump_trace_log_v2, load_trace_log_v2
+    from qaiji.core.trace.model import TraceInputError
+
+    _, side, name = case.split(".")
+    record, targets = _log_document(name)
+    _edit_log(record, name)
+    evidence = dict(
+        identity_digest=_identity_digest(record["identity"]),
+        event_digests=[_identity_digest(item) for item in record["events"]],
+        emission_digests=[_identity_digest(item) for item in record["emissions"]],
+        targets=targets,
+    )
+    if name in ("identity", "events", "emissions"):
+        del record[name]
+    elif name == "identity_digest":
+        evidence[name] = "0" * 64
+    elif name in ("event_digest", "emission_digest"):
+        evidence[name + "s"][-1] = "0" * 64
+    elif name.endswith("_short"):
+        evidence[name[:-6]].pop()
+    elif name.endswith("_extra"):
+        items = evidence[name[:-6]]
+        items.append(items[-1])
+    elif name == "wrong_target":
+        targets[0][1]["slice"] = 1
+        assert record["emissions"][0]["physical"][1]["emission"]["content"]["slice"] == 0
+
+    raw = _wire_bytes(record)
+    data = raw
+    if name in ("nan", "infinity", "overflow", "deep"):
+        token, node = {
+            "nan": (b"NaN", float("nan")),
+            "infinity": (b"Infinity", float("inf")),
+            "overflow": (b"1e9999", None),
+            "deep": (b"[" * 2000 + b"1" + b"]" * 2000, 1),
+        }[name]
+        if name == "deep":
+            for _ in range(2000):
+                node = [node]
+        record["events"][-1]["visit"]["values"]["a"] = node
+        data = raw.replace(
+            b'"round":2,"slot_generation":[2,0],"values":{"a":-7',
+            b'"round":2,"slot_generation":[2,0],"values":{"a":' + token,
+        )
+    elif name == "limit":
+        limit = sys.get_int_max_str_digits()
+        record["events"][-1]["extern_return"]["return_cycle"] = 10**limit
+        data = raw.replace(b'"return_cycle":' + b"9" * limit, b'"return_cycle":1' + b"0" * limit)
+    elif name == "surrogate":
+        record["identity"]["execution"]["build_fingerprint"] = "\ud800"
+        data = raw.replace(b"build-9\\u000a" + "甲".encode(), b"\\ud800")
+    elif name == "duplicate":
+        data = raw.replace(b'"round":2', b'"round":9,"round":2')
+    elif name == "trailing":
+        data += b"[]"
+    elif name == "utf8":
+        data = raw.replace("外壳".encode(), b"\xff")
+    elif name == "type":
+        data = bytearray(raw)
+    if name in (*_LOG_BYTES, "surrogate", "limit", "nan", "infinity", "deep"):
+        assert type(data) is not bytes or raw != data
+    error = (_LOG_INVALID | _LOG_BYTES).get(name)
+    try:
+        if side == "d":
+            encoded = dump_trace_log_v2(record, **evidence)
+            assert type(encoded) is bytes
+            if not error:
+                assert encoded == raw
+                decoded = load_trace_log_v2(encoded, **evidence)
+                assert type(decoded) is dict and _wire_bytes(decoded) == raw
+        else:
+            decoded = load_trace_log_v2(data, **evidence)
+            assert type(decoded) is dict
+            if not error:
+                assert _wire_bytes(decoded) == raw
+    except TraceInputError as exc:
+        actual = str(exc).split()[0]
+    else:
+        actual = None
+    assert actual == error
+
+
 @pytest.mark.parametrize(
     "case",
     [
+        *_LOG_CASES,
         *_WIRE_CASES,
         *_LEGACY_CASES,
         *_EVENT_CASES,
@@ -2217,6 +2507,9 @@ def test_oracle_03(case, tmp_path):
     from qaiji.core.trace._identity import partition, read_identity
     from qaiji.core.trace.model import TraceInputError
 
+    if case in _LOG_CASES:
+        _check_log(case)
+        return
     if case in _WIRE_CASES:
         _check_wire(case)
         return
