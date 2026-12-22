@@ -1045,6 +1045,131 @@ def test_oracle_02(source, stream, window, path, frame, boundary, tmp_path):
     assert json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
+def _outcome(call):
+    """Return the result or the full error record, so that one comparison covers both."""
+    try:
+        return call()
+    except Exception as error:
+        fields = [getattr(error, name, None) for name in ("code", "location", "expected", "actual")]
+        return (type(error).__name__, *fields)
+
+
+def _unreadable():
+    raise RuntimeError("a measurement was read")
+    yield
+
+
+@pytest.mark.parametrize("entry", ["observe", "evaluate"])
+@pytest.mark.parametrize("window", [0, -1, 1.0, True], ids=repr)
+def test_window_is_rejected_before_measurement(window, entry):
+    """An invalid window is rejected before the first measurement is read."""
+    from qaiji.core.semantics import interpreter
+
+    graph, _ = _boundary_graph("API", None, [])
+    outcome = _outcome(lambda: getattr(interpreter, entry)(graph, _unreadable(), window))
+    expected = ("GraphError", "invalid_window", "window", "positive integer", window)
+    # repr separates True, 1 and 1.0. Equality does not.
+    assert repr(outcome) == repr(expected)
+
+
+def test_window_one_is_accepted():
+    """The smallest valid window stops after one visit to the loop body."""
+    from qaiji.core.semantics.interpreter import observe
+
+    graph, _ = _boundary_graph("API", None, [])
+    stream = iter([1, 1, 0])
+    outcome = _outcome(lambda: observe(graph, stream, 1))
+    (repeat,) = [edge for edge in graph.edges if edge.source == edge.target]
+    (enter,) = [e for e in graph.edges if e.source == graph.entry and e.target == repeat.source]
+    assert outcome[0] == "observed_prefix", outcome
+    assert [visit.block for visit in outcome.visits] == [graph.entry, repeat.source]
+    assert outcome.visits[1].incoming == enter.id
+    assert outcome.next_edge == repeat.id
+    assert list(stream) == [0]
+
+
+_OPERATIONS = "measure, ExternCall, assign, increment, below, ShiftPhase, Play, X or CZ"
+_REJECTIONS = {
+    "index_bool": ("extern_argument", "delta_var", "variable index", True),
+    "index_low": ("extern_argument", "delta_var", "variable index", -1),
+    "index_high": ("extern_argument", "delta_var", "variable index", 5),
+    "no_call": ("extern_argument", "delta_var", "previous call", "r"),
+    "other_name": ("extern_argument", "delta_var", "fixed call result", "a"),
+    "bit_result": ("extern_argument", "delta_var", "fixed call result", "r"),
+    "unknown_operation": ("invalid_operation", "blocks.F.operations[1]", _OPERATIONS, "Y"),
+    "unknown_frame": ("invalid_operation", "blocks.F.operations[1]", _OPERATIONS, "Play"),
+    "not_entry": ("unsupported_loop", "E", "counter back edge", "NE"),
+    "no_increment": ("unsupported_loop", "E", "counter back edge", "NE"),
+}
+
+
+def _rejected_graph(case, graph):
+    """Change one property of a graph that runs to its return block."""
+    from qaiji.core.program.cfg import Block, Edge
+
+    start, frame, step, end = graph.blocks
+    enter, leave, done, back = graph.edges
+    shift, play = frame.operations
+    indexes = {"index_bool": True, "index_low": -1, "index_high": 5, "other_name": 1}
+    if case in indexes:
+        frame = replace(frame, operations=((*shift[:2], ("delta_var", indexes[case])), play))
+    elif case == "no_call":
+        start = replace(start, operations=(start.operations[0], ("assign", "r", 0)))
+    elif case == "bit_result":
+        variables = tuple((name, "bit" if name == "r" else key) for name, key in graph.variables)
+        graph = replace(graph, variables=variables, types=graph.types[:2])
+    elif case in ("unknown_operation", "unknown_frame"):
+        other = ("Y", 0) if case == "unknown_operation" else ("Play", "d9")
+        frame = replace(frame, operations=(shift, other))
+    elif case == "no_increment":
+        back = replace(back, args=("round",))
+    blocks, edges = (start, frame, step, end), (enter, leave, done, back)
+    if case != "not_entry":
+        return replace(graph, blocks=blocks, edges=edges)
+    # Put a block before the loop. The loop header is then not the graph entry.
+    first = Block("A", "root", ("round",), (), ("jump",))
+    start = replace(start, parameters=("local",))
+    step = replace(step, operations=(("increment", "local", "next_round"), step.operations[1]))
+    return replace(
+        graph,
+        entry="A",
+        regions=(replace(graph.regions[0], entries=("A",)),),
+        blocks=(first, start, frame, step, end),
+        edges=(Edge("AE", "A", "E", None, ("round",)), *edges),
+        variables=(*graph.variables, ("local", "word")),
+    )
+
+
+@pytest.mark.parametrize("case", _REJECTIONS)
+def test_graph_rejections(case):
+    """Each changed graph passes the codec. The interpreter then gives the full error record."""
+    from tests.m8.test_origin import _frame_graph
+
+    from qaiji.core.classical_expr import BitType, FixedType
+    from qaiji.core.program.call import FunctionSpec
+    from qaiji.core.program.graph_codec import load_graph
+    from qaiji.core.semantics.interpreter import observe
+
+    def run(graph, kind):
+        spec = FunctionSpec(131, "v", (0,), kind, 2000)
+        return observe(
+            load_graph(dump_graph(graph)),
+            [0, 1],
+            7,
+            entry_values={"round": 0},
+            functions={"decode": spec},
+            version="v",
+            returns=[1, 0],
+        )
+
+    valid = _frame_graph(2, False)
+    fixed = FixedType(16, 12, True)
+    assert run(valid, fixed).status == "returned"
+    kind = BitType() if case == "bit_result" else fixed
+    outcome = _outcome(lambda: run(_rejected_graph(case, valid), kind))
+    assert repr(outcome) == repr(("GraphError", *_REJECTIONS[case]))
+
+
 _COMPILE_FIELDS = (
     "semantic",
     "origin",
