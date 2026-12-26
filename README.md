@@ -35,12 +35,17 @@
   保留为 `LoopedCircuit`。`from_qasm3` 拒收循环。
   范围外构件抛出明确的 `QaijiIRError` 子类，不会被静默忽略。展开的等价级别、`cu3` 相位差和
   广播边界见[编解码器文档](doc/source/api/codec.rst)。
+- **控制流图与外部调用**（`qaiji.core.program`、`qaiji.codec.graph`）：`ControlFlowGraph` 保存块、
+  带标签的边与区域，支持嵌套条件、没有固定轮数的循环与多入口区域。`parse_graph` 读取 OpenQASM 3
+  子集，`load_graph` 读取 `qaiji.cfg/1` 文档，错误抛出 `GraphError`。`ExternCall` 记录对外部函数的调用，
+  `FunctionSpec` 声明编号、版本、返回类型与延迟上界。`observe` 按给定的测量值执行图，不计算量子态。
 - **L1 脉冲与 L0 采样波形**（`qaiji.core.pulse`、`qaiji.core.waveform`）：L1 记录端口、帧与绝对时间指令
   （`Play`、`ShiftPhase`、`Acquire`），`check_pulse_program` 检查 L1 程序与生成它的 L2 调度一致。
   L0 记录实值 DAC 通道、分段样本与变换。`sample_play` 只给出静态 `Play` 的参考采样，
   拒收追踪帧上的 `Play` 与含动态参数的 `Play`。
   L1 的可选经典段（`ClassicalSection`）声明经典变量，按时间记录 `ReadFproc` 与 `Assign`；
   `check_field_widths` 检查变量宽度能否写入目标脉冲字段。
+  `ChannelLayout` 记录通道与端口，`load_wire` 读取按布局编码的切片，`load_replay` 读取回放清单。
   两层都有严格的编解码与内容身份，只使用标准库。
 - **L2 原生调度**（`qaiji.core.native`、`qaiji.core.program_native`）：显式时长与资源配置下的
   CZ 基底展开和确定性调度、严格 JSON 往返，以及独立的来源、规则、矩阵与时序认证；
@@ -60,9 +65,12 @@
   P 层只使用标准库，不执行时间演化。
 - **T 层轨迹与保持证书**（`qaiji.core.trace`）：轨迹日志、保持证书与容差表的值类型和
   严格编解码。`check_certificate` 独立重算证书的每条结论，`verify_declared_limits`
-  检查证书的边界声明与被引用日志一致。`dump_integer_sequence` 编码整数序列观测。本包不产生轨迹。
+  检查证书的边界声明与被引用日志一致。`dump_integer_sequence` 编码整数序列观测。
+  `load_trace_log_v2` 与 `load_certificate_v2` 读取 `qaiji.trace/2` 日志与 2.0 证书，
+  旧格式仍由原有入口读取。本包不产生轨迹。
 
-可运行教程：[L2 原生调度](doc/source/getting-started/native-schedule.rst)、
+可运行教程：[控制流图与外部调用](doc/source/getting-started/control-flow.rst)、
+[L2 原生调度](doc/source/getting-started/native-schedule.rst)、
 [L4 语义摘要](doc/source/getting-started/semantics.rst)、
 [L5 程序校验](doc/source/getting-started/program.rst)、
 [P 层连续演化契约](doc/source/getting-started/physical.rst)。

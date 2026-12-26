@@ -6,6 +6,27 @@ git tags via `poetry-dynamic-versioning`.
 
 ## [Unreleased]
 
+### Release notes
+
+- Control-flow graphs are public in `qaiji.core.program`: `ControlFlowGraph`, `Region`, `Block`
+  and `Edge`, with the `qaiji.cfg/1` document format. A graph can have nested conditions, loops
+  without a fixed number of rounds and regions with more than one entry. `qaiji.codec.graph`
+  reads a subset of OpenQASM 3 into a graph.
+- `ExternCall` and `FunctionSpec` describe a call of an external function with a bit or a signed
+  fixed-point result and a latency bound.
+- `qaiji.core.semantics.interpreter` executes a graph on given measurement results. It does not
+  compute quantum states.
+- `ShiftPhase` takes `delta_var` for a phase that a result gives. `delta_rad` is now optional.
+  Exactly one of them is necessary.
+- `qaiji.core.waveform` has channel layouts (QL1), slices (QW01), replay manifests
+  (`qaiji.replay/1`) and `migrate_segment` for segments of the earlier format.
+- `qaiji.core.trace` has `qaiji.trace/2` logs, certificates 2.0, links between returns and
+  emissions, and checks of `m8.evidence/1` manifests.
+- `GraphError` is a `QaijiIRError` and a `ValueError`. The page of the graph diagnostics explains
+  each code.
+- No public name is removed. The entries of trace logs 1.0 and certificates 1.1 do not change.
+  Readers of 0.8.3 and 0.8.4 refuse the new formats. They do not drop fields silently.
+
 ## v0.8.4 (2026-12-17)
 
 ### Docs

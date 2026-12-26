@@ -42,6 +42,7 @@ _CODED = (
 _STALE = (
     r"未公开导出图类型",
     r"未提供内部图的执行接口",
+    r"内部控制流图",
     r"不支持外部调用",
     r"编译器 IR 中没有找到循环",
     r"does not support external calls",
@@ -144,6 +145,71 @@ def test_docsq_01_codes(copy: Path) -> None:
         text = path.read_text(encoding="utf-8")
         path.write_text(text.replace("``region_crossing``", "``other``"), encoding="utf-8")
     assert _audit(copy) == [("diagnostics", 0, "region_crossing")]
+
+
+# 格式的限制，以及写明它们的页面。
+_LIMITS = {
+    "api/waveform.rst": (
+        "旧段的 f64le 样本逐位复制",
+        "不能拆回各端口",
+        "旧文档仍可读取",
+    ),
+    "api/trace.rst": ("上文的值类型和读写入口保留原有版本限制", "读者拒收未知能力"),
+}
+
+
+def _missing_limits(root: Path) -> list[tuple[str, str]]:
+    pages = {page: (root / _DOCS / page).read_text(encoding="utf-8") for page in _LIMITS}
+    return [
+        (page, text) for page, texts in _LIMITS.items() for text in texts if text not in pages[page]
+    ]
+
+
+@pytest.mark.parametrize("text", [None, "不能拆回各端口", "读者拒收未知能力"])
+def test_docsq_02(copy: Path, text: str | None) -> None:
+    """接口页写明旧格式的限制。缺少任何一条时报出该页。"""
+    if text is None:
+        assert _missing_limits(_ROOT) == []
+        return
+    (page,) = [page for page, texts in _LIMITS.items() if text in texts]
+    _replace(copy / _DOCS / page, text, "")
+    assert _missing_limits(copy) == [(page, text)]
+
+
+def _named(path: Path) -> set[str]:
+    """返回功能一节中用反引号标出的标识符与格式名。"""
+    text = path.read_text(encoding="utf-8")
+    section = re.split(r"^## ", text, flags=re.M)[1]
+    return set(re.findall(r"`([A-Za-z_][\w./]*)`", section))
+
+
+def test_docsq_02_readme(copy: Path) -> None:
+    """两份 README 列出相同的名字，并包含控制流图、外部调用与新格式。"""
+    chinese, english = _ROOT / "README.md", copy / "README_EN.md"
+    necessary = {"ControlFlowGraph", "ExternCall", "observe", "ChannelLayout", "load_replay"}
+    necessary |= {"load_trace_log_v2", "load_certificate_v2", "qaiji.codec.graph"}
+    assert necessary - _named(chinese) == set()
+    assert _named(chinese) ^ _named(english) == set()
+    _replace(english, "`ExternCall`", "an external call")
+    assert _named(chinese) - _named(english) == {"ExternCall"}
+
+
+def _examples(root: Path) -> str:
+    """返回控制流入门页中全部可执行的代码。"""
+    text = (root / _DOCS / "getting-started/control-flow.rst").read_text(encoding="utf-8")
+    blocks = re.findall(r"^\.\. testcode:: control-flow\n\n((?:   .*\n|\n)+)", text, re.M)
+    assert len(blocks) == 2
+    return "\n".join(re.sub(r"^   ", "", block, flags=re.M) for block in blocks)
+
+
+def test_docsq_02_example(copy: Path) -> None:
+    """循环与外部调用的示例可以执行，其断言能发现不同的结果。"""
+    code = _examples(_ROOT)
+    exec(compile(code, "control-flow", "exec"), {})
+    for old, new in (("[1, 1, 0]", "[1, 0]"), ("returns=[1, 0]", "returns=[0, 1]")):
+        assert code.count(old) == 1
+        with pytest.raises(AssertionError):
+            exec(compile(code.replace(old, new), "control-flow", "exec"), {})
 
 
 def test_docsq_01_errors() -> None:

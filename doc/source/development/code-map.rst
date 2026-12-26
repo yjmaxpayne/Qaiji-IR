@@ -78,13 +78,13 @@ L3 没有独立的子包：条件节点、经典变量与赋值在 ``core/classi
 有界循环在 ``core/loop.py`` 中定义，经典表达式在 ``core/classical_expr.py`` 中定义。
 依赖边由 L4 的 ``dataflow.py`` 生成，读前写入与结果就绪由 L2 的 ``validation.py`` 检查。
 
-L3 的内部控制流图位于 ``core/program/``。
+L3 的控制流图位于 ``core/program/``。
 ``cfg.py`` 定义区域、块和边。``graph_codec.py`` 读写 ``qaiji.cfg/1`` 图文档。
 语义摘要只取决于规范图。来源摘要取决于文件摘要和来源表。
 图结构与编解码测试见 ``tests/m8/test_graph.py``。
 
 ``core/program/flow.py`` 检查变量取值。它还根据测量结果追踪取值。
-``codec/graph.py`` 从 OpenQASM 3 子集读取内部图。
+``codec/graph.py`` 从 OpenQASM 3 子集读取控制流图。
 它也能读取原图文档。文档和已有图共用操作和取值检查。
 ``bind_graph_calls`` 检查每条到达路径上的本轮测量。
 它按原块和操作下标记录每次调用的测量槽。

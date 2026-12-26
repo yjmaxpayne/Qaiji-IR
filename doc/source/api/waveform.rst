@@ -85,7 +85,8 @@ L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.na
 2. ``dump_wire`` 和 ``load_wire`` 按布局读写 QW01。
    ``WireRecord`` 的周期相对片首。片格式错误抛出 ``WireError``，诊断码为 ``wire_invalid``。
    ``migrate_segment`` 把已有波形的一段迁移为实数切片，返回 ``MigratedSegment``。
-   旧段不存在，或缺少端口绑定依据时，诊断码为 ``legacy_binding_missing``。
+   旧段的 f64le 样本逐位复制。已经混合的通道只保留总和，不能拆回各端口。
+   旧段不存在，或缺少端口绑定依据时，诊断码为 ``legacy_binding_missing``。此时旧文档仍可读取。
 3. ``dump_replay`` 和 ``load_replay`` 读写 ``qaiji.replay/1``。
    清单编码错误抛出 ``ReplayError``。
    ``load_stream`` 按独立清单检查片序与时间。片号、片数或前片摘要不符时，诊断码为 ``stream_order``。
