@@ -8,11 +8,13 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Literal
 
+from qaiji.exceptions import QaijiIRError
+
 CFG_VERSION = "qaiji.cfg/1"
 type Instruction = tuple[str, *tuple[object, ...]]
 
 
-class GraphError(ValueError):
+class GraphError(QaijiIRError, ValueError):
     """记录首个结构错误的位置、期望值和实值。"""
 
     def __init__(self, code: str, location: str, expected: object, actual: object) -> None:

@@ -16,6 +16,9 @@
 - :class:`~qaiji.core.native.NativeInputError`，见 :doc:`native`。它同时继承 ``ValueError``，
   所以 ``except QaijiIRError`` 与 ``except ValueError`` 都捕获它。
 - :class:`~qaiji.core.trace.TraceInputError`，见 :doc:`trace`。它同时继承 ``ValueError``。
+- :class:`~qaiji.core.program.GraphError`，见 :doc:`graph_errors`。它同时继承 ``ValueError``。
+- :class:`~qaiji.core.waveform.LayoutError`、:class:`~qaiji.core.waveform.WireError` 与
+  :class:`~qaiji.core.waveform.ReplayError`，见 :doc:`waveform`。三者都是 ``WaveformContractError`` 的子类。
 - :class:`~qaiji.core.classical_expr.ClassicalTypeError`，见 :doc:`classical_expr`。
   它同时继承 ``TypeError``。
 

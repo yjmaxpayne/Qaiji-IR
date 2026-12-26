@@ -281,7 +281,9 @@ for 循环头对应计数块。来源记录依次列出退出边和回边。
 该前驱须以定点调用和无条件跳转结束。修正使用该调用的返回变量。
 后续播放必须使用同一帧。图入口只记录这些操作。
 
-本包未公开导出图类型和图入口。本包未提供内部图的执行接口。
+图类型从 ``qaiji.core.program`` 导出。读取源码的入口留在 ``qaiji.codec.graph`` 模块中，没有再导出。
+``qaiji.core.semantics.interpreter`` 的 ``observe`` 按给定的测量值执行图，见 :doc:`/api/semantics`。
+它给出访问、门与帧，不计算量子态。
 ``trace_values`` 只根据给定的测量结果追踪取值。
 实现位置见 :doc:`/development/code-map`。
 
@@ -296,6 +298,6 @@ EmuPlat 中现有的反馈降级可以作为移植的起点；下面的名称不
   并记录结果就绪延迟 ``tau_ns``。
 - VPPU 指令集的 ALU 运算有 ``ID0``、``ADD``、``SUB``、``EQ``、``LE``、``GE``、``ID1``、``ZERO``，
   没有不等、小于或大于。扩展谓词时，须用这些运算组合，或扩展指令集。
-- 在 EmuPlat 的编译器 IR 中没有找到循环或多位寄存器谓词。
+- EmuPlat 的图路线把含循环与外部调用的图降级到设备指令。其中没有找到多位寄存器谓词。
 
 相关层：L2（:doc:`native-schedule`）、L4（:doc:`semantics`）。层间连接见 :doc:`layer-relations`。

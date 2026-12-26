@@ -112,6 +112,9 @@ v0 缺少权威控制树，不能认证该深度不变量。
 ``index_program`` 还检查 L4 载荷和来源。
 ``check_values`` 和 ``reaching_definitions`` 检查变量与形参。
 ``bind_calls`` 按静态调用点匹配函数声明。调用方另行检查动态测量代次。
+错误抛出 ``GraphError``。全部诊断代码见 :doc:`graph_errors`。
+从 OpenQASM 源码读取图的入口在 ``qaiji.codec.graph`` 模块中，没有从 ``qaiji`` 或 ``qaiji.codec`` 再导出。
+执行图的参考解释器见 :doc:`semantics`。
 
 .. autodata:: qaiji.core.program.CFG_VERSION
 

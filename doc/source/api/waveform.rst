@@ -78,14 +78,17 @@ L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.na
 布局、实发片与回放
 ------------------
 
-1. ``ChannelLayout`` 记录通道与端口。``LayoutBinding`` 检查端口声明。
-   ``dump_layout`` 和 ``load_layout`` 读写 QL1。布局错误抛出 ``LayoutError``。
+1. ``ChannelLayout`` 记录通道与端口，每行为一个 ``LayoutRow``。
+   ``PortGrid`` 声明一个端口的采样率与时基。``LayoutBinding`` 检查端口声明。
+   ``layout_digest`` 返回布局规范字节的 SHA-256。
+   ``dump_layout`` 和 ``load_layout`` 读写 QL1。布局错误抛出 ``LayoutError``，诊断码为 ``layout_invalid``。
 2. ``dump_wire`` 和 ``load_wire`` 按布局读写 QW01。
-   ``WireRecord`` 的周期相对片首。片格式错误抛出 ``WireError``。
-   ``migrate_segment`` 把已有波形的一段迁移为实数切片。
+   ``WireRecord`` 的周期相对片首。片格式错误抛出 ``WireError``，诊断码为 ``wire_invalid``。
+   ``migrate_segment`` 把已有波形的一段迁移为实数切片，返回 ``MigratedSegment``。
+   旧段不存在，或缺少端口绑定依据时，诊断码为 ``legacy_binding_missing``。
 3. ``dump_replay`` 和 ``load_replay`` 读写 ``qaiji.replay/1``。
    清单编码错误抛出 ``ReplayError``。
-   ``load_stream`` 按独立清单检查片序与时间。
+   ``load_stream`` 按独立清单检查片序与时间。片号、片数或前片摘要不符时，诊断码为 ``stream_order``。
    ``verify_replay`` 还检查根摘要、变换链与目标字摘要。
    调用方另行复算变换和量化。
 

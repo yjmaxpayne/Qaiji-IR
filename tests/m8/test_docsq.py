@@ -1,0 +1,163 @@
+# Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
+# SPDX-License-Identifier: Apache-2.0
+"""把发布文档与公开名、诊断代码和现有能力逐项比较。"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+import qaiji
+
+_ROOT = Path(__file__).resolve().parents[2]
+_DOCS = Path("doc/source")
+# 每个公开模块的接口页。
+_PAGES = {
+    "qaiji.core.program": "api/program.rst",
+    "qaiji.core.pulse": "api/pulse.rst",
+    "qaiji.core.semantics.interpreter": "api/semantics.rst",
+    "qaiji.core.trace": "api/trace.rst",
+    "qaiji.core.waveform": "api/waveform.rst",
+}
+# 抛出诊断代码的模块。代码是 GraphError 或 _fail 的首个参数，或关键字参数 code。
+_CODED = (
+    "codec/graph.py",
+    "core/program/call.py",
+    "core/program/cfg.py",
+    "core/program/flow.py",
+    "core/program/graph_codec.py",
+    "core/program/origin.py",
+    "core/pulse/_frames.py",
+    "core/semantics/interpreter.py",
+    "core/waveform/layout.py",
+    "core/waveform/replay.py",
+    "core/waveform/wire.py",
+)
+# 现有能力已否定的旧说法。
+_STALE = (
+    r"未公开导出图类型",
+    r"未提供内部图的执行接口",
+    r"不支持外部调用",
+    r"编译器 IR 中没有找到循环",
+    r"does not support external calls",
+)
+
+
+def _codes() -> set[str]:
+    """从源码收集诊断代码。不从文档推导预期。"""
+    found = set()
+    for name in _CODED:
+        for node in ast.walk(ast.parse((_ROOT / "src/qaiji" / name).read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            function = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            values = [item.value for item in node.keywords if item.arg == "code"]
+            if function in ("GraphError", "_fail"):
+                values += node.args[:1]
+            found |= {
+                item.value
+                for item in values
+                if isinstance(item, ast.Constant) and re.fullmatch(r"[a-z0-9_]+", str(item.value))
+            }
+    return found
+
+
+def _mentions(text: str, name: str) -> bool:
+    return (
+        re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)|\.{re.escape(name)}(?!\w)", text) is not None
+    )
+
+
+def _audit(root: Path) -> list[tuple[str, int, str]]:
+    """返回过期语句的文件与行号，以及缺少条目的名字。缺项的行号为 0。"""
+    found = []
+    pages = {path.relative_to(root): path.read_text(encoding="utf-8") for path in _files(root)}
+    for path, text in pages.items():
+        for number, line in enumerate(text.splitlines(), 1):
+            found += [(str(path), number, old) for old in _STALE if re.search(old, line)]
+    for module, page in _PAGES.items():
+        text = pages[_DOCS / page]
+        names = importlib.import_module(module).__all__
+        found += [(page, 0, name) for name in names if not _mentions(text, name)]
+    whole = "\n".join(text for path, text in pages.items() if path.is_relative_to(_DOCS))
+    found += [("diagnostics", 0, code) for code in sorted(_codes()) if f"``{code}``" not in whole]
+    return found
+
+
+def _files(root: Path) -> list[Path]:
+    return [root / "README.md", root / "README_EN.md", *sorted((root / _DOCS).rglob("*.rst"))]
+
+
+@pytest.fixture
+def copy(tmp_path: Path) -> Path:
+    """复制文档。负控只改副本。"""
+    shutil.copytree(_ROOT / _DOCS, tmp_path / _DOCS)
+    for name in ("README.md", "README_EN.md"):
+        shutil.copy2(_ROOT / name, tmp_path / name)
+    return tmp_path
+
+
+def _replace(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def test_docsq_01() -> None:
+    """文档没有过期语句，并写出每个公开名和诊断代码。"""
+    assert _audit(_ROOT) == []
+
+
+@pytest.mark.parametrize("old", ["本包不支持外部调用。", "It does not support external calls."])
+def test_docsq_01_old_claim(copy: Path, old: str) -> None:
+    """审计报出旧能力声明的文件与行号。"""
+    page = copy / _DOCS / "core-concepts/hybrid-control.rst"
+    lines = page.read_text(encoding="utf-8").splitlines()
+    page.write_text("\n".join([*lines[:9], old, *lines[9:]]) + "\n", encoding="utf-8")
+    found = _audit(copy)
+    assert [item[:2] for item in found] == [(str(_DOCS / "core-concepts/hybrid-control.rst"), 10)]
+
+
+@pytest.mark.parametrize(
+    ("page", "name"),
+    [
+        ("api/semantics.rst", "observe"),
+        ("api/program.rst", "ExternCall"),
+        ("api/waveform.rst", "migrate_segment"),
+    ],
+)
+def test_docsq_01_lost_name(copy: Path, page: str, name: str) -> None:
+    """审计报出没有条目的公开名。"""
+    _replace(copy / _DOCS / page, name, "other")
+    assert _audit(copy) == [(page, 0, name)]
+
+
+def test_docsq_01_codes(copy: Path) -> None:
+    """审计报出没有说明的诊断代码。代码取自源码。"""
+    assert {"region_crossing", "l4_count", "wire_invalid", "layout_invalid"} <= _codes()
+    for path in _files(copy):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("``region_crossing``", "``other``"), encoding="utf-8")
+    assert _audit(copy) == [("diagnostics", 0, "region_crossing")]
+
+
+def test_docsq_01_errors() -> None:
+    """各子包导出的异常都继承 QaijiIRError，因此捕获基类就能处理全部错误。"""
+    modules = [*_PAGES, "qaiji", "qaiji.core.classical_expr", "qaiji.core.native"]
+    modules += ["qaiji.core.physical", "qaiji.core.program_native"]
+    errors = set()
+    for module in map(importlib.import_module, modules):
+        values = (getattr(module, name) for name in module.__all__)
+        errors |= {v for v in values if isinstance(v, type) and issubclass(v, Exception)}
+    assert len(errors) > 15
+    assert {
+        error.__name__ for error in errors if not issubclass(error, qaiji.QaijiIRError)
+    } == set()
+    graph = importlib.import_module("qaiji.core.program").GraphError
+    # 已有代码用 ValueError 捕获图错误。
+    assert issubclass(graph, ValueError)

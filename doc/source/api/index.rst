@@ -121,6 +121,7 @@ T 层接口从 ``qaiji.core.trace`` 导入，见 :doc:`trace`。各层的实现�
    semantics
    region
    program
+   graph_errors
    program_native
    physical
    trace

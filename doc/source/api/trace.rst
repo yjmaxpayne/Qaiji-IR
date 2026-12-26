@@ -18,6 +18,14 @@ T 层轨迹与保持证书接口
 任一比较超限时为 ``exceeded``；否则有层被排除时为 ``excluded``；否则为 ``within``。
 ``ToleranceTable`` 是冻结容差文件，每个跨层比较名一项。
 
+证书还使用下列值类型：
+
+- ``Comparison`` 记录一项数值比较及支撑它的事件。
+- ``Exclusion`` 记录主导键与期望键不同的层。
+- ``SymbolicLevel`` 记录一个降级阶段的符号等价级别。
+- ``ResultLatency`` 记录测量结果的假定延迟与来源。
+- ``ToleranceEntry`` 记录一个量的校准离散度与容差。``ToleranceSource`` 标识容差文件与选取规则。
+
 ``Assumptions`` 记录证书的假设，检查与引用都不使用这些假设。
 ``measurement_source`` 取 ``adc``、``injected`` 或 ``none``。
 ``readout_model`` 取 ``static_photon_number``。1.0 遗留对象的这两个字段为 ``None``。
@@ -119,10 +127,11 @@ T 层轨迹与保持证书接口
 1. ``dump_trace_log_v2`` 和 ``load_trace_log_v2`` 读写 ``qaiji.trace/2``。
    调用方须独立提供身份、访问和实发记录的摘要。
    每次返回还需要对应的实发键列表。
-2. ``read_identity`` 分开编译与执行身份。``partition`` 按批次和后端分组。
-   ``read_events`` 检查访问与调用。``read_emissions`` 检查返回影响的实发键。
+2. ``read_identity`` 分开编译与执行身份，返回 ``TraceIdentity``。
+   它含一个 ``Compilation`` 与一个 ``Execution``。``partition`` 按批次和后端分组。
+   ``read_events`` 检查访问与调用，返回 ``VisitEvents``。``read_emissions`` 检查返回影响的实发键。
 3. ``verify_links`` 检查双向引用。``verify_changes`` 按共同访问和静态点比较两次执行。
-   ``verify_evidence`` 用独立封存的目录检查样例与需求索引。
+   ``verify_evidence`` 用独立封存的目录检查 ``m8.evidence/1`` 清单的样例与需求索引。
 4. ``dump_certificate_v2`` 和 ``load_certificate_v2`` 读写
    ``qaiji.t.preservation_certificate/2.0``。
    ``read_certificate`` 检查参照、能力、判定和摘要。读者拒收未知能力。
