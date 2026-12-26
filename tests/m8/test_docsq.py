@@ -6,8 +6,13 @@ from __future__ import annotations
 
 import ast
 import importlib
+import json
+import os
 import re
 import shutil
+import subprocess
+import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -210,6 +215,81 @@ def test_docsq_02_example(copy: Path) -> None:
         assert code.count(old) == 1
         with pytest.raises(AssertionError):
             exec(compile(code.replace(old, new), "control-flow", "exec"), {})
+
+
+@pytest.fixture(scope="module")
+def package(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """在副本中先构建源码包，再由它构建安装包，并返回解压后的目录。"""
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.fail("uv is required to build the package")
+    folder = tmp_path_factory.mktemp("package")
+    tree = folder / "tree"
+    shutil.copytree(_ROOT / "src", tree / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        shutil.copy2(_ROOT / name, tree / name)
+    env = os.environ | {"POETRY_DYNAMIC_VERSIONING_BYPASS": "0.0.0"}
+    command = [uv, "build", "--python", sys.executable, "--out-dir", str(folder / "dist")]
+    done = subprocess.run(command, cwd=tree, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    (archive,) = (folder / "dist").glob("*.whl")
+    assert len(list((folder / "dist").glob("*.tar.gz"))) == 1
+    with zipfile.ZipFile(archive) as content:
+        content.extractall(folder / "content")
+    return folder / "content"
+
+
+# 在独立进程中只从给定目录导入，并报告每个模块的来源与公开名。
+_IMPORT = """
+import importlib, json, sys
+sys.path.insert(0, sys.argv[1])
+found = {}
+for name in sys.argv[2:]:
+    module = importlib.import_module(name)
+    found[name] = [module.__file__, sorted(module.__all__)]
+print(json.dumps(found))
+"""
+
+
+def _imported(folder: Path) -> tuple[dict[str, list[str]], str]:
+    """返回从该目录导入的公开名，以及导入失败的原因。"""
+    command = [sys.executable, "-I", "-B", "-c", _IMPORT, str(folder), *_PAGES]
+    done = subprocess.run(command, capture_output=True, text=True, cwd=folder)
+    if done.returncode:
+        return {}, done.stderr.strip().splitlines()[-1]
+    names = {}
+    for module, (file, exported) in json.loads(done.stdout).items():
+        # 工作树也在解释器的路径上，因此须检查来源。
+        assert Path(file).is_relative_to(folder), file
+        names[module] = exported
+    return names, ""
+
+
+def test_docsq_03(package: Path, tmp_path: Path) -> None:
+    """安装包可以独立导入。缺少外部调用模块时，导入失败并给出该模块。"""
+    names, error = _imported(package)
+    assert error == ""
+    assert "ExternCall" in names["qaiji.core.program"]
+    shutil.copytree(package, tmp_path / "broken")
+    (tmp_path / "broken/qaiji/core/program/call.py").unlink()
+    names, error = _imported(tmp_path / "broken")
+    assert (names, "qaiji.core.program.call" in error) == ({}, True)
+
+
+def test_docsq_03_names(package: Path) -> None:
+    """安装包与源码有相同的文件和公开名。"""
+    names, _ = _imported(package)
+    expected = {name: sorted(importlib.import_module(name).__all__) for name in _PAGES}
+    assert names == expected
+    files = {
+        str(path.relative_to(root)): path.read_bytes()
+        for root in (package, _ROOT / "src")
+        for path in root.rglob("*")
+        if path.is_file() and path.suffix in (".py", ".typed") and path.name != "version.py"
+    }
+    for name, data in files.items():
+        assert (name, (package / name).read_bytes()) == (name, data)
+        assert (_ROOT / "src" / name).is_file(), name
 
 
 def test_docsq_01_errors() -> None:
