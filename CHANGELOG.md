@@ -4,7 +4,94 @@ All notable changes to this project are documented here. The format follows
 [Conventional Commits](https://www.conventionalcommits.org/) and versions are derived from
 git tags via `poetry-dynamic-versioning`.
 
-## [Unreleased]
+## v0.9.0 (2026-12-27)
+
+### Feat
+
+- **core**: expose program, trace and waveform APIs
+- **trace**: verify sample manifests and both evidence indexes
+- **trace**: check emitted samples across return changes
+- **trace**: verify emission links in both directions
+- **trace**: read and write version 2 trace logs
+- **trace**: encode and decode version 2 preservation certificates
+- **trace**: validate version 2 preservation certificates
+- **trace**: validate emission links and physical intervals
+- **trace**: validate external returns and clock shifts per visit
+- **trace**: separate compilation and execution identities
+- **semantics**: distinguish missing measurements from window limits
+- **core**: evaluate alternating measurement paths and phase updates
+- **semantics**: follow fresh measurements through loop exits
+- **semantics**: apply fixed-point call results to logical frames
+- **semantics**: consume one result per external call
+- **semantics**: evaluate counted loops and track measurement generations
+- **semantics**: evaluate nested branches from measurement records
+- **codec**: trace external calls and frame changes to source
+- **codec**: trace bounded loops and conditional exits to source
+- **codec**: preserve source links for empty branches and while loops
+- **codec**: trace graph operations to OpenQASM source positions
+- **program**: check source positions and L4 links before indexing
+- **codec**: link graph operations to their source documents
+- **codec**: check variable declarations in graph documents
+- **codec**: link phase shifts to fixed-point call results
+- **codec**: preserve branch edges for external call results
+- **codec**: bind external calls to current measurements
+- **codec**: preserve measurement-controlled loops in graphs
+- **codec**: preserve bounded loops and conditional exits in graphs
+- **codec**: preserve nested branches and bit assignments in graphs
+- **codec**: parse bit measurements and conditional X gates into graphs
+- **pulse**: apply external results to tracked frames and branches
+- **pulse**: support variable phase shifts on tracked frames
+- **pulse**: link external reads to scheduled calls
+- **program**: share one external call result across cores
+- **program**: check measurement arguments before external calls
+- **program**: bind external calls to declared functions
+- **program**: track fresh measurement results across loop visits
+- **program**: reject stale and premature measurement reads
+- **program**: trace control flow values along selected edges
+- **program**: trace definitions across loop entries and back edges
+- **program**: check definition dominance and edge argument types
+- **waveform**: migrate legacy segments to real output slices
+- **waveform**: verify replay evidence against an independent root
+- **waveform**: check replay slices against independent manifests
+- **waveform**: encode and decode canonical replay manifests
+- **waveform**: decode QW01 records after checking slice bounds
+- **waveform**: encode channel records as QW01 bytes
+- **waveform**: bind channel layouts to declared port grids
+- **waveform**: encode and validate standalone channel layouts
+- **program**: validate graph terminators and return signatures
+- **program**: validate region boundaries and graph reachability
+- **program**: validate graph documents and nested table fields
+- **program**: index graph sources separately from semantic identity
+- **program**: derive control flow graph identities from canonical bytes
+- **program**: round-trip control flow graphs with original edge IDs
+- **program**: preserve multi-entry control flow across regions
+
+### Fix
+
+- **trace**: check execution plans and call types before comparing samples
+- **semantics**: validate initial phases and report declared return types
+- **codec**: account for entry values when binding graph calls
+- **codec**: match loop counters by parameter position
+- **codec**: trace loop counter inputs across blocks
+- **codec**: report the source of version and loop count errors
+- **codec**: distinguish loop counters from nested conditions
+- **codec**: report source positions for external call errors
+- **codec**: accept valid measurements across blocks
+- **codec**: bind measurement slots at each external call
+- **codec**: reject invalid operations before building graph payloads
+- **waveform**: integrate slice offset diagnostics
+- **waveform**: report the first incorrect byte after the last record
+- **program**: evaluate bit equality on original branch edges
+- **program**: track measurement sources across control flow joins
+- **program**: reject invalid classical type declarations
+- **program**: reject invalid operands during static analysis
+- **waveform**: reject overlapping replay envelopes across slices
+- **program**: preserve graph diagnostics for deeply nested values
+- **program**: preserve diagnostics for oversized integer labels
+- **program**: preserve deeply nested graph parameters
+- **program**: distinguish graph references and typed operands
+- **program**: preserve graph parameters across document round trips
+- **program**: check graph entry regions and root exits
 
 ### Release notes
 
