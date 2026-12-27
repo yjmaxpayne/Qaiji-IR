@@ -219,6 +219,7 @@ def test_docsq_01_extra_code(copy: Path) -> None:
 
 
 _SOURCE = 'OPENQASM 3.0;\ninclude "stdgates.inc";\n'
+_WIDE = _SOURCE + "qubit[1] q;\nbit[1] m;\nm = measure q;\n"
 _LOOP = _SOURCE + "qubit q;\nbit m;\nm = measure q;\nwhile (m) { x q; m = measure q; }\n"
 _CALL = (
     _SOURCE + "extern decode(bit) -> bit;\nqubit q;\nbit m;\nbit r;\n"
@@ -237,8 +238,11 @@ _CALL = (
         ("untracked", "undefined_value", "帧不在追踪帧表中"),
         ("phases", "result_range", "相位表不是两项"),
         ("index", "index_range", "多位寄存器没有给出下标"),
+        ("bit", "index_range", "带宽度声明的经典寄存器（例如 ``bit[1]``）没有给出下标"),
         ("width", "invalid_size", "不是正整数字面量"),
         ("condition", "invalid_condition", "不是位与 0 或 1 的等值比较"),
+        ("reversed-if", "invalid_condition", "次序不是位在左、0 或 1 在右"),
+        ("reversed-while", "invalid_condition", "次序不是位在左、0 或 1 在右"),
         ("terminator", "misplaced_terminator", "终结指令写在操作表中"),
         ("entry", "region_crossing", "程序入口所在的子区没有声明该入口"),
         ("type", "unknown_type", "规范化时变量的类型未知"),
@@ -270,8 +274,11 @@ def test_docsq_01_meaning(case: str, code: str, text: str) -> None:
         "untracked": lambda: FrameState(section, {}).reset("d9"),
         "phases": lambda: phase_word(result, {}),
         "index": lambda: parse_graph(_SOURCE + "qubit[2] q;\nx q;\n"),
+        "bit": lambda: parse_graph(_WIDE),
         "width": lambda: parse_graph(_SOURCE + "qubit[1+1] q;\n"),
         "condition": lambda: parse_graph(_LOOP.replace("(m)", "(m == 2)")),
+        "reversed-if": lambda: parse_graph(_LOOP.partition("while")[0] + "if (1 == m) x q;\n"),
+        "reversed-while": lambda: parse_graph(_LOOP.replace("(m)", "(1 == m)")),
         "terminator": lambda: replace(simple, blocks=(Block("c", "root", (), (end,), None),)),
         "entry": lambda: replace(
             simple,
@@ -297,6 +304,48 @@ def test_docsq_01_meaning(case: str, code: str, text: str) -> None:
     assert canonical_bytes(simple)
     assert observe(played, [0], window=4, initial_frames={"d0": 5}).status == "returned"
     build_graph(load_graph(dump_graph(call)), entry_values=entry, **table)
+
+
+def test_docsq_01_accepted() -> None:
+    """给出经典寄存器的下标，或把位写在左侧，图入口就接受。单比特量子寄存器可以省略下标。"""
+    graph = parse_graph(_WIDE.replace("m = ", "m[0] = "))
+    assert graph.variables == (("m[0]", "bit"),)
+    for bit in (0, 1):
+        loop = parse_graph(_LOOP.replace("(m)", f"(m == {bit})"))
+        conditions = {b.terminator[1] for b in loop.blocks if b.terminator[0] == "branch"}
+        assert conditions == {("eq", "m", bit)}
+    page = (_ROOT / _DOCS / "api/graph_errors.rst").read_text(encoding="utf-8")
+    row = page.partition("   * - ``index_range``\n")[2].partition("   * - ")[0]
+    assert "``qubit[1]`` 可以省略下标" in row
+
+
+def test_docsq_03_declarations() -> None:
+    """含外部调用的两区域文档须给出变量的声明区域，程序页写明此要求。"""
+    table: dict[str, Any] = {
+        "functions": {"decode": FunctionSpec(129, "v1", (0,), BitType(), 2000)},
+        "version": "v1",
+    }
+    source = _SOURCE + "extern decode(bit) -> bit;\nqubit q;\nbit m;\nbit r;\n"
+    graph = parse_graph(source + "m = measure q;\nr = decode(m);\nif (r) x q;\n", **table)
+    entering = next(edge for edge in graph.edges if edge.label == 1)
+    leaving = next(edge for edge in graph.edges if edge.source == entering.target)
+    # 把条件体移入子区。
+    inner = Region("s", "root", (entering.target,), (leaving.id,))
+    blocks = tuple(
+        replace(block, region="s") if block.id == entering.target else block
+        for block in graph.blocks
+    )
+    nested = replace(graph, regions=(*graph.regions, inner), blocks=blocks)
+    document = dump_graph(nested)
+    with pytest.raises(GraphError) as error:
+        build_graph(load_graph(document), **table)
+    assert (error.value.code, error.value.location) == ("scope_escape", "declarations.m")
+    declarations = {"m": "root", "r": "root"}
+    assert build_graph(load_graph(document), declarations=declarations, **table) == nested
+    page = (_ROOT / _DOCS / "api/program.rst").read_text(encoding="utf-8")
+    section = page.partition("\n读取与检查图\n")[2].partition("\n不变量输入绑定\n")[0]
+    text = "文档含多个区域时，还须用 ``declarations`` 给出各变量的声明区域。"
+    assert (section.count(text), page.count(text)) == (1, 1)
 
 
 @pytest.mark.parametrize(

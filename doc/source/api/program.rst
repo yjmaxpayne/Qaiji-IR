@@ -168,6 +168,7 @@ v0 缺少权威控制树，不能认证该深度不变量。
 ``parse_graph_document`` 没有函数表参数，因此拒收含外部调用的文档。
 读取这种文档时，先调用 ``load_graph``，再把函数表与版本交给 ``build_graph``。
 入口块有形参时，还须给出 ``entry_values``。
+文档含多个区域时，还须用 ``declarations`` 给出各变量的声明区域。
 ``graph_payload`` 由图生成 L4 操作表。``bind_graph_calls`` 绑定图中的外部调用。
 
 .. autofunction:: qaiji.codec.graph.parse_graph
