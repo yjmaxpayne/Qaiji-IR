@@ -166,7 +166,8 @@ v0 缺少权威控制树，不能认证该深度不变量。
 ``parse_graph`` 读取源码并返回图。``parse_program`` 另外返回 L4 操作表、来源表与索引。
 ``parse_graph_document`` 读取 ``qaiji.cfg/1`` 文档，``build_graph`` 检查已有的图。
 ``parse_graph_document`` 没有函数表参数，因此拒收含外部调用的文档。
-读取这种文档时，先调用 ``load_graph``，再把函数表交给 ``build_graph``。
+读取这种文档时，先调用 ``load_graph``，再把函数表与版本交给 ``build_graph``。
+入口块有形参时，还须给出 ``entry_values``。
 ``graph_payload`` 由图生成 L4 操作表。``bind_graph_calls`` 绑定图中的外部调用。
 
 .. autofunction:: qaiji.codec.graph.parse_graph

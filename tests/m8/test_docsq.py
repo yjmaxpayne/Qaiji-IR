@@ -16,6 +16,7 @@ import zipfile
 from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,7 +24,17 @@ import pytest
 import qaiji
 from qaiji.codec.graph import build_graph, parse_graph, parse_graph_document
 from qaiji.core.classical_expr import BitType
-from qaiji.core.program import FunctionSpec, GraphError, dump_graph, load_graph
+from qaiji.core.program import (
+    Block,
+    Edge,
+    FunctionSpec,
+    GraphError,
+    Region,
+    canonical_bytes,
+    dump_graph,
+    load_graph,
+)
+from qaiji.core.pulse._frames import FrameState, phase_word
 from qaiji.core.semantics.interpreter import observe
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -222,6 +233,15 @@ _CALL = (
         ("frame", "invalid_operation", "播放没有相位字的帧"),
         ("return", "missing_input", "返回值不足"),
         ("document", "extern_argument", "没有给出函数表"),
+        ("second", "call_limit", "同一轮发出第二次调用"),
+        ("untracked", "undefined_value", "帧不在追踪帧表中"),
+        ("phases", "result_range", "相位表不是两项"),
+        ("index", "index_range", "多位寄存器没有给出下标"),
+        ("width", "invalid_size", "不是正整数字面量"),
+        ("condition", "invalid_condition", "不是位与 0 或 1 的等值比较"),
+        ("terminator", "misplaced_terminator", "终结指令写在操作表中"),
+        ("entry", "region_crossing", "程序入口所在的子区没有声明该入口"),
+        ("type", "unknown_type", "规范化时变量的类型未知"),
     ],
 )
 def test_docsq_01_meaning(case: str, code: str, text: str) -> None:
@@ -233,7 +253,34 @@ def test_docsq_01_meaning(case: str, code: str, text: str) -> None:
     play = replace(first, operations=(*first.operations, ("Play", "d0")))
     played = replace(loop, blocks=tuple(play if b is first else b for b in loop.blocks))
     entry = {"round": 0}
+    twice = _SOURCE + "extern decode(bit) -> bit;\nqubit q;\nbit m;\nbit r;\nbit s;\n"
+    twice += "m = measure q;\nr = decode(m);\ns = decode(m);\n"
+    end = ("return", ())
+    root, inner = Region("root", None, ("b",), ("c",)), Region("s", "root", (), ("e",))
+    blocks = (Block("b", "s", (), (), ("jump",)), Block("c", "root", (), (), end))
+    only = (Region("root", None, ("c",), ("c",)),)
+    # 图在构造时受检，因此须一次给出全部字段。
+    empty: dict[str, Any] = {"edges": (), "variables": (), "result_signature": ()}
+    simple = replace(loop, entry="c", regions=only, blocks=blocks[1:], **empty)
+    function = SimpleNamespace(function=functions["decode"])
+    result: Any = SimpleNamespace(request=SimpleNamespace(bound=function), value=1)
+    section: Any = SimpleNamespace(tracked_frames=(("d0", "r"),))
     run = {
+        "second": lambda: observe(parse_graph(twice, **table), [1], window=4, returns=[1], **table),
+        "untracked": lambda: FrameState(section, {}).reset("d9"),
+        "phases": lambda: phase_word(result, {}),
+        "index": lambda: parse_graph(_SOURCE + "qubit[2] q;\nx q;\n"),
+        "width": lambda: parse_graph(_SOURCE + "qubit[1+1] q;\n"),
+        "condition": lambda: parse_graph(_LOOP.replace("(m)", "(m == 2)")),
+        "terminator": lambda: replace(simple, blocks=(Block("c", "root", (), (end,), None),)),
+        "entry": lambda: replace(
+            simple,
+            entry="b",
+            regions=(root, inner),
+            blocks=blocks,
+            edges=(Edge("e", "b", "c", None),),
+        ),
+        "type": lambda: canonical_bytes(replace(simple, variables=(("v", "other"),))),
         "value": lambda: observe(loop, [2], window=4),
         "frame": lambda: observe(played, [0], window=4),
         "return": lambda: observe(call, [1, 1], window=4, entry_values=entry, **table),
@@ -243,8 +290,11 @@ def test_docsq_01_meaning(case: str, code: str, text: str) -> None:
         run()
     page = (_ROOT / _DOCS / "api/graph_errors.rst").read_text(encoding="utf-8")
     row = page.partition(f"   * - ``{code}``\n")[2].partition("   * - ")[0]
-    assert (error.value.code, text in row) == (code, True)
+    # 该情形只写在这一行。写在其他代码下也是错误。
+    assert (error.value.code, text in row, page.count(text)) == (code, True, 1)
     # 同一输入补上缺少的内容后可以执行。
+    FrameState(section, {}).reset("d0")
+    assert canonical_bytes(simple)
     assert observe(played, [0], window=4, initial_frames={"d0": 5}).status == "returned"
     build_graph(load_graph(dump_graph(call)), entry_values=entry, **table)
 
