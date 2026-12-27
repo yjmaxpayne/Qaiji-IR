@@ -11,10 +11,11 @@ from math import tau
 from pathlib import Path
 
 import pytest
-from tests.m8.test_graph import _bounded_loop, _nested_branch
 
 from qaiji.core.program.cfg import ControlFlowGraph
 from qaiji.core.program.graph_codec import dump_graph
+
+from .test_graph import _bounded_loop, _nested_branch
 
 # 绕开根包的解析器依赖。子进程只接收图、输入记录和观察窗。
 _WORKER = """
@@ -317,7 +318,7 @@ _CALLS = {
 
 
 def _call_case(path: str):
-    from tests.m8.test_origin import _decision_pair
+    from .test_origin import _decision_pair
 
     bits, returns, order, rounds = _CALLS[path]
     limit = {"one": 1, "zero": 3}.get(path, 2)
@@ -385,7 +386,7 @@ _FRAMES = {
 
 
 def _frame_case(path: str):
-    from tests.m8.test_origin import _frame_graph
+    from .test_origin import _frame_graph
 
     kind, start, order, rounds = _FRAMES[path]
     pair = path == "pair"
@@ -766,9 +767,9 @@ def _pair_expected(frame, bits, path):
 
 
 def _pair_graph(source, frame):
-    from tests.m8.test_origin import _alternating_graph
-
     from qaiji.codec.graph import build_graph, parse_graph_document
+
+    from .test_origin import _alternating_graph
 
     raw, names = _alternating_graph("paths")
     b, *rest = raw.blocks
@@ -784,10 +785,10 @@ def _pair_graph(source, frame):
 
 
 def _single_entry(source, bits, path):
-    from tests.m8.test_origin import _HEADER, _measured_graph
-
     from qaiji.codec.graph import build_graph, parse_graph
     from qaiji.core.program.graph_codec import canonical_bytes
+
+    from .test_origin import _HEADER, _measured_graph
 
     manual = _measured_graph()
     if source == "while":
@@ -1143,12 +1144,12 @@ def _rejected_graph(case, graph):
 @pytest.mark.parametrize("case", _REJECTIONS)
 def test_graph_rejections(case):
     """Each changed graph passes the codec. The interpreter then gives the full error record."""
-    from tests.m8.test_origin import _frame_graph
-
     from qaiji.core.classical_expr import BitType, FixedType
     from qaiji.core.program.call import FunctionSpec
     from qaiji.core.program.graph_codec import load_graph
     from qaiji.core.semantics.interpreter import observe
+
+    from .test_origin import _frame_graph
 
     def run(graph, kind):
         spec = FunctionSpec(131, "v", (0,), kind, 2000)

@@ -1692,7 +1692,8 @@ def _check_container_error(case: str) -> None:
     container = (list if field == "direct" else tuple) if array else dict
     left, right = ("[", ",true]") if array else ('{"位":', ',"a":true}')
     limit = sys.getrecursionlimit()
-    for depth in (1, limit, 2 * limit, 4 * limit, 8 * limit, 16 * limit, 32 * limit):
+    # Python 3.14 stops at the size of the C stack, which is far above the recursion limit.
+    for depth in (1, *(limit * 2**power for power in range(10))):
         value = 73
         for _ in range(depth):
             value = container((value, True)) if array else {"位": value, "a": True}
