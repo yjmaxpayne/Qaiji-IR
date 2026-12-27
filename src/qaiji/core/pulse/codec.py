@@ -99,7 +99,10 @@ _FIELDS: dict[type, dict[str, str]] = {
     Assign: dict(at_ns="raw", dest="raw", expr="expr", source="raw"),
     DynamicParam: dict(field="raw", var="raw", table="table"),
 }
-# 0.2 文档的字段表：只有 Play 多一个 dynamic 字段，0.1 的字段集保持不变。
+# 0.2 的变量增量用 delta_var 替换 delta_rad。常量沿用旧字段。
+_VARIABLE_SHIFT = dict(
+    frame="raw", at_ns="raw", delta_var="raw", origin="raw", condition_id="raw", source="raw"
+)
 _FIELDS_CLASSICAL = {**_FIELDS, Play: {**_FIELDS[Play], "dynamic": "dynamic"}}
 _KINDS: dict[str, type] = {"play": Play, "shift_phase": ShiftPhase, "acquire": Acquire}
 _TYPE_KINDS: dict[str, type] = {"bit": BitType, "fixed": FixedType, "time": TimeType}
@@ -235,10 +238,10 @@ def load_pulse_program(data: bytes) -> PulseProgramIR:
 
 
 def _encode(record: Any, fields: dict[type, dict[str, str]] = _FIELDS) -> dict[str, Any]:
-    return {
-        name: _encode_value(kind, getattr(record, name))
-        for name, kind in fields[type(record)].items()
-    }
+    table = fields[type(record)]
+    if type(record) is ShiftPhase and record.delta_var is not None:
+        table = _VARIABLE_SHIFT
+    return {name: _encode_value(kind, getattr(record, name)) for name, kind in table.items()}
 
 
 def _tagged_encode(record: Any, fields: dict[type, dict[str, str]] = _FIELDS) -> dict[str, Any]:
@@ -345,6 +348,8 @@ def _envelope(value: Any, path: str) -> Envelope:
 def _record(value: Any, cls: type, path: str, fields: dict[type, dict[str, str]] = _FIELDS) -> Any:
     obj = _object(value, path)
     table = fields[cls]
+    if cls is ShiftPhase and fields is _FIELDS_CLASSICAL and "delta_var" in obj:
+        table = _VARIABLE_SHIFT
     _keys(obj, tuple(table), path)
     values = {name: _decode_value(kind, obj[name], _at(path, name)) for name, kind in table.items()}
     return _construct(cls, values, path)

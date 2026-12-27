@@ -41,6 +41,13 @@ from them.
   specific `QaijiIRError` subclass instead of being silently discarded. See the
   [codec documentation](doc/source/api/codec.rst) for equivalence levels, the `cu3` phase
   difference, and broadcasting boundaries.
+- **Control-flow graphs and external calls** (`qaiji.core.program`, `qaiji.codec.graph`):
+  `ControlFlowGraph` keeps blocks, labeled edges, and regions. It supports nested conditions,
+  loops without a fixed number of rounds, and regions with more than one entry. `parse_graph`
+  reads a subset of OpenQASM 3, `load_graph` reads `qaiji.cfg/1` documents, and errors raise
+  `GraphError`. `ExternCall` records a call of an external function, and `FunctionSpec` declares
+  its number, version, result type, and latency bound. `observe` executes a graph on given
+  measurement results. It does not compute quantum states.
 - **L1 pulses and L0 sampled waveforms** (`qaiji.core.pulse`, `qaiji.core.waveform`): L1 records
   ports, frames, and absolute-time instructions (`Play`, `ShiftPhase`, `Acquire`).
   `check_pulse_program` checks that an L1 program agrees with the L2 schedule it comes from. L0
@@ -48,8 +55,9 @@ from them.
   samples for one static `Play`. It rejects a `Play` on a tracked frame and a `Play` with a
   dynamic parameter. An optional L1 classical section (`ClassicalSection`) declares classical
   variables and records `ReadFproc` and `Assign` in time order. `check_field_widths` checks that
-  a variable width fits the target pulse field. Both layers have strict codecs and content
-  identities and use only the standard library.
+  a variable width fits the target pulse field. `ChannelLayout` records channels and ports,
+  `load_wire` reads slices that follow a layout, and `load_replay` reads a replay manifest. Both
+  layers have strict codecs and content identities and use only the standard library.
 - **L2 native schedules** (`qaiji.core.native`, `qaiji.core.program_native`): CZ-basis expansion
   and deterministic scheduling under explicit timing and resource configuration, strict JSON
   round trips, and independent source, rule, matrix, and timing validation. `qubic_mapping`
@@ -74,9 +82,12 @@ from them.
   for trace logs, preservation certificates, and tolerance tables. `check_certificate`
   recomputes each claim of a certificate independently. `verify_declared_limits` checks that the
   declared limits of a certificate agree with the cited logs. `dump_integer_sequence` encodes
-  integer-sequence observations. The package does not produce traces.
+  integer-sequence observations. `load_trace_log_v2` and `load_certificate_v2` read
+  `qaiji.trace/2` logs and 2.0 certificates. The earlier entries still read the earlier formats.
+  The package does not produce traces.
 
-Executable tutorials: [L2 native scheduling](doc/source/getting-started/native-schedule.rst),
+Executable tutorials: [control-flow graphs and external calls](doc/source/getting-started/control-flow.rst),
+[L2 native scheduling](doc/source/getting-started/native-schedule.rst),
 [L4 semantic summaries](doc/source/getting-started/semantics.rst),
 [L5 program validation](doc/source/getting-started/program.rst), and
 [P continuous-evolution contracts](doc/source/getting-started/physical.rst).

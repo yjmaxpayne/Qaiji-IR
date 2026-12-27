@@ -23,6 +23,31 @@ PROGRAM_V1_PUBLIC_NAMES = frozenset(
         "load_program",
     }
 )
+PROGRAM_GRAPH_PUBLIC_NAMES = frozenset(
+    {
+        "CFG_VERSION",
+        "GraphError",
+        "Region",
+        "Block",
+        "Edge",
+        "ControlFlowGraph",
+        "dump_graph",
+        "load_graph",
+        "canonical_graph",
+        "canonical_bytes",
+        "semantic_id",
+        "SourceLink",
+        "GraphIndex",
+        "index_graph",
+        "index_program",
+        "check_values",
+        "reaching_definitions",
+        "ExternCall",
+        "FunctionSpec",
+        "BoundCall",
+        "bind_calls",
+    }
+)
 LOOP_PUBLIC_NAMES = frozenset(
     {
         "BoundedLoop",

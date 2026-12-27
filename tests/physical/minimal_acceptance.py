@@ -80,7 +80,7 @@ def check_legacy_contract() -> None:
     from qaiji.core.program import compute_kernel_ref
 
     baseline = json.loads((DATA / "legacy-baseline.json").read_bytes())
-    # 旧快照保持不变；结构化程序接口与有界循环接口是显式批准的新增导出。
+    # 保留旧快照。单列结构化程序、控制流图和有界循环的新增导出。
     loop = {
         "BoundedLoop",
         "ConditionalTemplate",
@@ -103,6 +103,27 @@ def check_legacy_contract() -> None:
             "ProgramIRV1",
             "dump_program",
             "load_program",
+            "CFG_VERSION",
+            "GraphError",
+            "Region",
+            "Block",
+            "Edge",
+            "ControlFlowGraph",
+            "dump_graph",
+            "load_graph",
+            "canonical_graph",
+            "canonical_bytes",
+            "semantic_id",
+            "SourceLink",
+            "GraphIndex",
+            "index_graph",
+            "index_program",
+            "check_values",
+            "reaching_definitions",
+            "ExternCall",
+            "FunctionSpec",
+            "BoundCall",
+            "bind_calls",
         },
         "qaiji.core.semantics": {"Region", "annotate_looped", "regions_of"},
     }

@@ -1,0 +1,189 @@
+{
+  "interfaces": {
+    "IF-7": {
+      "version": "qaiji.call/1",
+      "L3.ExternCall": ["function_id:u8", "args:current_measurement_bit[]", "result:variable", "latency_bound_ns:uint"],
+      "function": ["version", "measurement_order", "return:bit|fixed(signed,width<=32,frac_bits<width)"],
+      "wire": {"measurement":[0,13], "extern":[128,254], "guard":255, "payload_bits":32, "core":["function_id"]},
+      "L2": ["call_dependency"],
+      "L1.ReadFproc": ["source=extern", "key=call_site", "latency_bound_ns", "result_type", "target"],
+      "consumption": "once_per_dynamic_call_across_cores",
+      "L1.ShiftPhase": ["delta xor delta_var", "tracked_frame", "one_dynamic_operand", "bit_lut[2]|round_even(turns*131072)%131072", "inherit_until_reset_or_overwrite"],
+      "errors": ["extern_argument", "result_range", "call_limit", "dynamic_operand_conflict"]
+    },
+    "IF-8": {
+      "version": "qaiji.trace/2",
+      "core/semantics": ["graph", "input_records", "window"],
+      "output": ["edges", "measurements", "calls", "returns", "values", "frames", "cursor"],
+      "T.compile.sha256": ["semantic", "origin", "device", "plugins", "compile", "PassTrace.steps", "plan"],
+      "T.execution": ["batch", "plan_sha256", "backend", "build_fingerprint", "input_sha256", "window", "terminal_state"],
+      "T.visit": ["batch", "ordinal", "original_block", "incoming_edge", "round", "values", "frames", "slot_generation"],
+      "T.extern_return": ["call_site", "visit", "function_id", "result_type", "value", "request_cycle", "return_cycle", "bound", "source"],
+      "T.clock_shift": ["call", "core", "pc", "qclk", "latency_cycles", "shift_cycles", "sync_epoch"],
+      "T.emission_link": ["extern_return", "set(visit,operation,core,element,slice)", "skip_reason"],
+      "T.physical": ["emission", "L0.samples[start,end)", "P.time_ns[start,end)", "readout_source", "latency", "cavity_assumptions", "JC_reference", "limitations"],
+      "certificate": {"version":"2.0", "fields":["quantity", "reference", "residual", "first_difference", "capabilities", "status", "reference_sha256"], "status":["pass","fail","unsupported","undetermined"]},
+      "errors": ["wrong_visit", "missing_link"]
+    },
+    "IF-9": {
+      "version": "qaiji.cfg/1",
+      "codec": ["OpenQASM 3|API|graph_document", "L4.operations", "L3.graph", "origins"],
+      "core/program": ["entry", "regions", "blocks", "edges", "types", "variables", "result_signature"],
+      "region": ["parent", "entries", "exits"],
+      "block": ["region", "parameters", "operations", "jump|branch(bit)|return(results)"],
+      "operations": ["gate", "measure", "assign", "call", "frame"],
+      "edge": ["source", "target", "label", "positional_arguments"],
+      "types": ["bit", "fixed(width,frac_bits,signed)", "time(width)"],
+      "handle": ["acquisition", "path", "visit", "generation", "valid_time"],
+      "canonical": ["normalize_equality_and_empty_branches", "BFS(0,1)", "lexical_variables", "first_region", "operation_order", "source_then_label", "external_symbols", "bit_order"],
+      "encoding": ["UTF-8", "sorted_unique_keys", "no_whitespace", "lowercase_u4_controls", "finite_binary64_be_hex", "decimal_integers"],
+      "identity": ["sha256(graph)", "sha256(origins)"],
+      "origin": ["file_sha256", "bytes[start,end)|pointer", "original_id", "canonical_node", "L4_operation", "branch_edges"],
+      "inheritance": ["L2.interval", "L1.operation", "execution.visit"],
+      "errors": ["dangling_target", "region_crossing", "missing_terminator", "undefined_value", "scope_escape", "merge_type", "stale_result", "result_not_ready"]
+    },
+    "IF-10": {
+      "version": "QL1",
+      "L0.ChannelLayout": ["QL1", "rows"],
+      "row": ["channel:u32", "direction:1", "hz:u64>0", "origin_ps:i64", "mix:0|1", "ports:u32[]"],
+      "ports": ["nonempty", "distinct", "ordered", "complete", "equal_rational_grid"],
+      "mix": ["one", "ordered_like_samples_from_positive_zero_binary64_nearest_even"],
+      "identity": ["sha256(canonical_layout)", "port_table_sha256", "transform_sha256"],
+      "error": ["layout_invalid", "row", "port"]
+    },
+    "IF-11": {
+      "version": "QW01",
+      "L0.slice": ["little_endian", "packed", "cycle_channel_source_order"],
+      "header": ["0:QW01", "4:flags:u32=0", "8:layout_sha256:32B", "40:records:u32"],
+      "record": ["0:sequence:u64", "8:channel:u32", "12:kind:u8", "13:cycle:u64", "21:N:u32>0", "25:payload"],
+      "payload": ["idle:0B", "real:f64le[N]", "IQ:f64le[N,2]"],
+      "samples": ["dimensionless", "finite", "signed_zero", "nonoverlap"],
+      "trailer": "sha256(all_previous_bytes):32B",
+      "manifest": "qaiji.replay/1",
+      "replay": ["program", "execution", "slice", "previous_sha256", "absolute_base_cycle:decimal_string", "period_ps:rational", "terminal_state", "slice_sha256", "binding", "ports", "sequence_emission_bijection", "origins", "adapter_version", "quantization", "carrier", "resets", "ordered_transforms", "sampling_transforms", "step_input_output_sha256", "sample_sha256", "target_word_sha256", "external_root_sha256"],
+      "errors": ["wire_invalid(offset,record)", "stream_order", "legacy_binding_missing"]
+    }
+  },
+  "table_sha256": {
+    "IF-7": "bdc54487b12dd22ca4955626f5460a512e6f4cc390ced604e2cf6238124a4830",
+    "IF-8": "71c667521e2920278b625e2e2b2e47e869ff12a64cd30af7d02989f0ca56e623",
+    "IF-9": "c981d3716ca9404dc8e401ff2a521a73de65e196b719047aa9bd387c17b2ac8c",
+    "IF-10": "7e46074d0cf86a3836e30c87c659ec2ea73332a60d2848b8fe6d62298a10641a",
+    "IF-11": "174f00fb0ae7b1a77f473dbb00ef6460716d0e1e300db64c0ce47d16dc03230f"
+  },
+  "program_sha256": {
+    "S1": "23b5a6acd56f9315f50798da4e7157525e13893ea0d24b086d4c506fd6e51a05",
+    "S2": "ffdfd81763f8d6abb19920b13821c8d7aa1729d5fa09ad781ceba8c8ed5bb053",
+    "S3": "c28215cfcf958248870f48331ec9ffc3fe16427f90739cf0419407690e6612d9",
+    "S4": "e64d14dd969963208cab6bccd4bdc6921fd4e41362c400f5ff66b9f168c2e561",
+    "S5": "f72dfcbcf9366597b3472040a45292fc0a39a0d86a33b586c5e950e4c62e4765",
+    "S7": "40c53c177569c8066a68d756dbbe45adb4fdd6721c59e5f198174250594afcc0",
+    "S8": "fabec0cf3aae6948d646b5b283bcdf73964911bcb4b8f8851481510b344de03b"
+  },
+  "routes": {
+    "schema": "routes/1",
+    "scenarios": {
+      "S0": {"fr":["FR-34"],"ac":["AC-39"],"evidence":"S0/","outcome":"native"},
+      "S1": {"fr":["FR-29","FR-30"],"ac":["AC-34","AC-35"],"evidence":"S1/","outcome":"execute"},
+      "S2": {"fr":["FR-28","FR-29"],"ac":["AC-33","AC-34"],"evidence":"S2/","outcome":"execute"},
+      "S3": {"fr":["FR-31","FR-32"],"ac":["AC-36","AC-37"],"evidence":"S3/","outcome":"execute"},
+      "S4": {"fr":["FR-20","FR-21","FR-22","FR-23","FR-37"],"ac":["AC-22","AC-23","AC-24","AC-25","AC-42","AC-43"],"evidence":"S4/","outcome":"execute"},
+      "S5": {"fr":["FR-25"],"ac":["AC-27"],"evidence":"S5/","outcome":"compile"},
+      "S6": {"fr":["FR-31"],"ac":["AC-36"],"evidence":"S6/","outcome":"reject"},
+      "S7": {"fr":["FR-39","FR-40"],"ac":["AC-46","AC-48"],"evidence":"S7/","outcome":"execute"},
+      "S8": {"fr":["FR-39","FR-40"],"ac":["AC-47","AC-48"],"evidence":"S8/","outcome":"execute"},
+      "S9": {"fr":["FR-28","FR-30"],"ac":["AC-33","AC-35"],"evidence":"S9/","outcome":"reject"},
+      "S10": {"fr":["FR-41","FR-42"],"ac":["AC-49","AC-50","AC-51"],"evidence":"S10/","outcome":"replay"}
+    },
+    "paths": {
+      "S0.default": ["Parse","旧语义策略","Statistics","MergeRotationsDAG","DecomposeToNative","适配原生门"],
+      "S0.planned": ["Parse","旧语义策略","Statistics","MergeRotationsDAG","DecomposeToNative","适配原生门"],
+      "S0.device": ["Parse","旧诊断"],
+      "S1": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "S2": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "S3": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "S4": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "S5": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "S6": ["资源检查"],
+      "S7": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "S8": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "S9": ["结构检查"],
+      "S10": [],
+      "TS-1": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "TS-2": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"],
+      "TS-3": ["Parse","L3","Statistics","MergeRotationsDAG","DecomposeToNative","ScheduleLowering","PulseLowering","FrameTracking","Waveform","TimedLowering","TimedChecks","发布"]
+    },
+    "checks": ["trigger_slack","branch_alignment","measurement_freshness","sync_after_shift","rotation_phase_only","fproc_slot_overwrite","element_overlap"],
+    "readers": {"old_q":["0.8.3","0.8.4"],"old_e":["0.10.0"],"new_q":["0.9.0"],"new_e":["0.11.0"],"unknown_required":true}
+  },
+  "acceptance": {
+    "bounds": {
+      "S0": {"gates":["X"],"measurements":0,"isa":["absent","planned","ValueError"]},
+      "S1": {"independent_bits":[1,6],"7":"measurement_limit"},
+      "S2": {"depth":2,"3":"nesting_limit","join":"CZ"},
+      "S3": {"rounds":[1,2,3],"0":"round_limit","4":"round_limit","nested":"unsupported_loop"},
+      "S4": {"rounds":[1,2,3],"calls_per_round":1,"2":"call_limit","paths":["X","frame"]},
+      "S5": {"body":"TS-2","rounds":[2,4,8,16],"17":"round_limit","unroll":false},
+      "S6": {"valid_graph":true,"C":"accept","C+1":"resource_and_location","missing":"undetermined"},
+      "S7": {"exit":[0,1,7,17],"prefix":[7,17],"missing":"undetermined"},
+      "S8": {"exit":["A","B","ABA","BAB"],"prefix":[7,17],"missing":"undetermined"},
+      "S9": {"control":"S8","reject":["dangling_target","region_crossing","missing_terminator"]},
+      "S10": {"inputs":["single","shared","distinct"],"adapter":"B0","reject":"channel_swap"}
+    },
+    "entrances": {
+      "legacy": ["S0"],
+      "qasm_and_api": ["S1","S2","S3","S4","S5","S6","S7"],
+      "graph_and_document": ["S8","S9"],
+      "layout_and_bytes": ["S10"],
+      "longest_path_measurements": {"S1":6,"S2":6,"S3":6,"S4":6},
+      "unbounded": ["S7","S8"],
+      "direct": {"PassManager":"ordered","StagedPassManager":"ordered","LoweringPipeline":"legal_subchain","end":"declared"},
+      "conversions_as_needed": ["Circuit->DAG","DAG->Circuit"],
+      "barriers": ["measurement","call","frame","control_edge"]
+    },
+    "dependencies": {
+      "Parse": ["source_or_graph"],
+      "L3": ["L4","origin"],
+      "ScheduleLowering": ["L3","native_L4","platform","latency"],
+      "PulseLowering": ["L2","L4","source_refs","isa_config"],
+      "FrameTracking": ["L1","incoming_frames"],
+      "Waveform": ["final_L1","layout","sample_rate","drive_builder","L2"],
+      "TimedLowering": ["final_L1","L2","origin","templates","build_config"],
+      "TimedChecks": ["candidate_isa","final_L1","timing_profile","T2"],
+      "发布": ["report","origin","layer_digests"]
+    }
+  },
+  "compatibility": {
+    "cross_read": [
+      {"producer":"Q/0.8.3","reader":"Q/0.9.0","input":"program","expected":"preserve"},
+      {"producer":"Q/0.8.3","reader":"Q/0.9.0","input":"waveform","expected":"preserve"},
+      {"producer":"Q/0.8.3","reader":"Q/0.9.0","input":"certificate","expected":"preserve"},
+      {"producer":"Q/0.8.3","reader":"E/0.11.0","input":"program","expected":"preserve"},
+      {"producer":"Q/0.8.3","reader":"E/0.11.0","input":"waveform","expected":"preserve"},
+      {"producer":"Q/0.8.3","reader":"E/0.11.0","input":"certificate","expected":"preserve"},
+      {"producer":"Q/0.8.4","reader":"Q/0.9.0","input":"program","expected":"preserve"},
+      {"producer":"Q/0.8.4","reader":"Q/0.9.0","input":"waveform","expected":"preserve"},
+      {"producer":"Q/0.8.4","reader":"Q/0.9.0","input":"certificate","expected":"preserve"},
+      {"producer":"Q/0.8.4","reader":"E/0.11.0","input":"program","expected":"preserve"},
+      {"producer":"Q/0.8.4","reader":"E/0.11.0","input":"waveform","expected":"preserve"},
+      {"producer":"Q/0.8.4","reader":"E/0.11.0","input":"certificate","expected":"preserve"}
+    ],
+    "certificate": {"schema":"qaiji.t.preservation_certificate/1.1","limits":["readout_chain_bypassed","readout_resonator_static"],"trace":false,"new_version":"2.0"},
+    "unknown_required": {
+      "readers": ["Q/0.8.3","Q/0.8.4","E/0.10.0"],
+      "input": {"required":["unknown"]},
+      "expected": "reject_before_decode",
+      "reason": "unknown_required",
+      "silent_drop": "block_delivery"
+    },
+    "plugin": {
+      "producer": "E/0.10.0",
+      "reader": "E/0.11.x",
+      "owner": "E",
+      "input": ["ordinary","feedback","legal_plugin"],
+      "expected": "preserve_diagnostics",
+      "calls": 1,
+      "incompatible": "report_before_execution"
+    }
+  }
+}

@@ -69,8 +69,8 @@
      - 通用
      - :doc:`constants`
 
-L3 没有独立的模块，它的接口分布在三个页面中：条件节点 :class:`qaiji.Conditional` 见
-:doc:`core`；条件的依赖边 ``build_dataflow_summary`` 见 :doc:`semantics`；
+L3 没有独立的公开模块。条件节点 :class:`qaiji.Conditional` 见 :doc:`core`。
+条件的依赖边 ``build_dataflow_summary`` 见 :doc:`semantics`。
 条件读前写入与结果就绪的检查 ``validate_native_schedule`` 见 :doc:`native`。
 比特表达式、经典类型与求值见 :doc:`classical_expr`。
 T 层接口从 ``qaiji.core.trace`` 导入，见 :doc:`trace`。各层的实现状态见 :doc:`/core-concepts/architecture`。
@@ -121,6 +121,7 @@ T 层接口从 ``qaiji.core.trace`` 导入，见 :doc:`trace`。各层的实现�
    semantics
    region
    program
+   graph_errors
    program_native
    physical
    trace

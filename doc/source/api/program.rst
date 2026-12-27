@@ -102,6 +102,87 @@ v0 缺少权威控制树，不能认证该深度不变量。
 
 .. autofunction:: qaiji.core.program.load_program
 
+控制流图与静态调用
+------------------
+
+``ControlFlowGraph`` 保存原始块、边和区域。图版本为 ``qaiji.cfg/1``。
+``dump_graph`` 保留原始标识和声明顺序。``load_graph`` 从文档恢复原图。
+``canonical_graph`` 生成规范投影。``semantic_id`` 对规范字节计算摘要。
+``index_graph`` 在规范编号与原始标识之间生成索引。
+``index_program`` 还检查 L4 载荷和来源。
+``check_values`` 和 ``reaching_definitions`` 检查变量与形参。
+``bind_calls`` 按静态调用点匹配函数声明。调用方另行检查动态测量代次。
+错误抛出 ``GraphError``。全部诊断代码见 :doc:`graph_errors`。
+从 OpenQASM 源码读取图的入口在 ``qaiji.codec.graph`` 模块中，没有从 ``qaiji`` 或 ``qaiji.codec`` 再导出。
+执行图的参考解释器见 :doc:`semantics`。
+
+.. autodata:: qaiji.core.program.CFG_VERSION
+
+.. autoclass:: qaiji.core.program.GraphError
+
+.. autoclass:: qaiji.core.program.Region
+
+.. autoclass:: qaiji.core.program.Block
+
+.. autoclass:: qaiji.core.program.Edge
+
+.. autoclass:: qaiji.core.program.ControlFlowGraph
+
+.. autofunction:: qaiji.core.program.dump_graph
+
+.. autofunction:: qaiji.core.program.load_graph
+
+.. autofunction:: qaiji.core.program.canonical_graph
+
+.. autofunction:: qaiji.core.program.canonical_bytes
+
+.. autofunction:: qaiji.core.program.semantic_id
+
+.. autoclass:: qaiji.core.program.SourceLink
+
+.. autoclass:: qaiji.core.program.GraphIndex
+
+.. autofunction:: qaiji.core.program.index_graph
+
+.. autofunction:: qaiji.core.program.index_program
+
+.. autofunction:: qaiji.core.program.check_values
+
+.. autofunction:: qaiji.core.program.reaching_definitions
+
+.. autoclass:: qaiji.core.program.ExternCall
+
+.. autoclass:: qaiji.core.program.FunctionSpec
+
+.. autoclass:: qaiji.core.program.BoundCall
+
+.. autofunction:: qaiji.core.program.bind_calls
+
+读取与检查图
+------------
+
+以下函数从 ``qaiji.codec.graph`` 导入。
+
+``parse_graph`` 读取源码并返回图。``parse_program`` 另外返回 L4 操作表、来源表与索引。
+``parse_graph_document`` 读取 ``qaiji.cfg/1`` 文档，``build_graph`` 检查已有的图。
+``parse_graph_document`` 没有函数表参数，因此拒收含外部调用的文档。
+读取这种文档时，先调用 ``load_graph``，再把函数表与版本交给 ``build_graph``。
+入口块有形参时，还须给出 ``entry_values``。
+文档含多个区域时，还须用 ``declarations`` 给出各变量的声明区域。
+``graph_payload`` 由图生成 L4 操作表。``bind_graph_calls`` 绑定图中的外部调用。
+
+.. autofunction:: qaiji.codec.graph.parse_graph
+
+.. autofunction:: qaiji.codec.graph.parse_program
+
+.. autofunction:: qaiji.codec.graph.parse_graph_document
+
+.. autofunction:: qaiji.codec.graph.build_graph
+
+.. autofunction:: qaiji.codec.graph.graph_payload
+
+.. autofunction:: qaiji.codec.graph.bind_graph_calls
+
 不变量输入绑定
 --------------
 

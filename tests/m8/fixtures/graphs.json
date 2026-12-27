@@ -1,0 +1,85 @@
+{
+  "programs": {
+    "S1": {
+      "inputs":["OpenQASM 3","API"], "counts":[1,2,3,4,5,6],
+      "measure":[["E",0],["A",1],["B",2],["C",3],["D",4],["F",5]],
+      "X":["U","V","W","X","Y","Z"], "return_after_count":true,
+      "edges":{"E":"AU","U":"A","A":"BV","V":"B","B":"CW","W":"C","C":"DX","X":"D","D":"FY","Y":"F","F":"JZ","Z":"J","J":""}
+    },
+    "S2": {
+      "inputs":["OpenQASM 3","API"],
+      "edges":{"E":"FI","F":"J","I":"LH","L":"J","H":"J","J":""},
+      "paths":[["0","0","EFJ"],["10","10","EILJ"],["11","11","EIHJ"]],
+      "values":{"0":[0,1,["CZ"]],"10":[0,2,["CZ"]],"11":[1,2,["X","CZ"]]}
+    },
+    "S3": {
+      "inputs":["OpenQASM 3","API"], "counts":[1,2,3],
+      "ops":{"E":["measure","break_if_one"],"C":["increment","repeat_if_below_bound"],"J":["X","return"]},
+      "parameters":{"E":["round","bit_snapshot"]},
+      "edges":{"E":"CJ","C":"JE","J":""},
+      "paths":[["1:1","1","EJ"],["1:0","00","ECJ"],
+               ["2:1","1","EJ"],["2:01","011","ECEJ"],["2:00","0100","ECECJ"],
+               ["3:1","1","EJ"],["3:01","011","ECEJ"],["3:001","01011","ECECEJ"],["3:000","010100","ECECECJ"]]
+    },
+    "S4": {
+      "inputs":["OpenQASM 3","API"], "counts":[1,2,3],
+      "ops":{"E":["measure","ExternCall"],"X":["X"],"F":["ShiftPhase","Play"],"N":["increment","repeat_if_below_bound"],"J":["return"]},
+      "bit":{"function_id":129,"args":[0],"latency_bound_ns":2000,"result":"bit"},
+      "fixed":{"function_id":131,"args":[0],"latency_bound_ns":2000,"result":"fixed(16,12,signed)"},
+      "edges":{"E":"NX","X":"N","N":"JE","J":""},
+      "step":{"0":"EN","1":"EXN"},
+      "frame_edges":{"E":"F","F":"N","N":"JE","J":""}
+    },
+    "S5": {"inputs":["OpenQASM 3","API"],"counts":[2,4,8,16],"body":"S4","mode":"compile_only"},
+    "S7": {
+      "inputs":["while","API"],
+      "ops":{"E":["measure"],"X":["X","remeasure"],"J":["return"]},
+      "edges":{"E":"JX","X":"JX","J":""},
+      "paths":[["0","0","EJ"],["10","10","EXJ"],["11111110","11111110","EXXXXXXXJ"],["111111111111111110","111111111111111110","EXXXXXXXXXXXXXXXXXJ"]],
+      "prefixes":["EXXXXXXXX","EXXXXXXXXXXXXXXXXXX"], "missing_input":["1","undetermined"], "cutoff":["continue","X","X"]
+    },
+    "S8": {
+      "inputs":["graph_API","graph_document"],
+      "region":{"entries":["A","B"],"exits":["AJ","BJ"]},
+      "ops":{"E":["measure"],"A":["X","measure"],"B":["ShiftPhase","measure"],"J":["CZ","return"]},
+      "edges":{"E":"AB","A":"JB","B":"JA","J":""},
+      "paths":[["00","00","EAJ"],["10","10","EBJ"],["0110","0110","EABAJ"],["1110","1110","EBABJ"],["11111110","11111110","EBABABABJ"]],
+      "prefixes":["EBABABABA","EBABABABABABABABABA"], "missing_input":["1","undetermined"], "cutoff":["continue","A","A"]
+    }
+  },
+  "canonical":{
+    "version":"qaiji.cfg/1", "entry":0, "regions":[[null,[0],[3]]],
+    "types":["bit"], "variables":[["a",0],["b",0],["d",0]], "result_signature":[],
+    "blocks":[
+      [0,[],[["measure",1,0]],["branch",0]],
+      [0,[],[["assign",2,0]],["jump"]],
+      [0,[],[["measure",0,1]],["branch",1]],
+      [0,[2],[["CZ",0,1]],["return",[]]],
+      [0,[],[["assign",2,0]],["jump"]],
+      [0,[],[["assign",2,1],["X",0]],["jump"]]
+    ],
+    "edges":[[0,1,0,[]],[0,2,1,[]],[1,3,null,[2]],[2,4,0,[]],[2,5,1,[]],[4,3,null,[2]],[5,3,null,[2]]]
+  },
+  "tokens":{"E":"a = measure q[1];","outer":"if (a == 1) {","I":"b = measure q[0];","inner":"if (b == 1) {","H":"d = 1;","X":"x q[0];","L":"d = 0;","F":"d = 0;","J":"cz q[0], q[1];"},
+  "sources":[
+    {
+      "text":"OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nbit a;\nbit b;\nbit d;\n// λ\na = measure q[1];\nif (a == 1) {\n  b = measure q[0];\n  if (b == 1) {\n    d = 1;\n    x q[0];\n  } else {\n    d = 0;\n  }\n} else {\n  d = 0;\n}\ncz q[0], q[1];\n",
+      "file":"ad99e51ef8347273b37bbcc5787afa401f3c30dea29345fad7a83072c8a0b508",
+      "semantic":"417afa834f2b2bff07a35cd2b100a99c2d23582cdfd8bbc298b488fffc3fb3e1",
+      "origin":"26b18828fb1c4ad8ce1a41e9c1f1518ba3b525ee5b9bf4b654a265164c0a7f68",
+      "origins" :{"E":[77,94,0,0,[]],"outer":[95,108,0,null,[0,1]],"I":[111,128,2,1,[]],"inner":[131,144,2,null,[3,4]],"H":[149,155,5,null,[]],"X":[160,167,5,2,[4]],"L":[183,189,4,null,[]],"F":[205,211,1,null,[]],"J":[214,228,3,3,[]]}
+    },
+    {
+      "text":"OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nbit a;\nbit b;\nbit d;\n// λ\na = measure q[1];\nif (a == 1) {\n  b = measure q[0];\n  if (b == 1) {\n    d = 1;\n      x q[0];\n  } else {\n    d = 0;\n  }\n} else {\n  d = 0;\n}\ncz q[0], q[1];\n",
+      "file":"3f3cffb87d14cfed2fb1e0746050753219db37eaeca34b52bf234fa2932d0cbb",
+      "semantic":"417afa834f2b2bff07a35cd2b100a99c2d23582cdfd8bbc298b488fffc3fb3e1",
+      "origin":"935cc27dbb7533b83ebb6c96bd6d965380d159915c12eaee70a78508f5222a47",
+      "origins" :{"E":[77,94,0,0,[]],"outer":[95,108,0,null,[0,1]],"I":[111,128,2,1,[]],"inner":[131,144,2,null,[3,4]],"H":[149,155,5,null,[]],"X":[162,169,5,2,[4]],"L":[185,191,4,null,[]],"F":[207,213,1,null,[]],"J":[216,230,3,3,[]]}
+    }
+  ],
+  "checks":{
+    "measurement":[[6,6,"/measure/5",null],[7,6,"/measure/6","measurement_limit"]],
+    "argument":[[{"generation":2,"slot":0},2,"/E/call/args/0",null],[{"generation":1,"slot":0},2,"/E/call/args/0","extern_argument"]],
+    "visit":[[{"visit":2,"value":1},2,"/link/1",null],[{"visit":1,"value":1},2,"/link/1","wrong_visit"]]
+  }
+}

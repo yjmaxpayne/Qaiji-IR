@@ -13,12 +13,16 @@ L0 WaveformIR 是最接近设备的一层：采样波形、时序网格与通道
   全部段构成完整的分支树（模式 ``qaiji.waveform/0.2``）。
 - ``TransformRecord`` 记录生成样本时用过的变换及其参数。
 - ``WaveformIR`` 用 ``source_pulse_ref`` 引用生成它的 L1 程序。
+- 布局 ``ChannelLayout`` 记录输出通道与端口的对应、采样率与时基，编码为 QL1。
+- 切片 ``WireRecord`` 按实发顺序记录一段，编码为 QW01。一段可以是空闲、实数样本或 I/Q 样本。
+- 回放清单 ``qaiji.replay/1`` 记录切片的次序、起始拍与摘要。
 
 规则
 ----
 
 1. 采样率为整数 Hz。段起点与采样网格对齐：``time_origin_ns · sample_rate_hz`` 是 1e9 的整数倍。
-2. 第 k 个样本对应时刻 ``time_origin + k / f_s``。样本是实验室系的实值，不是复 I/Q。
+2. 第 k 个样本对应时刻 ``time_origin + k / f_s``。``WaveformIR`` 的样本是实验室系的实值，不是复 I/Q。
+   I/Q 样本只出现在切片中。
 3. 参考采样：包络按中点规则取样。载波相位先用整数按整周约简，再乘 2π。
 4. 身份：波形身份为 schema 与规范字节的 SHA-256。每个段、每个通道的样本另有 SHA-256 摘要。
 

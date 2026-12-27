@@ -38,8 +38,8 @@ def phases_equal(a: float, b: float) -> bool:
 def frame_phase(program: PulseProgramIR, play: Play) -> float:
     """计算 ``play`` 的静态相位：帧初相 + Σδ + ``play.phase_rad``。
 
-    Σδ 取同一帧上 ``at_ns <= play.start_ns`` 的 ``ShiftPhase``。追踪帧只取没有
-    ``condition_id`` 的增量，其他帧取全部增量。同一时刻的 ``ShiftPhase`` 先于 ``Play``
+    Σδ 只取同帧上 ``at_ns <= play.start_ns`` 的 ``ShiftPhase`` 常量。
+    追踪帧只取无条件常量。其他帧取全部常量。同一时刻的 ``ShiftPhase`` 先于 ``Play``
     生效（指令排序规则）。求和用 ``math.fsum``，结果与记录顺序无关。
 
     静态相位不含运行时的变量：
@@ -67,6 +67,7 @@ def frame_phase(program: PulseProgramIR, play: Play) -> float:
         item.delta_rad
         for item in program.instructions
         if type(item) is ShiftPhase
+        and item.delta_rad is not None
         and item.frame == play.frame
         and item.at_ns <= play.start_ns
         and not (tracked and item.condition_id is not None)
