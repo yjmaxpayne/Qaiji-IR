@@ -43,8 +43,10 @@
 
 .. testcode:: control-flow
 
+   from qaiji.codec.graph import parse_graph
    from qaiji.core.classical_expr import BitType
    from qaiji.core.program import FunctionSpec
+   from qaiji.core.semantics.interpreter import observe
 
    functions = {"decode": FunctionSpec(129, "v1", (0,), BitType(), 2000)}
    rounds = parse_graph("""OPENQASM 3.0;

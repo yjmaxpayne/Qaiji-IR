@@ -111,6 +111,8 @@ v1 的常量 ``SUMMARY_SCHEMA_CLASSICAL`` 定义在 ``qaiji.core.semantics.summa
 - ``observed_prefix``：测量循环达到观察窗 ``window``。``next_edge`` 给出已选中而未访问的边。
 - ``missing_input``：测量值不足。``request`` 给出未满足的请求位置。
 
+缺少外部调用的返回值时，两个函数都抛出 ``GraphError``，代码为 ``missing_input``。
+
 ``Visit`` 记录一次块访问的实参、变量值、门与帧。只有返回块给出返回值。
 
 .. autofunction:: qaiji.core.semantics.interpreter.observe

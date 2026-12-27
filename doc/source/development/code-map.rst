@@ -82,6 +82,13 @@ L3 的控制流图位于 ``core/program/``。
 ``cfg.py`` 定义区域、块和边。``graph_codec.py`` 读写 ``qaiji.cfg/1`` 图文档。
 语义摘要只取决于规范图。来源摘要取决于文件摘要和来源表。
 图结构与编解码测试见 ``tests/m8/test_graph.py``。
+参考解释器在 ``core/semantics/interpreter.py`` 中，测试见 ``tests/m8/test_oracle.py``。
+
+L0 的布局、切片与回放清单分别在 ``core/waveform/`` 的 ``layout.py``、``wire.py`` 与 ``replay.py`` 中，
+测试见 ``tests/m8/test_wireq.py``。
+T 层的 ``qaiji.trace/2`` 与证书 2.0 在 ``core/trace/`` 的六个私有模块中：
+``_trace_log.py`` 读写日志，``_identity.py`` 与 ``_events.py`` 读取身份与访问，
+``_links.py`` 检查链接，``_certificate.py`` 检查证书，``_evidence.py`` 检查样例清单。
 
 ``core/program/flow.py`` 检查变量取值。它还根据测量结果追踪取值。
 ``codec/graph.py`` 从 OpenQASM 3 子集读取控制流图。

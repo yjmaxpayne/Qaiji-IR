@@ -158,6 +158,27 @@ v0 缺少权威控制树，不能认证该深度不变量。
 
 .. autofunction:: qaiji.core.program.bind_calls
 
+读取与检查图
+------------
+
+以下函数从 ``qaiji.codec.graph`` 导入。
+
+``parse_graph`` 读取源码并返回图。``parse_program`` 另外返回 L4 操作表、来源表与索引。
+``parse_graph_document`` 读取 ``qaiji.cfg/1`` 文档，``build_graph`` 检查已有的图。
+``graph_payload`` 由图生成 L4 操作表。``bind_graph_calls`` 绑定图中的外部调用。
+
+.. autofunction:: qaiji.codec.graph.parse_graph
+
+.. autofunction:: qaiji.codec.graph.parse_program
+
+.. autofunction:: qaiji.codec.graph.parse_graph_document
+
+.. autofunction:: qaiji.codec.graph.build_graph
+
+.. autofunction:: qaiji.codec.graph.graph_payload
+
+.. autofunction:: qaiji.codec.graph.bind_graph_calls
+
 不变量输入绑定
 --------------
 

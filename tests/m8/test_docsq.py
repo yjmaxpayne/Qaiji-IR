@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _DOCS = Path("doc/source")
 # 每个公开模块的接口页。
 _PAGES = {
+    "qaiji.codec.graph": "api/program.rst",
     "qaiji.core.program": "api/program.rst",
     "qaiji.core.pulse": "api/pulse.rst",
     "qaiji.core.semantics.interpreter": "api/semantics.rst",
@@ -54,9 +56,10 @@ _STALE = (
 )
 
 
-def _codes() -> set[str]:
-    """从源码收集诊断代码。不从文档推导预期。"""
-    found = set()
+def _codes() -> tuple[set[str], set[str]]:
+    """从源码收集 GraphError 的代码与其余代码。不从文档推导预期。"""
+    graph: set[str] = set()
+    others: set[str] = set()
     for name in _CODED:
         for node in ast.walk(ast.parse((_ROOT / "src/qaiji" / name).read_text(encoding="utf-8"))):
             if not isinstance(node, ast.Call):
@@ -65,12 +68,13 @@ def _codes() -> set[str]:
             values = [item.value for item in node.keywords if item.arg == "code"]
             if function in ("GraphError", "_fail"):
                 values += node.args[:1]
-            found |= {
+            target = graph if function == "GraphError" else others
+            target |= {
                 item.value
                 for item in values
                 if isinstance(item, ast.Constant) and re.fullmatch(r"[a-z0-9_]+", str(item.value))
             }
-    return found
+    return graph, others
 
 
 def _mentions(text: str, name: str) -> bool:
@@ -84,15 +88,43 @@ def _audit(root: Path) -> list[tuple[str, int, str]]:
     found = []
     pages = {path.relative_to(root): path.read_text(encoding="utf-8") for path in _files(root)}
     for path, text in pages.items():
-        for number, line in enumerate(text.splitlines(), 1):
-            found += [(str(path), number, old) for old in _STALE if re.search(old, line)]
+        lines = [*text.splitlines(), ""]
+        for number, (line, after) in enumerate(pairwise(lines), 1):
+            # 一条语句可以跨两行。中文在换行处没有空格，英文有一个空格。
+            joined = f"{line}{after.strip()}\n{line} {after.strip()}"
+            found += [
+                (str(path), number, old)
+                for old in _STALE
+                if re.search(old, line) or (re.search(old, joined) and not re.search(old, after))
+            ]
     for module, page in _PAGES.items():
         text = pages[_DOCS / page]
-        names = importlib.import_module(module).__all__
-        found += [(page, 0, name) for name in names if not _mentions(text, name)]
-    whole = "\n".join(text for path, text in pages.items() if path.is_relative_to(_DOCS))
-    found += [("diagnostics", 0, code) for code in sorted(_codes()) if f"``{code}``" not in whole]
+        entries = set(re.findall(rf"^\.\. auto\w+:: {re.escape(module)}\.(\w+)$", text, re.M))
+        if re.search(rf"^\.\. automodule:: {re.escape(module)}$", text, re.M):
+            entries |= set(_names(module))
+        found += [
+            (page, 0, name)
+            for name in _names(module)
+            if name not in entries or not _mentions(text, name)
+        ]
+    graph, others = _codes()
+    rows = re.findall(r"^   \* - ``(\w+)``$", pages[_DOCS / "api/graph_errors.rst"], re.M)
+    found += [("api/graph_errors.rst", 0, code) for code in sorted(graph ^ set(rows))]
+    text = pages[_DOCS / "api/waveform.rst"]
+    found += [("api/waveform.rst", 0, code) for code in sorted(others) if f"``{code}``" not in text]
     return found
+
+
+def _names(module: str) -> list[str]:
+    """返回模块声明的公开名。没有声明时，返回模块自己定义的公开函数。"""
+    values = importlib.import_module(module)
+    if hasattr(values, "__all__"):
+        return list(values.__all__)
+    return [
+        name
+        for name, value in vars(values).items()
+        if not name.startswith("_") and callable(value) and value.__module__ == module
+    ]
 
 
 def _files(root: Path) -> list[Path]:
@@ -145,11 +177,46 @@ def test_docsq_01_lost_name(copy: Path, page: str, name: str) -> None:
 
 def test_docsq_01_codes(copy: Path) -> None:
     """审计报出没有说明的诊断代码。代码取自源码。"""
-    assert {"region_crossing", "l4_count", "wire_invalid", "layout_invalid"} <= _codes()
-    for path in _files(copy):
-        text = path.read_text(encoding="utf-8")
-        path.write_text(text.replace("``region_crossing``", "``other``"), encoding="utf-8")
-    assert _audit(copy) == [("diagnostics", 0, "region_crossing")]
+    graph, others = _codes()
+    assert {"region_crossing", "l4_count", "missing_input"} <= graph
+    assert others == {"layout_invalid", "legacy_binding_missing", "stream_order", "wire_invalid"}
+    # 其他页面仍写有 missing_input。它不能代替诊断页中的条目。
+    page = copy / _DOCS / "api/graph_errors.rst"
+    text = page.read_text(encoding="utf-8")
+    start = text.index("   * - ``missing_input``")
+    page.write_text(text[:start] + text[text.index("   * - ", start + 9) :], encoding="utf-8")
+    _replace(copy / _DOCS / "api/waveform.rst", "``stream_order``", "``other``")
+    assert _audit(copy) == [
+        ("api/graph_errors.rst", 0, "missing_input"),
+        ("api/waveform.rst", 0, "stream_order"),
+    ]
+
+
+def test_docsq_01_extra_code(copy: Path) -> None:
+    """审计报出源码中没有的诊断代码。"""
+    row = "   * - ``no_such_code``\n     - 含义。\n"
+    page = copy / _DOCS / "api/graph_errors.rst"
+    page.write_text(page.read_text(encoding="utf-8").rstrip("\n") + "\n" + row, encoding="utf-8")
+    assert _audit(copy) == [("api/graph_errors.rst", 0, "no_such_code")]
+
+
+@pytest.mark.parametrize(
+    "lines", [("本包不支持", "外部调用。"), ("It does not support", "external calls.")]
+)
+def test_docsq_01_split_claim(copy: Path, lines: tuple[str, str]) -> None:
+    """审计报出跨两行的旧能力声明，并给出首行。"""
+    page = copy / "README.md"
+    text = page.read_text(encoding="utf-8")
+    page.write_text("\n".join([*lines, text]), encoding="utf-8")
+    assert [item[:2] for item in _audit(copy)] == [("README.md", 1)]
+
+
+def test_docsq_01_lost_entry(copy: Path) -> None:
+    """正文提到一个名字，不能代替它的接口条目。"""
+    page = copy / _DOCS / "api/semantics.rst"
+    _replace(page, ".. autofunction:: qaiji.core.semantics.interpreter.observe\n", "")
+    assert "``observe``" in page.read_text(encoding="utf-8")
+    assert _audit(copy) == [("api/semantics.rst", 0, "observe")]
 
 
 # 格式的限制，以及写明它们的页面。
@@ -246,7 +313,12 @@ sys.path.insert(0, sys.argv[1])
 found = {}
 for name in sys.argv[2:]:
     module = importlib.import_module(name)
-    found[name] = [module.__file__, sorted(module.__all__)]
+    values = getattr(module, "__all__", None) or [
+        key
+        for key, value in vars(module).items()
+        if key[0] != "_" and callable(value) and value.__module__ == name
+    ]
+    found[name] = [module.__file__, sorted(values)]
 print(json.dumps(found))
 """
 
@@ -279,7 +351,7 @@ def test_docsq_03(package: Path, tmp_path: Path) -> None:
 def test_docsq_03_names(package: Path) -> None:
     """安装包与源码有相同的文件和公开名。"""
     names, _ = _imported(package)
-    expected = {name: sorted(importlib.import_module(name).__all__) for name in _PAGES}
+    expected = {name: sorted(_names(name)) for name in _PAGES}
     assert names == expected
     files = {
         str(path.relative_to(root)): path.read_bytes()
@@ -297,8 +369,8 @@ def test_docsq_01_errors() -> None:
     modules = [*_PAGES, "qaiji", "qaiji.core.classical_expr", "qaiji.core.native"]
     modules += ["qaiji.core.physical", "qaiji.core.program_native"]
     errors = set()
-    for module in map(importlib.import_module, modules):
-        values = (getattr(module, name) for name in module.__all__)
+    for module in modules:
+        values = (getattr(importlib.import_module(module), name) for name in _names(module))
         errors |= {v for v in values if isinstance(v, type) and issubclass(v, Exception)}
     assert len(errors) > 15
     assert {

@@ -56,8 +56,8 @@ from them.
   dynamic parameter. An optional L1 classical section (`ClassicalSection`) declares classical
   variables and records `ReadFproc` and `Assign` in time order. `check_field_widths` checks that
   a variable width fits the target pulse field. `ChannelLayout` records channels and ports,
-  `load_wire` reads slices that follow a layout, and `load_replay` reads a replay manifest. Both layers have strict codecs and content
-  identities and use only the standard library.
+  `load_wire` reads slices that follow a layout, and `load_replay` reads a replay manifest. Both
+  layers have strict codecs and content identities and use only the standard library.
 - **L2 native schedules** (`qaiji.core.native`, `qaiji.core.program_native`): CZ-basis expansion
   and deterministic scheduling under explicit timing and resource configuration, strict JSON
   round trips, and independent source, rule, matrix, and timing validation. `qubic_mapping`

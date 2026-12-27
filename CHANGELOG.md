@@ -17,7 +17,8 @@ git tags via `poetry-dynamic-versioning`.
 - `qaiji.core.semantics.interpreter` executes a graph on given measurement results. It does not
   compute quantum states.
 - `ShiftPhase` takes `delta_var` for a phase that a result gives. `delta_rad` is now optional.
-  Exactly one of them is necessary.
+  Exactly one of them is necessary. The document format stays `qaiji.pulse/0.2`. Readers of
+  0.8.3 and 0.8.4 refuse a document with `delta_var` and still read the others.
 - `qaiji.core.waveform` has channel layouts (QL1), slices (QW01), replay manifests
   (`qaiji.replay/1`) and `migrate_segment` for segments of the earlier format.
 - `qaiji.core.trace` has `qaiji.trace/2` logs, certificates 2.0, links between returns and

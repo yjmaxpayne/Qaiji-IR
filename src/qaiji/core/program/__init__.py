@@ -1,6 +1,6 @@
 # Copyright 2026 Qaiji-IR core developer: Ye Jun <yjmaxpayne@hotmail.com>
 # SPDX-License-Identifier: Apache-2.0
-"""L5 程序表达面，本仓不解释实验元数据中的不透明引用。
+"""L5 程序表达面，以及 L3 控制流图、外部调用与来源索引。本仓不解释实验元数据中的不透明引用。
 
 程序专用错误类型由本子包导出而非包根，以免包根为构建异常公开面而加载
 L5 及其 L4 依赖；包根异常与 exceptions 模块保持双射。
