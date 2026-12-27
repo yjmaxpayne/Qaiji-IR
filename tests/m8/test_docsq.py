@@ -13,12 +13,18 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import qaiji
+from qaiji.codec.graph import build_graph, parse_graph, parse_graph_document
+from qaiji.core.classical_expr import BitType
+from qaiji.core.program import FunctionSpec, GraphError, dump_graph, load_graph
+from qaiji.core.semantics.interpreter import observe
 
 _ROOT = Path(__file__).resolve().parents[2]
 _DOCS = Path("doc/source")
@@ -99,9 +105,10 @@ def _audit(root: Path) -> list[tuple[str, int, str]]:
             ]
     for module, page in _PAGES.items():
         text = pages[_DOCS / page]
-        entries = set(re.findall(rf"^\.\. auto\w+:: {re.escape(module)}\.(\w+)$", text, re.M))
-        if re.search(rf"^\.\. automodule:: {re.escape(module)}$", text, re.M):
+        entries = set(re.findall(rf"^ *\.\. auto\w+:: {re.escape(module)}\.(\w+)$", text, re.M))
+        if re.search(rf"^ *\.\. automodule:: {re.escape(module)}$", text, re.M):
             entries |= set(_names(module))
+        # 自动条目没有说明用途，因此正文也须写出每个名字。
         found += [
             (page, 0, name)
             for name in _names(module)
@@ -198,6 +205,48 @@ def test_docsq_01_extra_code(copy: Path) -> None:
     page = copy / _DOCS / "api/graph_errors.rst"
     page.write_text(page.read_text(encoding="utf-8").rstrip("\n") + "\n" + row, encoding="utf-8")
     assert _audit(copy) == [("api/graph_errors.rst", 0, "no_such_code")]
+
+
+_SOURCE = 'OPENQASM 3.0;\ninclude "stdgates.inc";\n'
+_LOOP = _SOURCE + "qubit q;\nbit m;\nm = measure q;\nwhile (m) { x q; m = measure q; }\n"
+_CALL = (
+    _SOURCE + "extern decode(bit) -> bit;\nqubit q;\nbit m;\nbit r;\n"
+    "for int i in [0:1] { m = measure q; r = decode(m); if (r) x q; }\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("case", "code", "text"),
+    [
+        ("value", "merge_type", "取值超出类型的范围"),
+        ("frame", "invalid_operation", "播放没有相位字的帧"),
+        ("return", "missing_input", "返回值不足"),
+        ("document", "extern_argument", "没有给出函数表"),
+    ],
+)
+def test_docsq_01_meaning(case: str, code: str, text: str) -> None:
+    """诊断页写明的情形实际得到该代码，并写在该代码的一行中。"""
+    functions = {"decode": FunctionSpec(129, "v1", (0,), BitType(), 2000)}
+    table: dict[str, Any] = {"functions": functions, "version": "v1"}
+    loop, call = parse_graph(_LOOP), parse_graph(_CALL, **table)
+    first = loop.blocks[[block.id for block in loop.blocks].index(loop.entry)]
+    play = replace(first, operations=(*first.operations, ("Play", "d0")))
+    played = replace(loop, blocks=tuple(play if b is first else b for b in loop.blocks))
+    entry = {"round": 0}
+    run = {
+        "value": lambda: observe(loop, [2], window=4),
+        "frame": lambda: observe(played, [0], window=4),
+        "return": lambda: observe(call, [1, 1], window=4, entry_values=entry, **table),
+        "document": lambda: parse_graph_document(dump_graph(call), entry_values=entry),
+    }[case]
+    with pytest.raises(GraphError) as error:
+        run()
+    page = (_ROOT / _DOCS / "api/graph_errors.rst").read_text(encoding="utf-8")
+    row = page.partition(f"   * - ``{code}``\n")[2].partition("   * - ")[0]
+    assert (error.value.code, text in row) == (code, True)
+    # 同一输入补上缺少的内容后可以执行。
+    assert observe(played, [0], window=4, initial_frames={"d0": 5}).status == "returned"
+    build_graph(load_graph(dump_graph(call)), entry_values=entry, **table)
 
 
 @pytest.mark.parametrize(
