@@ -39,58 +39,69 @@ from them.
   `parse_looped_qasm3` parses bounded `for` loops, counter `while` loops, and `const int` bounds
   into a `LoopedCircuit`. `from_qasm3` rejects loops. Out-of-scope constructs raise a
   specific `QaijiIRError` subclass instead of being silently discarded. See the
-  [codec documentation](doc/source/api/codec.rst) for equivalence levels, the `cu3` phase
+  [codec documentation](https://yjmaxpayne.github.io/Qaiji-IR/api/codec.html) for equivalence levels, the `cu3` phase
   difference, and broadcasting boundaries.
-- **Control-flow graphs and external calls** (`qaiji.core.program`, `qaiji.codec.graph`):
+
+### The eight layers
+
+Each layer has a concept page, a tutorial that you can run, and an API page. The pages are in Chinese.
+
+| Layer | Content | Concepts | Tutorial | API |
+|---|---|---|---|---|
+| L0 Sampled waveforms | Waveform records, reference sampling, channel layouts, slices | [Concepts](https://yjmaxpayne.github.io/Qaiji-IR/core-concepts/waveform.html) | [Tutorial](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/waveform.html) | [API](https://yjmaxpayne.github.io/Qaiji-IR/api/waveform.html) |
+| L1 Pulses | Pulse programs, frame phases, agreement with L2 | [Concepts](https://yjmaxpayne.github.io/Qaiji-IR/core-concepts/pulse.html) | [Tutorial](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/pulse.html) | [API](https://yjmaxpayne.github.io/Qaiji-IR/api/pulse.html) |
+| L2 Native schedules | CZ-basis schedules and independent validation | [Concepts](https://yjmaxpayne.github.io/Qaiji-IR/core-concepts/native-schedule.html) | [Tutorial](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/native-schedule.html) | [API](https://yjmaxpayne.github.io/Qaiji-IR/api/native.html) |
+| L3 Hybrid control | Control-flow graphs, external calls, reference interpreter | [Concepts](https://yjmaxpayne.github.io/Qaiji-IR/core-concepts/hybrid-control.html) | [Tutorial](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/hybrid-control.html) | [API](https://yjmaxpayne.github.io/Qaiji-IR/api/hybrid_control.html) |
+| L4 Operation semantics | Operation classes, content hashes, preservation verdicts | [Concepts](https://yjmaxpayne.github.io/Qaiji-IR/core-concepts/semantics.html) | [Tutorial](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/semantics.html) | [API](https://yjmaxpayne.github.io/Qaiji-IR/api/semantics.html) |
+| L5 Programs | Program records, kernel references, validation | [Concepts](https://yjmaxpayne.github.io/Qaiji-IR/core-concepts/program.html) | [Tutorial](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/program.html) | [API](https://yjmaxpayne.github.io/Qaiji-IR/api/program.html) |
+| P Dynamics | Exchange contract and tiered checks for continuous evolution | [Concepts](https://yjmaxpayne.github.io/Qaiji-IR/core-concepts/physical.html) | [Tutorial](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/physical.html) | [API](https://yjmaxpayne.github.io/Qaiji-IR/api/physical.html) |
+| T Traces and certificates | Trace logs, preservation certificates, certificate checks | [Concepts](https://yjmaxpayne.github.io/Qaiji-IR/core-concepts/trace.html) | [Tutorial](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/trace.html) | [API](https://yjmaxpayne.github.io/Qaiji-IR/api/trace.html) |
+
+- **L0 Sampled waveforms** (`qaiji.core.waveform`): records real-valued DAC channels, segment
+  samples, and transforms. `sample_play` gives reference samples for one static `Play`. It rejects
+  a `Play` on a tracked frame and a `Play` with a dynamic parameter. `ChannelLayout` records
+  channels and ports, `load_wire` reads slices that follow a layout, and `load_replay` reads a
+  replay manifest.
+- **L1 Pulses** (`qaiji.core.pulse`): records ports, frames, and absolute-time instructions (`Play`,
+  `ShiftPhase`, `Acquire`). `check_pulse_program` checks that an L1 program agrees with the L2
+  schedule it comes from. An optional classical section (`ClassicalSection`) declares classical
+  variables and records `ReadFproc` and `Assign` in time order. `check_field_widths` checks that a
+  variable width fits the target pulse field. L1 and L0 have strict codecs and content identities
+  and use only the standard library.
+- **L2 Native schedules** (`qaiji.core.native`, `qaiji.core.program_native`): CZ-basis expansion
+  and deterministic scheduling under explicit timing and resource configuration, strict JSON
+  round trips, and independent source, rule, matrix, and timing validation. `qubic_mapping`
+  produces neutral operation records, and the program bridge associates measurement histories and
+  final-bit references with L5 invocations. Python-built RX90, RX180, ISWAP, and SQISWAP gates take
+  part in native scheduling; the OpenQASM codec does not support these four gates.
+- **L3 Hybrid control** (`qaiji.core.program`, `qaiji.codec.graph`):
   `ControlFlowGraph` keeps blocks, labeled edges, and regions. It supports nested conditions,
   loops without a fixed number of rounds, and regions with more than one entry. `parse_graph`
   reads a subset of OpenQASM 3, `load_graph` reads `qaiji.cfg/1` documents, and errors raise
   `GraphError`. `ExternCall` records a call of an external function, and `FunctionSpec` declares
   its number, version, result type, and latency bound. `observe` executes a graph on given
   measurement results. It does not compute quantum states.
-- **L1 pulses and L0 sampled waveforms** (`qaiji.core.pulse`, `qaiji.core.waveform`): L1 records
-  ports, frames, and absolute-time instructions (`Play`, `ShiftPhase`, `Acquire`).
-  `check_pulse_program` checks that an L1 program agrees with the L2 schedule it comes from. L0
-  records real-valued DAC channels, segment samples, and transforms. `sample_play` gives reference
-  samples for one static `Play`. It rejects a `Play` on a tracked frame and a `Play` with a
-  dynamic parameter. An optional L1 classical section (`ClassicalSection`) declares classical
-  variables and records `ReadFproc` and `Assign` in time order. `check_field_widths` checks that
-  a variable width fits the target pulse field. `ChannelLayout` records channels and ports,
-  `load_wire` reads slices that follow a layout, and `load_replay` reads a replay manifest. Both
-  layers have strict codecs and content identities and use only the standard library.
-- **L2 native schedules** (`qaiji.core.native`, `qaiji.core.program_native`): CZ-basis expansion
-  and deterministic scheduling under explicit timing and resource configuration, strict JSON
-  round trips, and independent source, rule, matrix, and timing validation. `qubic_mapping`
-  produces neutral operation records, and the program bridge associates measurement histories and
-  final-bit references with L5 invocations. Python-built RX90, RX180, ISWAP, and SQISWAP gates take
-  part in native scheduling; the OpenQASM codec does not support these four gates.
-- **L4 semantics** (`qaiji.core.semantics`): classifies every operation into a morphism category,
+- **L4 Operation semantics** (`qaiji.core.semantics`): classifies every operation into a morphism category,
   extracts measurement and conditional data flow, produces a structural-identity `sha256` content
   hash, and runs an R1–R4 verdict engine that decides whether position-wise correspondence, a
   CNOT/CX alias collapse, or folding a whole-turn rotation preserves operator semantics (`EXACT`
   or `UP_TO_PHASE`). With a region, it can also decide `UP_TO_LOCAL`. The layer does not depend on the OpenQASM parser.
-- **L5 programs** (`qaiji.core.program`): ordered quantum invocations, experiment metadata, result
+- **L5 Programs** (`qaiji.core.program`): ordered quantum invocations, experiment metadata, result
   outputs, and strict JSON round trips. `compute_kernel_ref` derives kernel references with a fixed
   L4 recipe; `validate_program` authenticates circuits in the supplied table, checks measurement
   writes for output registers, and reports all problems together. `ProgramIRV1`
   (`qaiji.program.v1`) also keeps a control tree of calls and conditions.
-- **P continuous-evolution contract** (`qaiji.core.physical`): immutable problems, requests, and
+- **P Dynamics** (`qaiji.core.physical`): immutable problems, requests, and
   results; strict exchange with explicit array attachments; content identities for physical fields
   and execution policy; tiered checks for structure, capabilities, numerical conditions, and resource
   budgets. The P layer uses only the standard library and does not execute time evolution.
-- **T traces and preservation certificates** (`qaiji.core.trace`): value types and strict codecs
+- **T Traces and certificates** (`qaiji.core.trace`): value types and strict codecs
   for trace logs, preservation certificates, and tolerance tables. `check_certificate`
   recomputes each claim of a certificate independently. `verify_declared_limits` checks that the
   declared limits of a certificate agree with the cited logs. `dump_integer_sequence` encodes
   integer-sequence observations. `load_trace_log_v2` and `load_certificate_v2` read
   `qaiji.trace/2` logs and 2.0 certificates. The earlier entries still read the earlier formats.
   The package does not produce traces.
-
-Executable tutorials: [control-flow graphs and external calls](doc/source/getting-started/control-flow.rst),
-[L2 native scheduling](doc/source/getting-started/native-schedule.rst),
-[L4 semantic summaries](doc/source/getting-started/semantics.rst),
-[L5 program validation](doc/source/getting-started/program.rst), and
-[P continuous-evolution contracts](doc/source/getting-started/physical.rst).
 
 **Scope**: the package does not execute shots or time evolution, provide a feedback runtime,
 emit ISA, materialize a whole L1 program as waveforms, or claim physical fidelity. Calibration and device-model references are
@@ -107,7 +118,7 @@ pip install qaiji-ir   # import name: qaiji
 ```
 
 Qaiji-IR supports Python 3.12–3.14. See the
-[installation guide](doc/source/getting-started/installation.rst) for a development setup.
+[installation guide](https://yjmaxpayne.github.io/Qaiji-IR/getting-started/installation.html) for a development setup.
 
 ## Quick start
 

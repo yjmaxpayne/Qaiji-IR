@@ -13,7 +13,8 @@ L1 脉冲接口
 它还从 ``qaiji.core.program.flow`` 导入位条件解析函数。
 ``_external`` 只在类型检查时从 ``qaiji.core.program.call`` 导入 ``BoundCall``。
 
-相关页面：层的角色、规则与边界见 :doc:`/core-concepts/pulse`。L2 输入见 :doc:`native`。
+相关页面：层的角色、规则与边界见 :doc:`/core-concepts/pulse`。可运行示例见
+:doc:`/getting-started/pulse`。L2 输入见 :doc:`native`。
 L0 采样见 :doc:`waveform`。跨层不变量检查 ``check_invariants`` 见 :doc:`program`。
 
 入口与异常

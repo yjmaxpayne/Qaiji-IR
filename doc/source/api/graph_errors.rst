@@ -1,5 +1,5 @@
-图诊断代码
-==========
+L3 图诊断代码
+=============
 
 :class:`qaiji.core.program.GraphError` 报告控制流图、外部调用与来源表中的首个错误。
 它有四个字段：``code`` 为诊断代码，``location`` 为位置，``expected`` 与 ``actual`` 为期望值和实值。

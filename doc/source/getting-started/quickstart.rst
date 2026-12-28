@@ -86,6 +86,5 @@ OpenQASM 往返
 相关页面：各层的角色与实现状态见 :doc:`/core-concepts/architecture`；
 跨层共享的基矢与相位约定见 :doc:`/core-concepts/conventions`。
 
-下一步：:doc:`native-schedule` 从 L2 开始，按层自底向上说明各层的接口。
-L2 是有入门页的最低层。L1 与 L0 的接口见 :doc:`/api/pulse` 与 :doc:`/api/waveform`。
-有界循环的类型见 :doc:`/api/core`。T 层轨迹与保持证书见 :doc:`/api/trace`。
+下一步：:doc:`waveform` 从 L0 开始，按层自底向上说明各层的接口。
+只处理电路时，可以直接阅读 :doc:`semantics`。

@@ -40,11 +40,12 @@ from qaiji.core.semantics.interpreter import observe
 _ROOT = Path(__file__).resolve().parents[2]
 _DOCS = Path("doc/source")
 # 每个公开模块的接口页。
+_L3_PAGE = "api/hybrid_control.rst"
 _PAGES = {
-    "qaiji.codec.graph": "api/program.rst",
+    "qaiji.codec.graph": _L3_PAGE,
     "qaiji.core.program": "api/program.rst",
     "qaiji.core.pulse": "api/pulse.rst",
-    "qaiji.core.semantics.interpreter": "api/semantics.rst",
+    "qaiji.core.semantics.interpreter": _L3_PAGE,
     "qaiji.core.trace": "api/trace.rst",
     "qaiji.core.waveform": "api/waveform.rst",
 }
@@ -116,6 +117,9 @@ def _audit(root: Path) -> list[tuple[str, int, str]]:
             ]
     for module, page in _PAGES.items():
         text = pages[_DOCS / page]
+        if module == "qaiji.core.program":
+            # 该模块同时导出 L5 程序与 L3 控制流图。图类型的条目在 L3 页。
+            text += pages[_DOCS / _L3_PAGE]
         entries = set(re.findall(rf"^ *\.\. auto\w+:: {re.escape(module)}\.(\w+)$", text, re.M))
         if re.search(rf"^ *\.\. automodule:: {re.escape(module)}$", text, re.M):
             entries |= set(_names(module))
@@ -182,8 +186,8 @@ def test_docsq_01_old_claim(copy: Path, old: str) -> None:
 @pytest.mark.parametrize(
     ("page", "name"),
     [
-        ("api/semantics.rst", "observe"),
-        ("api/program.rst", "ExternCall"),
+        (_L3_PAGE, "observe"),
+        ("api/program.rst", "validate_program"),
         ("api/waveform.rst", "migrate_segment"),
     ],
 )
@@ -342,8 +346,8 @@ def test_docsq_03_declarations() -> None:
     assert (error.value.code, error.value.location) == ("scope_escape", "declarations.m")
     declarations = {"m": "root", "r": "root"}
     assert build_graph(load_graph(document), declarations=declarations, **table) == nested
-    page = (_ROOT / _DOCS / "api/program.rst").read_text(encoding="utf-8")
-    section = page.partition("\n读取与检查图\n")[2].partition("\n不变量输入绑定\n")[0]
+    page = (_ROOT / _DOCS / _L3_PAGE).read_text(encoding="utf-8")
+    section = page.partition("\n读取与检查图\n")[2].partition("\n参考解释器\n")[0]
     text = "文档含多个区域时，还须用 ``declarations`` 给出各变量的声明区域。"
     assert (section.count(text), page.count(text)) == (1, 1)
 
@@ -361,10 +365,107 @@ def test_docsq_01_split_claim(copy: Path, lines: tuple[str, str]) -> None:
 
 def test_docsq_01_lost_entry(copy: Path) -> None:
     """正文提到一个名字，不能代替它的接口条目。"""
-    page = copy / _DOCS / "api/semantics.rst"
+    page = copy / _DOCS / _L3_PAGE
     _replace(page, ".. autofunction:: qaiji.core.semantics.interpreter.observe\n", "")
     assert "``observe``" in page.read_text(encoding="utf-8")
-    assert _audit(copy) == [("api/semantics.rst", 0, "observe")]
+    assert _audit(copy) == [(_L3_PAGE, 0, "observe")]
+
+
+# 八层 IR：概念页与入门页的文件名、接口页与统一名称。顺序与核心概念一致。
+_LAYERS = (
+    ("waveform", "api/waveform.rst", "L0 采样波形"),
+    ("pulse", "api/pulse.rst", "L1 脉冲"),
+    ("native-schedule", "api/native.rst", "L2 原生调度"),
+    ("hybrid-control", _L3_PAGE, "L3 混合控制"),
+    ("semantics", "api/semantics.rst", "L4 操作语义"),
+    ("program", "api/program.rst", "L5 程序"),
+    ("physical", "api/physical.rst", "P 动力学"),
+    ("trace", "api/trace.rst", "T 轨迹与保持证书"),
+)
+_SITE = "https://yjmaxpayne.github.io/Qaiji-IR/"
+
+
+def _page_problems(docs: Path) -> list[tuple[str, str]]:
+    """返回缺页、标题不统一，以及目录缺层或次序不符的页面。"""
+    found = []
+    for name, api, title in _LAYERS:
+        starts = {
+            f"core-concepts/{name}.rst": title,
+            f"getting-started/{name}.rst": f"{title}：",
+            api: f"{title}接口",
+        }
+        for page, start in starts.items():
+            path = docs / page
+            first = path.read_text(encoding="utf-8").splitlines()[0] if path.is_file() else ""
+            if not first.startswith(start):
+                found.append((page, first))
+    stems = [row[0] for row in _LAYERS]
+    trees = {
+        "core-concepts/index.rst": stems,
+        "getting-started/index.rst": stems,
+        "api/index.rst": [Path(row[1]).stem for row in _LAYERS],
+    }
+    for page, names in trees.items():
+        tree = (docs / page).read_text(encoding="utf-8").rpartition(".. toctree::")[2]
+        if [line.strip() for line in tree.splitlines() if line.strip() in names] != names:
+            found.append((page, "order"))
+    return found
+
+
+def _link_problems(root: Path) -> list[tuple[str, str]]:
+    """返回 README 中的相对文档链接、没有源文件的在线链接，以及不完整的教程列表。"""
+    found = []
+    for name in ("README.md", "README_EN.md"):
+        text = (root / name).read_text(encoding="utf-8")
+        # PyPI 页面不解析仓库内的相对链接。
+        found += [(name, link) for link in re.findall(r"\]\((doc/[^)]*)\)", text)]
+        links = list(dict.fromkeys(re.findall(rf"{re.escape(_SITE)}([\w/-]+)\.html", text)))
+        found += [(name, link) for link in links if not (root / _DOCS / f"{link}.rst").is_file()]
+        tutorials = [
+            link.partition("/")[2] for link in links if link.startswith("getting-started/")
+        ]
+        if [link for link in tutorials if link != "installation"] != [row[0] for row in _LAYERS]:
+            found.append((name, "tutorials"))
+    return found
+
+
+def test_docsq_04_layers() -> None:
+    """每层都有概念、入门与接口页，名称与顺序统一。README 链接到在线文档。"""
+    assert _page_problems(_ROOT / _DOCS) == []
+    assert _link_problems(_ROOT) == []
+
+
+@pytest.mark.parametrize(
+    ("page", "old", "new", "expected"),
+    [
+        (
+            "doc/source/getting-started/trace.rst",
+            "T 轨迹与保持证书：",
+            "轨迹：",
+            ("getting-started/trace.rst", "轨迹：记录与检查"),
+        ),
+        (
+            "doc/source/getting-started/index.rst",
+            "   quickstart\n   waveform\n",
+            "   quickstart\n",
+            ("getting-started/index.rst", "order"),
+        ),
+        ("README.md", f"{_SITE}core-concepts/pulse.html", "doc/x.rst", ("README.md", "doc/x.rst")),
+        (
+            "README_EN.md",
+            f"{_SITE}core-concepts/trace.html",
+            f"{_SITE}no.html",
+            ("README_EN.md", "no"),
+        ),
+        ("README.md", f"{_SITE}getting-started/trace.html", _SITE, ("README.md", "tutorials")),
+    ],
+)
+def test_docsq_04_control(
+    copy: Path, page: str, old: str, new: str, expected: tuple[str, str]
+) -> None:
+    """改名、漏层、相对链接、断链与缺教程各自只报出一项。"""
+    _replace(copy / page, old, new)
+    assert [*_page_problems(copy / _DOCS), *_link_problems(copy)] == [expected]
 
 
 # 格式的限制，以及写明它们的页面。
@@ -416,8 +517,8 @@ def test_docsq_02_readme(copy: Path) -> None:
 
 def _examples(root: Path) -> str:
     """返回控制流入门页中全部可执行的代码。"""
-    text = (root / _DOCS / "getting-started/control-flow.rst").read_text(encoding="utf-8")
-    blocks = re.findall(r"^\.\. testcode:: control-flow\n\n((?:   .*\n|\n)+)", text, re.M)
+    text = (root / _DOCS / "getting-started/hybrid-control.rst").read_text(encoding="utf-8")
+    blocks = re.findall(r"^\.\. testcode:: hybrid-control\n\n((?:   .*\n|\n)+)", text, re.M)
     assert len(blocks) == 2
     return "\n".join(re.sub(r"^   ", "", block, flags=re.M) for block in blocks)
 

@@ -9,6 +9,8 @@
 
 .. autodata:: qaiji.__version__
 
+   已安装包的版本号。构建时由 Git 标签推导。
+
 .. autodata:: qaiji.IR_SCHEMA_VERSION
 
 ``IR_SCHEMA_VERSION`` 标识 OpenQASM 3 文本往返的格式契约。任何破坏该契约的变更都必须提升

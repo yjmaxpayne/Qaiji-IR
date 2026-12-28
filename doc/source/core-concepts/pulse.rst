@@ -2,7 +2,7 @@ L1 脉冲
 =======
 
 L1 PulseIR 描述原生操作降级后的控制脉冲：脉冲、frame、port 与读出。
-接口见 :doc:`/api/pulse`。
+接口用法见 :doc:`/getting-started/pulse`，完整接口见 :doc:`/api/pulse`。
 
 记录
 ----

@@ -20,11 +20,19 @@
      - 前端、L4
      - 完成 OpenQASM 3 往返，直接构造电路，并得到一个保持性判决。
      - :doc:`/core-concepts/architecture`
+   * - :doc:`waveform`
+     - L0
+     - 对一条脉冲做参考采样，存为波形记录，再编码为切片。
+     - :doc:`/core-concepts/waveform`
+   * - :doc:`pulse`
+     - L1
+     - 构造脉冲程序，检查它与 L2 调度一致，并读取帧相位。
+     - :doc:`/core-concepts/pulse`
    * - :doc:`native-schedule`
      - L2、L5 / L2
      - 用合成配置生成并认证原生调度，再把测量事件关联到 L5 输出。
      - :doc:`/core-concepts/native-schedule`
-   * - :doc:`control-flow`
+   * - :doc:`hybrid-control`
      - L3
      - 读取含循环与外部调用的源码，并用参考解释器执行。
      - :doc:`/core-concepts/hybrid-control`
@@ -40,19 +48,18 @@
      - P
      - 构造并检查连续演化问题，再交换该记录。
      - :doc:`/core-concepts/physical`
+   * - :doc:`trace`
+     - T
+     - 构造轨迹日志，签发保持证书，并独立检查它。
+     - :doc:`/core-concepts/trace`
    * - :doc:`troubleshooting`
      - 全部
      - 按现象定位常见错误。
      - —
 
 页面顺序与 :doc:`/core-concepts/index` 一致：安装与快速开始之后，按层自底向上排列，
-然后是 P 侧层。L0 采样波形与 L1 脉冲层暂无入门页，接口见 :doc:`/api/waveform` 与 :doc:`/api/pulse`。
-T 层暂无入门页，接口见 :doc:`/api/trace`，概念见 :doc:`/core-concepts/trace`。
-L3 部分实现：电路含等值与谓词条件、经典变量与赋值、有界循环及其依赖。
-控制流图另支持嵌套条件、没有固定轮数的循环与外部调用，入门页为 :doc:`control-flow`。
-条件的依赖边见 :doc:`semantics`，条件的读前写入与结果就绪检查见 :doc:`native-schedule`。
+然后是 P 与 T 两个侧层。各页相互独立，可以只读需要的层。
 有界循环的入口是 :func:`qaiji.codec.parse_looped_qasm3`，循环类型见 :doc:`/api/core`。
-比特表达式与经典类型见 :doc:`/api/classical_expr`。
 
 .. toctree::
    :maxdepth: 2
@@ -60,11 +67,14 @@ L3 部分实现：电路含等值与谓词条件、经典变量与赋值、有�
 
    installation
    quickstart
+   waveform
+   pulse
    native-schedule
-   control-flow
+   hybrid-control
    semantics
    program
    physical
+   trace
    troubleshooting
 
 跑通示例之后，接口的完整签名见 :doc:`/api/index`。参与开发见 :doc:`/development/index`。

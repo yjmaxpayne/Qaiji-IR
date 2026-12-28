@@ -12,7 +12,8 @@ L3 的条件节点 ``Conditional`` 也在本页。节点保持输入顺序；``G
 ``Circuit`` 负责验证寄存器声明、量子比特范围和操作的追加顺序。
 
 相关页面：前端在 IR 家族中的位置见 :doc:`/core-concepts/architecture`；
-条件节点的语义见 :doc:`/core-concepts/hybrid-control`；示例见 :doc:`/getting-started/quickstart`。
+条件节点的语义与示例见 :doc:`/core-concepts/hybrid-control`；直接构造电路的示例见
+:doc:`/getting-started/quickstart`。
 
 门模型
 ------

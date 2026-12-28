@@ -70,7 +70,11 @@ v1 的常量 ``SUMMARY_SCHEMA_CLASSICAL`` 定义在 ``qaiji.core.semantics.summa
 
 .. autodata:: qaiji.core.semantics.SUMMARY_SCHEMA_VERSION
 
+   不含经典特性的摘要的格式版本。
+
 .. autodata:: qaiji.core.semantics.GATE_COVERAGE_TOTAL
+
+   分类表覆盖的 ``GateType`` 个数。
 
 .. autofunction:: qaiji.core.semantics.build_semantic_summary
 
@@ -96,29 +100,4 @@ v1 的常量 ``SUMMARY_SCHEMA_CLASSICAL`` 定义在 ``qaiji.core.semantics.summa
 .. autodata:: qaiji.core.semantics.JSONValue
    :no-value:
 
-参考解释器
-----------
-
-从 ``qaiji.core.semantics.interpreter`` 显式导入。``qaiji.core.semantics`` 不导出这些名称。
-
-``observe`` 沿给定测量值选中的边执行一张 :class:`~qaiji.core.program.ControlFlowGraph`，
-并返回 ``Observation``。它解释测量、赋值、条件门、外部调用与动态帧，不计算量子态。
-``evaluate`` 使用相同的参数，只返回访问记录。缺少测量值时，``evaluate`` 抛出 ``GraphError``。
-
-``Observation.status`` 有三个取值：
-
-- ``returned``：执行到返回块。
-- ``observed_prefix``：测量循环达到观察窗 ``window``。``next_edge`` 给出已选中而未访问的边。
-- ``missing_input``：测量值不足。``request`` 给出未满足的请求位置。
-
-缺少外部调用的返回值时，两个函数都抛出 ``GraphError``，代码为 ``missing_input``。
-
-``Visit`` 记录一次块访问的实参、变量值、门与帧。只有返回块给出返回值。
-
-.. autofunction:: qaiji.core.semantics.interpreter.observe
-
-.. autofunction:: qaiji.core.semantics.interpreter.evaluate
-
-.. autoclass:: qaiji.core.semantics.interpreter.Observation
-
-.. autoclass:: qaiji.core.semantics.interpreter.Visit
+``qaiji.core.semantics.interpreter`` 是 L3 控制流图的参考解释器，见 :doc:`hybrid_control`。

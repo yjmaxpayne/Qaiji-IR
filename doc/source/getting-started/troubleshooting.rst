@@ -207,7 +207,8 @@ cu3 与 Qiskit 的相位不一致
 
 下列异常的条件与诊断码见对应接口页：
 
+- ``WaveformContractError``：见 :doc:`/api/waveform`。
+- ``PulseContractError``：见 :doc:`/api/pulse`。
+- ``GraphError``：见 :doc:`/api/graph_errors`。
 - ``ClassicalTypeError``：见 :doc:`/api/classical_expr`。
 - ``TraceInputError``：见 :doc:`/api/trace`。
-- ``PulseContractError``：见 :doc:`/api/pulse`。
-- ``WaveformContractError``：见 :doc:`/api/waveform`。

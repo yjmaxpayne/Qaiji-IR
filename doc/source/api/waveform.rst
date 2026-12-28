@@ -5,7 +5,8 @@ L0 采样波形接口
 本包只依赖标准库、``qaiji.exceptions``、``qaiji.core._codec`` 与 L1 脉冲层。
 L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.native``。
 
-相关页面：层的角色、规则与边界见 :doc:`/core-concepts/waveform`。L1 输入见 :doc:`pulse`。
+相关页面：层的角色、规则与边界见 :doc:`/core-concepts/waveform`。可运行示例见
+:doc:`/getting-started/waveform`。L1 输入见 :doc:`pulse`。
 
 入口与异常
 ----------
@@ -97,6 +98,8 @@ L1 脉冲层依赖 L2 原生调度层，所以本包间接依赖 ``qaiji.core.na
 ------------------
 
 .. autodata:: qaiji.core.waveform.WAVEFORM_SCHEMA
+
+   ``WaveformIR`` 的格式版本。
 
 .. automodule:: qaiji.core.waveform
    :members:
