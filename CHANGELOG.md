@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Conventional Commits](https://www.conventionalcommits.org/) and versions are derived from
 git tags via `poetry-dynamic-versioning`.
 
+## v0.9.1 (2026-12-29)
+
+### Fix
+
+- **semantics**: report EXACT only when the phase holds on every branch
+
 ## v0.9.0 (2026-12-27)
 
 ### Feat
