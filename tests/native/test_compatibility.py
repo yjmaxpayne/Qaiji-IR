@@ -290,7 +290,7 @@ def _ledger_errors(baseline, root):
         {f"L6-{i:02d}" for i in range(1, 11)}
         | {f"L7-{i:02d}" for i in range(1, 9)}
         | {"L8-01", "L8-02", "L9-01", "L9-02", "L9-03", "L9-04", "L9-05"}
-        | {f"L10-{i:02d}" for i in range(1, 23)}
+        | {f"L10-{i:02d}" for i in range(1, 24)}
     )
     # starts：每条链的起点，创建 hop 的起点是 None；touched：账本顺序中已经出现过的路径。
     seen, touched, starts = set(), set(), dict(origin)
@@ -1083,7 +1083,7 @@ def test_ledger_covers_all_planned_rows():
         {f"L6-{i:02d}" for i in range(1, 11)}
         | {f"L7-{i:02d}" for i in range(1, 9)}
         | {"L8-01", "L8-02", "L9-01", "L9-02", "L9-03", "L9-04", "L9-05"}
-        | {f"L10-{i:02d}" for i in range(1, 23)}
+        | {f"L10-{i:02d}" for i in range(1, 24)}
     )
     assert {row["id"] for row in baseline["ledger"]} == planned - _PENDING_L7
 

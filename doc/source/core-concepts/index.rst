@@ -14,7 +14,7 @@
    - :doc:`waveform`：L0 采样波形的记录、规则与边界。
    - :doc:`pulse`：L1 脉冲的记录、规则与边界。
    - :doc:`native-schedule`：L2 原生调度的输入、时序、认证与消费边界。
-   - :doc:`hybrid-control`：L3 条件、经典变量、有界循环与经典依赖。
+   - :doc:`hybrid-control`：L3 控制流图、外部调用、条件、经典变量与有界循环。
    - :doc:`semantics`：L4 操作分类、等价级别与保持性判决。
    - :doc:`program`：L5 程序记录、内核引用与程序校验。
 

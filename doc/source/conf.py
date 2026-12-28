@@ -89,5 +89,15 @@ html_static_path = ["_static"]
 html_show_sourcelink = False
 
 
+def _drop_builtin_docstring(app, what, name, obj, options, lines):
+    """清空常量的内置类型说明。
+
+    autodoc 找不到常量自己的说明时，会显示 ``str`` 或 ``int`` 的文档。
+    """
+    if what == "data" and "\n".join(lines).split() == (type(obj).__doc__ or "").split():
+        lines.clear()
+
+
 def setup(app):
+    app.connect("autodoc-process-docstring", _drop_builtin_docstring)
     app.add_css_file("css/style.css")

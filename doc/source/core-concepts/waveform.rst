@@ -2,7 +2,7 @@ L0 采样波形
 ===========
 
 L0 WaveformIR 是最接近设备的一层：采样波形、时序网格与通道复用。
-脉冲在这一层物化为 DAC 可以播放的样本序列。接口见 :doc:`/api/waveform`。
+脉冲在这一层物化为 DAC 可以播放的样本序列。接口用法见 :doc:`/getting-started/waveform`，完整接口见 :doc:`/api/waveform`。
 
 记录
 ----

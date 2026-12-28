@@ -1,8 +1,11 @@
-T 层轨迹与保持证书接口
-======================
+T 轨迹与保持证书接口
+====================
 
 从 ``qaiji.core.trace`` 显式导入；包根与 ``qaiji.core`` 不导出这些名称。
 本层只依赖标准库与 ``qaiji``。
+
+相关页面：层的角色、规则与边界见 :doc:`/core-concepts/trace`。可运行示例见
+:doc:`/getting-started/trace`。
 
 值类型
 ------
@@ -189,9 +192,15 @@ T 层轨迹与保持证书接口
 
 .. autodata:: qaiji.core.trace.CERTIFICATE_SCHEMA
 
+   ``PreservationCertificate`` 写出的格式版本。
+
 .. autodata:: qaiji.core.trace.TOLERANCES_SCHEMA
 
+   ``ToleranceTable`` 的格式版本。
+
 .. autodata:: qaiji.core.trace.TRACE_LOG_SCHEMA
+
+   ``TraceLog`` 的格式版本。
 
 .. automodule:: qaiji.core.trace
    :members:

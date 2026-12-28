@@ -26,9 +26,6 @@
    * - ``qaiji.codec``\ （``from_qasm3``、``to_qasm3`` 也从包根导出）
      - 前端
      - :doc:`codec`
-   * - ``qaiji.core.classical_expr``
-     - L3
-     - :doc:`classical_expr`
    * - ``qaiji.core.conventions``
      - 约定
      - :doc:`conventions`
@@ -41,13 +38,20 @@
    * - ``qaiji.core.native``
      - L2
      - :doc:`native`
+   * - ``qaiji.core.program``\ （控制流图与外部调用）、``qaiji.codec.graph``、
+       ``qaiji.core.semantics.interpreter``
+     - L3
+     - :doc:`hybrid_control`、:doc:`graph_errors`
+   * - ``qaiji.core.classical_expr``
+     - L3
+     - :doc:`classical_expr`
    * - ``qaiji.core.semantics``
      - L4
      - :doc:`semantics`
    * - ``qaiji.core.semantics``\ （region）
      - L4
      - :doc:`region`
-   * - ``qaiji.core.program``
+   * - ``qaiji.core.program``\ （程序记录与校验）
      - L5
      - :doc:`program`
    * - ``qaiji.core.program_native``
@@ -69,11 +73,9 @@
      - 通用
      - :doc:`constants`
 
-L3 没有独立的公开模块。条件节点 :class:`qaiji.Conditional` 见 :doc:`core`。
-条件的依赖边 ``build_dataflow_summary`` 见 :doc:`semantics`。
-条件读前写入与结果就绪的检查 ``validate_native_schedule`` 见 :doc:`native`。
-比特表达式、经典类型与求值见 :doc:`classical_expr`。
-T 层接口从 ``qaiji.core.trace`` 导入，见 :doc:`trace`。各层的实现状态见 :doc:`/core-concepts/architecture`。
+L3 没有单独的子包，接口分布在多个模块中，导入路径见 :doc:`hybrid_control`。
+条件读前写入与结果就绪由 L2 的 ``validate_native_schedule`` 检查，见 :doc:`native`。
+各层的实现状态见 :doc:`/core-concepts/architecture`。
 
 包根冻结导出
 ------------
@@ -113,15 +115,16 @@ T 层接口从 ``qaiji.core.trace`` 导入，见 :doc:`trace`。各层的实现�
 
    core
    codec
-   classical_expr
    conventions
    waveform
    pulse
    native
+   hybrid_control
+   graph_errors
+   classical_expr
    semantics
    region
    program
-   graph_errors
    program_native
    physical
    trace

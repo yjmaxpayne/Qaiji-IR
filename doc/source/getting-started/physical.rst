@@ -97,4 +97,4 @@ P 层不依赖 NumPy、SciPy 或 QuTiP。
 
 相关页面：契约规格见 :doc:`/core-concepts/physical`；完整接口见 :doc:`/api/physical`。
 
-下一步：检查失败或导入失败时，见 :doc:`troubleshooting`。
+下一步：:doc:`trace` 说明如何记录运行结果，并检查保持证书。

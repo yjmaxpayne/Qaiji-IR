@@ -121,9 +121,10 @@ Cartan 角色（``K``、``A``、``MIXED``、``NONE``）只是优化提示，不�
    所以取值总是相等的两个表达式也可能得到 ``unsupported``。region 判决用同一规则。
 
    任何一对不满足上述条件时，返回 ``unsupported``，并列出所有不满足的位置。
-4. 汇总各对门的全局相位。相位为 1 时级别为 ``EXACT``，为 :math:`-1` 时为
-   ``UP_TO_PHASE``。级别为 ``UP_TO_PHASE`` 而调用方要求 ``EXACT`` 时，返回
-   ``unsupported``；其他情况返回 ``passed``。
+4. 汇总各对门的全局相位。条件体不一定执行，所以分开汇总：全部无条件门合为一项，
+   每个条件体各为一项。每一项的相位都为 1 时级别为 ``EXACT``，任一项为 :math:`-1` 时为
+   ``UP_TO_PHASE``。判决不分析条件之间的关系，所以条件相同的两个条件体也不相互抵消。
+   级别为 ``UP_TO_PHASE`` 而调用方要求 ``EXACT`` 时，返回 ``unsupported``；其他情况返回 ``passed``。
 
 .. list-table:: 逐位置规则
    :header-rows: 1

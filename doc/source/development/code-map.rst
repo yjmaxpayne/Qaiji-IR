@@ -50,6 +50,12 @@
      - ``tests/native/``
      - ``api.py``：``lower_to_native``；``validation.py``：``validate_native_schedule``；
        ``projection.py``：``qubic_mapping``
+   * - L3
+     - ``src/qaiji/core/program/`` 的 ``cfg.py``、``graph_codec.py``、``flow.py``、``call.py``、``origin.py``，
+       ``src/qaiji/codec/graph.py``，``src/qaiji/core/semantics/interpreter.py``
+     - ``tests/m8/`` 的 ``test_graph.py``、``test_origin.py``、``test_oracle.py``
+     - ``cfg.py``：``ControlFlowGraph``。``codec/graph.py``：``parse_graph``、``build_graph``。
+       ``interpreter.py``：``observe``
    * - L4
      - ``src/qaiji/core/semantics/``
      - ``tests/semantics/``
@@ -74,15 +80,22 @@
      - ``model.py``：值类型。``codec.py``：``load_*``、``dump_*``。
        ``check.py``：``check_certificate``、``verify_declared_limits``
 
-L3 没有独立的子包：条件节点、经典变量与赋值在 ``core/classical.py`` 中定义，
+L3 没有单独的子包。控制流图的职责按文件划分如下：
+
+- ``core/program/cfg.py`` 定义区域、块和边，并计算规范图与语义摘要。
+- ``core/program/graph_codec.py`` 读写 ``qaiji.cfg/1`` 图文档。
+- ``core/program/flow.py`` 检查变量取值，并按测量结果追踪取值。
+- ``core/program/call.py`` 按调用点检查实参顺序和函数声明。
+- ``core/program/origin.py`` 检查来源表与 L4 引用，再创建索引。
+- ``codec/graph.py`` 从 OpenQASM 3 子集或图文档读取图，并把错误定位到源码。
+- ``core/semantics/interpreter.py`` 是参考解释器。
+
+语义摘要只取决于规范图。来源摘要取决于文件摘要和来源表。各项检查的规则见
+:doc:`/core-concepts/hybrid-control`。
+
+电路的条件节点、经典变量与赋值在 ``core/classical.py`` 中定义，
 有界循环在 ``core/loop.py`` 中定义，经典表达式在 ``core/classical_expr.py`` 中定义。
 依赖边由 L4 的 ``dataflow.py`` 生成，读前写入与结果就绪由 L2 的 ``validation.py`` 检查。
-
-L3 的控制流图位于 ``core/program/``。
-``cfg.py`` 定义区域、块和边。``graph_codec.py`` 读写 ``qaiji.cfg/1`` 图文档。
-语义摘要只取决于规范图。来源摘要取决于文件摘要和来源表。
-图结构与编解码测试见 ``tests/m8/test_graph.py``。
-参考解释器在 ``core/semantics/interpreter.py`` 中，测试见 ``tests/m8/test_oracle.py``。
 
 L0 的布局、切片与回放清单分别在 ``core/waveform/`` 的 ``layout.py``、``wire.py`` 与 ``replay.py`` 中，
 测试见 ``tests/m8/test_wireq.py``。
