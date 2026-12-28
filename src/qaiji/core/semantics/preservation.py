@@ -463,7 +463,7 @@ def check_preservation(
         original: 变换前的电路。
         transformed: 变换后的电路。
         stage: 本次裁决针对的是哪一个受检变换。
-        requested_level: 调用方能接受的等价上限。``EXACT`` 要求全局相位已抵消；
+        requested_level: 调用方能接受的等价上限。``EXACT`` 要求每条执行路径的全局相位都已抵消；
             ``UP_TO_PHASE`` 为默认值，两者皆可接受。``UP_TO_LOCAL`` 只在给出
             ``region`` 时判定，未给出时判为 ``unsupported``。
         region: 要判定的 region 标识，取自 ``regions_of``。给出时只按该 region
@@ -556,6 +556,8 @@ def check_preservation(
     # 因此每条分支只需对其中一侧做 isinstance 检查。
     violations: list[int] = []
     phase_exponent = 0
+    # 条件体不一定执行，所以各条件体的相位不能与其他节点的相位抵消。
+    odd_body = False
     for index, (left, right) in enumerate(node_pairs):
         if isinstance(left, Gate):
             assert isinstance(right, Gate)
@@ -574,12 +576,14 @@ def check_preservation(
                 violations.append(index)
                 continue
             body_violation = False
+            body_exponent = 0
             for body_left, body_right in zip(left.body, right.body, strict=True):
                 exponent = _gate_diff_exponent(body_left, body_right)
                 if exponent is None:
                     body_violation = True
                 else:
-                    phase_exponent += exponent
+                    body_exponent += exponent
+            odd_body = odd_body or body_exponent % 2 == 1
             if body_violation:
                 violations.append(index)
 
@@ -594,7 +598,8 @@ def check_preservation(
             lowered_morphism=lowered_morphism,
         )
 
-    equiv_level = EquivLevel.EXACT if phase_exponent % 2 == 0 else EquivLevel.UP_TO_PHASE
+    exact = phase_exponent % 2 == 0 and not odd_body
+    equiv_level = EquivLevel.EXACT if exact else EquivLevel.UP_TO_PHASE
     if equiv_level is EquivLevel.UP_TO_PHASE and requested_level is EquivLevel.EXACT:
         return PreservationSummary(
             stage=stage,

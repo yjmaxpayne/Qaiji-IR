@@ -136,7 +136,7 @@
     "src/qaiji/core/semantics/annotation.py": "ca3f8fea48d01d87611e5cb7e476976d85ff94b403a0526d0ad0dabfa31834d3",
     "src/qaiji/core/semantics/dataflow.py": "a9934cba06123545e27c3bcd4ee2f91e8ca2ca88d29c09c0b4bd12a1e53d9576",
     "src/qaiji/core/semantics/handle.py": "0c21f817e3adf027b70bc316e3c7faa71774b88f87a543f10c97c97c03cc1a64",
-    "src/qaiji/core/semantics/preservation.py": "82053f92d4166be9500c8d86fc7e0fdfaac3cc7c550a5769f16cd5537127d23b",
+    "src/qaiji/core/semantics/preservation.py": "d9e5cb8f2011000a2d32cc53b7451f6e383917390e34b2d9b5f103840d955824",
     "src/qaiji/core/semantics/registry.py": "a4f99a3102c93946031663955b9865e85b2e578fbd4dbee70e45c077128e414c",
     "src/qaiji/core/semantics/summary.py": "0e497b9d6075c7a2eb90985f6c8532410e18830248d0747b2d458a661595c008",
     "src/qaiji/core/semantics/types.py": "447fca7cfc52775ce81c544bb766a76c6e201ce192febfc56be31f393386513a",
@@ -1283,6 +1283,27 @@
         "src/qaiji/codec/qasm3.py": {
           "before": "07ae892e3d284d0a1c68b1c884d3ac50aaa74a1fbd2a1e07f665c5fe898f373b",
           "after": "22feba55e1eb92b137f1f9f9dd812d1f04fb2166183374f1a506ef5c249d3175"
+        }
+      }
+    },
+    {
+      "id": "L10-23",
+      "kind": "fix",
+      "surface": "check_preservation level with full turns in conditional bodies",
+      "decision": "EXACT must hold on every execution path. A conditional body may not run, so its phase cannot cancel a phase outside it. The verdict does not compare conditions, so two bodies with the same condition get the weaker level. No existing expectation changed",
+      "before": "The whole-circuit verdict added the 2*pi winding numbers of all gates, also of gates in conditional bodies. Two odd windings in different bodies, or in one body and in the unconditional gates, gave EXACT, and a request for EXACT passed.",
+      "after": "The verdict is EXACT only when the winding number is even for the unconditional gates together and for each conditional body. Otherwise it is UP_TO_PHASE, and a request for EXACT gives unsupported. Odd windings in one body still cancel. Verdicts of circuits without conditionals do not change.",
+      "tests_rewritten": [],
+      "guard_tests": [
+        "tests/semantics/test_classical_preservation.py::test_level_holds_on_every_path",
+        "tests/semantics/test_classical_preservation.py::test_level_holds_within_one_body",
+        "tests/semantics/test_classical_preservation.py::test_repeated_condition_is_not_analysed",
+        "tests/semantics/test_preservation.py::test_cross_position_odd_k_folds_cancel_to_exact"
+      ],
+      "sources": {
+        "src/qaiji/core/semantics/preservation.py": {
+          "before": "82053f92d4166be9500c8d86fc7e0fdfaac3cc7c550a5769f16cd5537127d23b",
+          "after": "d9e5cb8f2011000a2d32cc53b7451f6e383917390e34b2d9b5f103840d955824"
         }
       }
     }

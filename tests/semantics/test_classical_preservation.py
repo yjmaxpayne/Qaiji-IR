@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """check_preservation 对谓词、经典赋值与经典变量声明的判决。期望值全部手写。"""
 
+import itertools
 import math
 
 import pytest
@@ -130,6 +131,54 @@ def test_equal_conditions_keep_the_level(change) -> None:
     for make in (lambda body: Conditional(M, 1, body), lambda body: _when(SAME, body)):
         left, right = (_circuit((*READOUT, make(body))) for body in (before, after))
         assert _verdicts(left, right) == {expected}
+
+
+FULL_TURN, IDENTITY = _rz(2 * math.pi), (Gate(GateType.I, (1,)),)
+
+
+def _paths(outer: bool, first: bool, second: bool) -> tuple:
+    """一个无条件门与两个条件体；为真的位置是整圈旋转，其余位置是恒等门。"""
+    pick = {True: FULL_TURN, False: IDENTITY}
+    return (
+        *READOUT,
+        *pick[outer],
+        Conditional(M, 1, pick[first], bit_index=0),
+        Conditional(M, 1, pick[second], bit_index=1),
+    )
+
+
+@pytest.mark.physics
+@pytest.mark.parametrize("odd", list(itertools.product((False, True), repeat=3)))
+def test_level_holds_on_every_path(odd) -> None:
+    """两次测量给出 4 条路径。只有每条路径的算符都不变号时，级别才是 EXACT。"""
+    outer, first, second = odd
+    signs = {
+        # RZ(2π) = −I，所以每个执行到的整圈旋转使算符变号一次。
+        (-1) ** (outer + (first and m0) + (second and m1))
+        for m0, m1 in itertools.product((False, True), repeat=2)
+    }
+    level = EXACT if signs == {1} else PHASE
+    left, right = _circuit(_paths(*odd)), _circuit(_paths(False, False, False))
+    assert _verdicts(left, right) == {("passed", level, ())}
+    status = "passed" if level is EXACT else "unsupported"
+    assert _verdicts(left, right, requested_level=EXACT) == {(status, level, ())}
+
+
+@pytest.mark.physics
+def test_level_holds_within_one_body() -> None:
+    """同一条件体内的门总是一起执行，所以两个整圈旋转的变号可以抵消。"""
+    left, right = (
+        _circuit((*READOUT, Conditional(M, 1, body * 2))) for body in (FULL_TURN, IDENTITY)
+    )
+    assert _verdicts(left, right) == {("passed", EXACT, ())}
+
+
+def test_repeated_condition_is_not_analysed() -> None:
+    """两个条件体的条件相同时，变号其实抵消。判决不分析条件的关系，报较弱的级别。"""
+    left, right = (
+        _circuit((*READOUT, *(Conditional(M, 1, body),) * 2)) for body in (FULL_TURN, IDENTITY)
+    )
+    assert _verdicts(left, right) == {("passed", PHASE, ())}
 
 
 # 下标：3 与 4 是赋值，5 是谓词条件。
