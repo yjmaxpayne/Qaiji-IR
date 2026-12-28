@@ -56,6 +56,9 @@ docs = [
 
 [tool.uv]
 default-groups = []
+# docutils before 0.23.1 has GHSA-c3cf-rq9c-2hg9 and GHSA-v94f-35v7-v735. Sphinx accepts 0.23 from
+# version 9.2.0, and that version needs Python 3.13. On Python 3.12 the docs group keeps 0.22.
+constraint-dependencies = ["docutils>=0.23.1; python_version >= '3.13'"]
 
 [tool.poe.tasks]
 test = "pytest"
