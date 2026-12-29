@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import cmath
+import copy
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -19,6 +21,7 @@ import math
 import re
 import shutil
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -56,7 +59,7 @@ TEMPLATE_SAMPLES = {
         *(math.nextafter(sign * HALF_PI, end) for sign in (1, -1) for end in (0, 9 * sign)),
     ),
     "nonzero": (0.3, -1.9, 4.0, -7.5, 5e-324, HALF_PI),
-    "free": (0.7, -2.3, 0.0, HALF_PI),
+    "free": (0.7, -2.3, 4.0, -7.5, 0.0, HALF_PI),
 }
 
 # 条件体的取样点是二进制小数，所以帧的加减没有舍入。
@@ -468,3 +471,358 @@ def test_missing_export_is_a_failure_not_a_skip(tmp_path):
     with pytest.raises(outcomes, match=re.escape("bash proofs/check.sh")) as caught:
         load_tables(tmp_path / "rules.json")
     assert caught.type is pytest.fail.Exception
+
+
+# ── 错误实现 ───────────────────────────────────────────────────────
+# 每个工厂接收正确实现，返回只含 1 处缺陷的替身。
+
+
+def for_gate(kind, wrong):
+    """只对 1 种门使用 `wrong`。它的第 1 个参数是已绑定该门的正确实现。"""
+
+    def factory(correct):
+        return lambda k, *args: (
+            wrong(partial(correct, k), *args) if k is kind else correct(k, *args)
+        )
+
+    return factory
+
+
+def wrapped(angle):
+    """把角度折返到 [−π, π]。"""
+    return math.remainder(angle, math.tau)
+
+
+def on_tracked_rz(change):
+    """用 `change` 改变已追踪比特上的 RZ 转角。"""
+
+    def factory(frame_free):
+        def wrong(specs, qubits, tracked):
+            return tuple(
+                (kind, q, (change(p[0]),)) if kind == "RZ" and q[0] in tracked else (kind, q, p)
+                for kind, q, p in frame_free(specs, qubits, tracked)
+            )
+
+        return wrong
+
+    return factory
+
+
+def negative_placeholder(frame_free):
+    """全部槽都被吸收时，把占位槽写成 RZ(−0.0)。"""
+
+    def wrong(specs, qubits, tracked):
+        out = frame_free(specs, qubits, tracked)
+        absorbed = out == (("RZ", qubits[:1], (0.0,)),) and out != specs
+        return (("RZ", qubits[:1], (-0.0,)),) if absorbed else out
+
+    return wrong
+
+
+def phase_from_qubit_0(group):
+    """按比特 0 是否被追踪选择相位，不看门的比特。"""
+
+    def wrong(node, source, tracked=()):
+        phase = rules._phase(node.gate_type, node.params, 0 not in tracked)
+        return dataclasses.replace(group(node, source, tracked), phase_rad=phase)
+
+    return wrong
+
+
+def rx90_as_rotation(exponent):
+    """把 2π 整圈规则用于 RX90 的轴相位。"""
+
+    def wrong(left, right):
+        if left.gate_type is right.gate_type is GateType.RX90 and left.qubits == right.qubits:
+            return preservation._tau_multiple_exponent(right.params[0] - left.params[0])
+        return exponent(left, right)
+
+    return wrong
+
+
+def identity_without_sign(exponent):
+    """旋转门换成 I 时丢掉相位指数。"""
+
+    def wrong(left, right):
+        k = exponent(left, right)
+        return 0 if k is not None and GateType.I in (left.gate_type, right.gate_type) else k
+
+    return wrong
+
+
+def condition_without(field):
+    """条件比较删去 1 个字段。"""
+    kept = {"register", "value", "bit_index", "predicate"} - {field}
+    return lambda same: lambda left, right: all(getattr(left, k) == getattr(right, k) for k in kept)
+
+
+def level_by(exact):
+    """用 `exact` 决定等级。它接收无条件部分的指数，以及各条件体指数的列表。"""
+
+    def factory(check):
+        def wrong(left, right, requested_level=EquivLevel.UP_TO_PHASE):
+            result = check(left, right)
+            if result.status != "passed":
+                return result
+            exponent, outer, bodies = preservation._gate_diff_exponent, 0, []
+            for a, b in zip(left.gates, right.gates, strict=True):
+                if isinstance(a, Gate):
+                    outer += exponent(a, b)
+                elif isinstance(a, Conditional):
+                    bodies.append(sum(map(exponent, a.body, b.body)))
+            level = EquivLevel.EXACT if exact(outer, bodies) else EquivLevel.UP_TO_PHASE
+            passed = level is EquivLevel.EXACT or requested_level is EquivLevel.UP_TO_PHASE
+            status = "passed" if passed else "unsupported"
+            return preservation.PreservationSummary(status=status, equiv_level=level)
+
+        return wrong
+
+    return factory
+
+
+def on_right_nodes(change):
+    """判决前用 `change(left, right)` 替换右侧的每个节点，使判决看不到这处差别。"""
+
+    def factory(check):
+        def wrong(left, right, **options):
+            if len(left.gates) == len(right.gates):
+                right = copy.copy(right)
+                right.gates = list(map(change, left.gates, right.gates))
+            return check(left, right, **options)
+
+        return wrong
+
+    return factory
+
+
+def hide_measure_index(left, right):
+    """测量目标的寄存器相同时，把下标改成与左侧相同。"""
+    if isinstance(left, Measure) and isinstance(right, Measure):
+        if left.target.register == right.target.register:
+            return dataclasses.replace(right, target=left.target)
+    return right
+
+
+def hide_body_violation(left, right):
+    """条件体中不合规则的门对换成相同的门。"""
+    if isinstance(left, Conditional) and isinstance(right, Conditional):
+        if len(left.body) == len(right.body):
+            exponent = preservation._gate_diff_exponent
+            pairs = zip(left.body, right.body, strict=True)
+            body = tuple(a if exponent(a, b) is None else b for a, b in pairs)
+            return dataclasses.replace(right, body=body)
+    return right
+
+
+def verdict_message(left, right, verdicts):
+    """返回判决比对的失败消息。`left` 与 `right` 是 2 比特程序的节点。"""
+    return f"{[2, 0, left]} -> {[2, 0, right]}: verdict {verdicts}"
+
+
+def after_measure(*body):
+    """返回先测量、再执行 1 个条件体的节点。"""
+    return [["measure", 0, 0], ["cond", 0, [*body]]]
+
+
+FULL_TURN, NO_TURN = (["RZ", [1], [[turns, 0, 0, 0]]] for turns in (2, 0))
+FLIP, IDENTITY = ["X", [1], []], ["I", [1], []]
+
+# 每项依次为：被替换的对象、属性名、工厂、比对函数、预期消息的开头。对象为 None 时替换表。
+WRONG = {
+    "s_matrix_as_t": (
+        *(gate_matrix, "source_operator"),
+        lambda operator: (
+            lambda g: operator(Gate(GateType.T, g.qubits) if g.gate_type is GateType.S else g)
+        ),
+        *(compare_sources, "S: matrix element (1, 1)"),
+    ),
+    "ry_minus_half_pi_axis": (
+        *(rules, "_gate_slots"),
+        for_gate(
+            GateType.RY,
+            lambda slots, q, p: (("RX90", q, (HALF_PI,)),) if p[0] == -HALF_PI else slots(q, p),
+        ),
+        *(compare_templates, "RY [['eq_pi', 0, '-1/2']]: RX90 angle in slot 0"),
+    ),
+    "cx_qubits_reversed": (
+        *(rules, "_gate_slots"),
+        for_gate(GateType.CX, lambda slots, q, p=(): slots(q[::-1], p)),
+        *(compare_templates, "CX []: slots"),
+    ),
+    "rx_short_branch_by_tolerance": (
+        *(rules, "_gate_slots"),
+        for_gate(
+            GateType.RX,
+            lambda slots, q, p: slots(q, (HALF_PI,) if abs(p[0] - HALF_PI) < 1e-12 else p),
+        ),
+        *(compare_templates, "RX [['generic', 0]]: slots"),
+    ),
+    "swap_phase_zero": (
+        *(rules, "_phase"),
+        for_gate(GateType.SWAP, lambda phase, params, compensated: 0.0),
+        *(compare_templates, "SWAP []: phase 0.0"),
+    ),
+    "rz_wrapped": (
+        *(rules, "_gate_slots"),
+        for_gate(GateType.RZ, lambda slots, q, p: slots(q, (wrapped(p[0]),))),
+        *(compare_templates, "RZ []: RZ angle in slot 0"),
+    ),
+    "ry_minus_half_pi_form_missing": (
+        *(None, "templates"),
+        lambda rows: [r for r in rows if (r["gate"], r["when"]) != ("RY", [["eq_pi", 0, "-1/2"]])],
+        *(compare_forms, "RY: 0 forms at (-1.5707963267948966"),
+    ),
+    "identity_rewrite": (
+        *(rules, "_frame_free"),
+        lambda frame_free: lambda specs, qubits, tracked: specs,
+        *(compare_rewrites, "[['Z', [0]]] tracked=[]: slots"),
+    ),
+    "tail_without_rx90_pi": (
+        *(rules, "_frame_free"),
+        lambda frame_free: (
+            lambda *a: tuple(s for s in frame_free(*a) if (s[0], s[2]) != ("RX90", (math.pi,)))
+        ),
+        *(compare_rewrites, "[['Z', [0]]] tracked=[]: slots"),
+    ),
+    "tracked_set_ignored": (
+        *(rules, "_frame_free"),
+        lambda frame_free: lambda specs, qubits, tracked: frame_free(specs, qubits, ()),
+        *(compare_rewrites, "[['Z', [0]]] tracked=[0]: slots"),
+    ),
+    "tracked_rz_turned": (
+        *(rules, "_frame_free"),
+        on_tracked_rz(lambda angle: angle + math.tau),
+        *(compare_rewrites, "[['RZ', [0], [0, 1, 0, 0]]] tracked=[0]: RZ angle in slot 0"),
+    ),
+    "tracked_rz_wrapped": (
+        *(rules, "_frame_free"),
+        on_tracked_rz(wrapped),
+        *(compare_rewrites, "[['RZ', [0], [0, 1, 0, 0]]] tracked=[0]: RZ angle in slot 0"),
+    ),
+    "placeholder_negative_zero": (
+        *(rules, "_frame_free"),
+        negative_placeholder,
+        compare_rewrites,
+        "[['RZ', [0], [0, 1, 0, 0]], ['RZ', [0], [0, -1, 0, 0]]] tracked=[]: "
+        "placeholder is RZ(-0.0)",
+    ),
+    "tracked_rz_turned_in_a_gate": (
+        *(rules, "_frame_free"),
+        on_tracked_rz(lambda angle: angle + math.tau),
+        *(compare_conditionals, "RZ [] tracked=[0]: RZ angle in slot 0"),
+    ),
+    "conditional_z_phase_zero": (
+        *(rules, "_phase"),
+        for_gate(GateType.Z, lambda phase, params, compensated: phase(params, False)),
+        *(compare_conditionals, "Z [] tracked=[]: phase 0.0"),
+    ),
+    "tracked_z_phase_compensated": (
+        *(rules, "_phase"),
+        for_gate(GateType.Z, lambda phase, params, compensated: phase(params, True)),
+        *(compare_conditionals, "Z [] tracked=[0]: phase -1.57"),
+    ),
+    "compensated_phase_from_qubit_0": (
+        *(rules, "_group"),
+        phase_from_qubit_0,
+        *(compare_conditionals, "Z [] tracked=[0]: phase -1.57"),
+    ),
+    "summation_of_0_9_0": (
+        *(preservation, "check_preservation"),
+        level_by(lambda outer, bodies: (outer + sum(bodies)) % 2 == 0),
+        compare_verdicts,
+        verdict_message(
+            [["gate", FULL_TURN], *after_measure(FULL_TURN)],
+            [["gate", NO_TURN], *after_measure(NO_TURN)],
+            "EXACT != UP_TO_PHASE",
+        ),
+    ),
+    "body_parity_by_absolute_value": (
+        *(preservation, "check_preservation"),
+        level_by(lambda outer, bodies: outer % 2 == 0 and all(abs(k) != 1 for k in bodies)),
+        compare_verdicts,
+        verdict_message(
+            after_measure(*[FULL_TURN] * 3), after_measure(*[IDENTITY] * 3), "EXACT != UP_TO_PHASE"
+        ),
+    ),
+    "r3_for_rx90": (
+        *(preservation, "_gate_diff_exponent"),
+        rx90_as_rotation,
+        compare_verdicts,
+        verdict_message(
+            [["gate", ["RX90", [0], [[0, 0, 0, 0]]]]],
+            [["gate", ["RX90", [0], [[2, 0, 0, 0]]]]],
+            "UP_TO_PHASE != None",
+        ),
+    ),
+    "r4_without_sign": (
+        *(preservation, "_gate_diff_exponent"),
+        identity_without_sign,
+        compare_verdicts,
+        verdict_message(
+            [["gate", ["I", [0], []]]],
+            [["gate", ["RX", [0], [[2, 0, 0, 0]]]]],
+            "EXACT != UP_TO_PHASE",
+        ),
+    ),
+    # 每对条件记号只差被删去的字段。
+    **{
+        f"condition_without_{field}": (
+            *(preservation, "_same_condition"),
+            condition_without(field),
+            compare_verdicts,
+            verdict_message(
+                [["cond", first, [IDENTITY]]], [["cond", second, [IDENTITY]]], "EXACT != None"
+            ),
+        )
+        for field, first, second in (
+            ("register", 0, 4),
+            ("value", 2, 3),
+            ("bit_index", 1, 2),
+            ("predicate", 5, 6),
+        )
+    },
+    "measure_index_ignored": (
+        *(preservation, "check_preservation"),
+        on_right_nodes(hide_measure_index),
+        compare_verdicts,
+        verdict_message([["measure", 0, 1]], [["measure", 0, 2]], "EXACT != None"),
+    ),
+    "body_violation_ignored": (
+        *(preservation, "check_preservation"),
+        on_right_nodes(hide_body_violation),
+        compare_verdicts,
+        verdict_message(after_measure(FLIP), after_measure(IDENTITY), "EXACT != None"),
+    ),
+    "verdict_rows_missing": (
+        *(None, "verdicts"),
+        lambda rows: [
+            row
+            for row in rows
+            if row[0][2]
+            not in [after_measure(*body) for body in ([FULL_TURN] * 3, [FLIP], [FULL_TURN, FLIP])]
+        ],
+        *(check_coverage, "verdicts: no row that fails only inside a conditional body"),
+    ),
+}
+
+
+@pytest.mark.parametrize(("owner", "name", "wrong", "check", "message"), WRONG.values(), ids=WRONG)
+def test_wrong_implementation_is_rejected(tables, monkeypatch, owner, name, wrong, check, message):
+    """正确实现通过比对，错误实现以预期的消息失败。"""
+    check(tables)
+    # 再注入只转发的替身。它通过比对并且被调用，所以注入点有效，注入方式不改变结果。
+    if owner is None:
+        correct, calls = tables[name], [name]
+        monkeypatch.setitem(tables, name, list(correct))
+    else:
+        correct, calls = getattr(owner, name), []
+        monkeypatch.setattr(owner, name, lambda *a, **k: calls.append(name) or correct(*a, **k))
+    check(tables)
+    assert calls, f"{check.__name__} does not call {name}"
+
+    if owner is None:
+        monkeypatch.setitem(tables, name, wrong(correct))
+    else:
+        monkeypatch.setattr(owner, name, wrong(correct))
+    with pytest.raises(AssertionError, match=f"^{re.escape(message)}"):
+        check(tables)
