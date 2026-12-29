@@ -1,6 +1,6 @@
 import QaijiProofs.Register
 
-/-! FR-01。程序、路径算符与判决函数。判决可以计算。定理与导出使用同一个函数。 -/
+/-! 判决规则。程序、路径算符与判决函数。判决可以计算。定理与导出使用同一个函数。 -/
 
 namespace Qaiji
 open Complex Matrix
@@ -409,7 +409,7 @@ theorem nodesDiff_sound (cl : Classical' T C E S) (l r : List (Node Q A T C E)) 
 
 variable {D : Type} [DecidableEq D]
 
-/-- FR-01 的 `EXACT`：全部路径算符相等。 -/
+/-- 判决规则的 `EXACT`：全部路径算符相等。 -/
 theorem verdict_exact (cl : Classical' T C E S) (p q : Program Q A T C E D)
     (h : verdict p q = some .exact) (os : List Bool) (σ : S) :
     pathOp sem.ev cl q.nodes os σ = pathOp sem.ev cl p.nodes os σ := by
@@ -426,7 +426,7 @@ theorem verdict_exact (cl : Classical' T C E S) (p q : Program Q A T C E D)
     · exact absurd h (by simp)
   · exact absurd h (by simp)
 
-/-- FR-01 的 `UP_TO_PHASE`：每个路径算符至多差一个符号。 -/
+/-- 判决规则的 `UP_TO_PHASE`：每个路径算符至多差一个符号。 -/
 theorem verdict_passed (cl : Classical' T C E S) (p q : Program Q A T C E D) (v : Level)
     (h : verdict p q = some v) (os : List Bool) (σ : S) :
     pathOp sem.ev cl q.nodes os σ = pathOp sem.ev cl p.nodes os σ

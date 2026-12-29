@@ -1,6 +1,6 @@
 import QaijiProofs.Verdict
 
-/-! FR-01 的负控。 -/
+/-! 判决规则的负控。 -/
 
 namespace Qaiji
 open Complex Matrix

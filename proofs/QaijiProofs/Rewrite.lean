@@ -1,6 +1,6 @@
 import QaijiProofs.Register
 
-/-! FR-03。条件体的无帧改写。定理（`A = ℝ`）与导出（`A = Ang`）使用同一个函数。 -/
+/-! 条件体的无帧改写。定理（`A = ℝ`）与导出（`A = Ang`）使用同一个函数。 -/
 
 namespace Qaiji
 open Complex Matrix
@@ -322,7 +322,7 @@ theorem rewriteAux_prod (tracked : Q → Bool) (qs : List Q) (hn : qs.Nodup)
         congr 1
         rw [pow_add, pow_one]; linear_combination ((-I) ^ countZ tracked t) * I_mul_I
 
-/-- FR-03 的结论 1。 -/
+/-- 条件体改写的结论 1：改写只使乘积多出因子 `(-I) ^ n`，`n` 是 `countZ` 的值。 -/
 theorem frameFree_prod (tracked : Q → Bool) (q0 : Q) (qs : List Q) (hn : (q0 :: qs).Nodup)
     (l : List (Slot Q A)) (hl : ∀ s ∈ l, ∀ q ∈ s.qubits, q ∈ q0 :: qs) :
     prodA sem (frameFree tracked q0 qs l) = (-I) ^ countZ tracked l • prodA sem l := by
@@ -371,7 +371,7 @@ theorem rewriteAux_free (tracked : Q → Bool) (qs : List Q) (l : List (Slot Q A
          · exact ih _ u h)
 
 omit [Fintype Q] in
-/-- FR-03 的结论 2。 -/
+/-- 条件体改写的结论 2：未被追踪的比特上没有 `Z`，也没有非零的 `RZ`。 -/
 theorem frameFree_free (tracked : Q → Bool) (q0 : Q) (qs : List Q) (l : List (Slot Q A)) :
     ∀ s ∈ frameFree tracked q0 qs l, s.free tracked := by
   unfold frameFree
@@ -422,7 +422,7 @@ theorem rewriteAux_tracked (tracked : Q → Bool) (qs : List Q) (l : List (Slot 
              · simp [rewriteAux, ih _ (up q _ h), Slot.onTracked, h]
 
 omit [Fintype Q] in
-/-- FR-03 的结论 3。唯一的例外是空结果的占位槽 `RZ(0)`。 -/
+/-- 条件体改写的结论 3：作用于追踪比特的槽不变。唯一的例外是空结果的占位槽 `RZ(0)`。 -/
 theorem frameFree_tracked (h0 : AngleOps.isZero (0 : A) = true) (tracked : Q → Bool) (q0 : Q)
     (qs : List Q) (l : List (Slot Q A)) :
     (frameFree tracked q0 qs l).filter (Slot.onTracked tracked)
@@ -459,7 +459,7 @@ theorem short_tail_wrong : ∃ F : ℝ, rx90R (F/2) * rx90R (F/2) ≠ rzR F := b
     linear_combination h00 - hs * (1 + I * I) - 1/2 * I_mul_I
   norm_num at this
 
-/-! 省略尾部的改写规则。尾部不含两个 `RX90(π)`。 -/
+/-! 短尾部的改写规则。尾部只有两个 `RX90(F/2)`，缺少两个 `RX90(π)`。 -/
 def tailShort (qs : List Bool) (F : Bool → Ang) : List (Slot Bool Ang) :=
   qs.flatMap fun q => if AngleOps.isZero (F q) then [] else
     [.rx90 q (AngleOps.half (F q)), .rx90 q (AngleOps.half (F q))]

@@ -308,7 +308,7 @@ theorem prodOp_wire0 (q : Q) (l : List (Slot Bool Ang)) (hl : l.all Slot.wire0 =
 theorem forms_shape : forms.all (fun f => f.slots.all Slot.wf &&
     (f.kind.two || f.slots.all Slot.wire0)) = true := by decide +kernel
 
-/-- FR-02 在寄存器上的形式，两比特门。 -/
+/-- 展开模板在寄存器上的形式，两比特门。 -/
 theorem template_two {a b : Q} (hab : a ≠ b) (f : Form) (hf : f ∈ forms) (h2 : f.kind.two = true)
     (hc : ∀ c ∈ f.conds, c.holds ρ) :
     prodOp (f.slots.map (Slot.map (pick a b) (Ang.ev ρ)))
@@ -317,7 +317,7 @@ theorem template_two {a b : Q} (hab : a ≠ b) (f : Form) (hf : f ∈ forms) (h2
   simp only [Bool.and_eq_true] at hs
   rw [prod_transport ρ hab _ hs.1, template_sound ρ f hf hc, op2_smul, srcLoc, if_pos h2]
 
-/-- FR-02 在寄存器上的形式，单比特门。 -/
+/-- 展开模板在寄存器上的形式，单比特门。 -/
 theorem template_one (q : Q) (f : Form) (hf : f ∈ forms) (h1 : f.kind.two = false)
     (hc : ∀ c ∈ f.conds, c.holds ρ) :
     prodOp (f.slots.map (Slot.map (fun _ => q) (Ang.ev ρ)))

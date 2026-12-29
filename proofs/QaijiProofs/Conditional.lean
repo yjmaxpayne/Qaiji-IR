@@ -1,6 +1,6 @@
 import QaijiProofs.Rewrite
 
-/-! FR-03 用于条件体中整门的推论，以及轴相位的周期。 -/
+/-! 条件体改写用于整门的推论，以及轴相位的周期。 -/
 
 namespace Qaiji
 open Complex Matrix
@@ -54,7 +54,7 @@ theorem prodPair_eq (l : List (Slot Bool Ang)) :
 theorem qubits_shape : forms.all (fun f => f.bodySlots.all fun s => s.qubits.all fun q =>
     f.kind.two || !q) = true := by decide +kernel
 
-/-- FR-03 与 FR-02 的推论：每种门改写后的槽，其乘积等于源门乘以条件体的登记相位。 -/
+/-- 条件体改写与展开模板的推论：每种门改写后的槽，其乘积等于源门乘以条件体的登记相位。 -/
 theorem conditional_sound (f : Form) (hf : f ∈ forms) (hc : ∀ c ∈ f.conds, c.holds ρ)
     (tracked : Bool → Bool) :
     prodPair ρ (f.conditional tracked)

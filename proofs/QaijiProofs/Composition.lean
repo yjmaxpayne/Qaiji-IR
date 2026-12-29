@@ -1,6 +1,6 @@
 import QaijiProofs.Verdict
 
-/-! FR-07。L4 至 L0 的检查全部通过时应当成立的命题。本文件只陈述该命题，不证明它。
+/-! 跨层命题。L4 至 L0 的检查全部通过时应当成立的命题。本文件只陈述该命题，不证明它。
 
 命题有 3 条具名假设：`NativeSound`、`PulseRealizes`、`SamplingFaithful`。3 条假设都没有证明。
 各层使用同一初态 `ψ`。`Lower` 的概率函数不含初态参数，所以命题不检查这项约定。 -/

@@ -6,7 +6,7 @@ theorem forms_ok : forms.all Form.ok = true := by decide +kernel
 
 theorem forms_length : forms.length = 40 := by decide +kernel
 
-/-- FR-02：U3 有 16 种形式，RX 与 RY 各有 4 种，其余每种门有 1 种。 -/
+/-- 展开模板的个数：U3 有 16 种形式，RX 与 RY 各有 4 种，其余每种门有 1 种。 -/
 theorem forms_count (k : Kind) : (forms.filter fun f => f.kind = k).length
     = if k = .U3 then 16 else if k = .RX ∨ k = .RY then 4 else 1 := by
   cases k <;> decide +kernel
