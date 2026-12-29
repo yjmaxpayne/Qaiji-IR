@@ -826,3 +826,127 @@ def test_wrong_implementation_is_rejected(tables, monkeypatch, owner, name, wron
         monkeypatch.setattr(owner, name, wrong(correct))
     with pytest.raises(AssertionError, match=f"^{re.escape(message)}"):
         check(tables)
+
+
+# ── 文档 ───────────────────────────────────────────────────────────
+
+SEMANTICS_PAGE = "core-concepts/semantics.rst"
+PROOFS_PAGE = "development/formal-proofs.rst"
+
+# 每个等级的依据列须引用的全部定理，以及须写明的陈述。
+BASIS = {
+    "EXACT": ({"Qaiji.verdict_exact"}, "定理只对理想角度成立"),
+    "UP_TO_PHASE": ({"Qaiji.verdict_passed"}, "不表示符号确实改变"),
+    "UP_TO_LOCAL": (set(), "没有证明"),
+    "ENTANGLEMENT": (set(), "UnsupportedEquivLevelError"),
+}
+
+
+@pytest.fixture(scope="module")
+def pages():
+    """语义页与开发页的正文，以页名为键。"""
+    names = (SEMANTICS_PAGE, PROOFS_PAGE)
+    return {name: (ROOT / "doc/source" / name).read_text(encoding="utf-8") for name in names}
+
+
+def cited_theorems(text):
+    """返回正文引用的定理名。"""
+    return set(re.findall(r"(?<!\w)Qaiji\.\w+", text))
+
+
+def level_rows(text):
+    """返回等价级别表的各行。单元格去掉换行与缩进，所以陈述可以跨行。"""
+    table = re.split(r"^(?=\S)", text.partition(".. list-table:: 等价级别\n")[2], flags=re.M)[0]
+    return [
+        ["".join(map(str.strip, cell.splitlines())) for cell in re.split(r"(?m)^     - ", row)]
+        for row in re.split(r"(?m)^   \* - ", table)[1:]
+    ]
+
+
+def check_documentation(tables, pages):
+    """要求文档写明每个等级的依据与前提，并只引用主定理清单中的定理。"""
+    theorems = set(tables["statements"])
+    for name, text in pages.items():
+        unknown = cited_theorems(text) - theorems
+        assert not unknown, f"{name}: not in the main theorem list: {sorted(unknown)}"
+    columns, *rows = level_rows(pages[SEMANTICS_PAGE])
+    assert columns == ["级别", "含义", "依据与前提"], f"Level table columns: {columns}"
+    levels = [row[0].strip("`") for row in rows]
+    assert levels == list(BASIS), f"Level table rows: {levels}"
+    for level, row in zip(levels, rows, strict=True):
+        expected, statement = BASIS[level]
+        cited = cited_theorems(row[-1])
+        assert cited == expected, f"{level}: the basis cites {sorted(cited)}"
+        assert statement in row[-1], f"{level}: the basis does not state {statement!r}"
+    unlisted = theorems - cited_theorems(pages[PROOFS_PAGE])
+    assert not unlisted, f"{PROOFS_PAGE}: does not list {sorted(unlisted)}"
+
+
+def test_documentation_states_the_basis_of_each_level(tables, pages):
+    """语义页写明 4 个等级的依据与前提，开发页列出全部主定理。"""
+    check_documentation(tables, pages)
+
+
+# 每项依次为：页名、匹配旧文本的正则、新文本、预期消息的开头。
+WRONG_PAGES = {
+    "renamed_theorem": (
+        *(SEMANTICS_PAGE, r"定理 ``Qaiji\.verdict_exact``", "定理 ``Qaiji.verdict_exakt``"),
+        f"{SEMANTICS_PAGE}: not in the main theorem list: ['Qaiji.verdict_exakt']",
+    ),
+    "unknown_theorem": (
+        *(PROOFS_PAGE, r"``Qaiji\.forms_cover``", "``Qaiji.forms_cover``、``Qaiji.forms_unique``"),
+        f"{PROOFS_PAGE}: not in the main theorem list: ['Qaiji.forms_unique']",
+    ),
+    "same_theorem_twice": (
+        *(SEMANTICS_PAGE, r"定理 ``Qaiji\.verdict_passed``", "定理 ``Qaiji.verdict_exact``"),
+        "UP_TO_PHASE: the basis cites ['Qaiji.verdict_exact']",
+    ),
+    "level_row_missing": (
+        *(SEMANTICS_PAGE, r"   \* - ``UP_TO_LOCAL``\n(?:     .*\n)+", ""),
+        "Level table rows: ['EXACT', 'UP_TO_PHASE', 'ENTANGLEMENT']",
+    ),
+    "unproved_not_stated": (
+        *(SEMANTICS_PAGE, r"没有证明", ""),
+        "UP_TO_LOCAL: the basis does not state",
+    ),
+    "ideal_angles_not_stated": (
+        *(SEMANTICS_PAGE, r"定理只对理想角度成立。", ""),
+        "EXACT: the basis does not state",
+    ),
+    "sign_change_not_disclaimed": (
+        *(SEMANTICS_PAGE, r"所以这个级别不表示符号确实改变。", ""),
+        "UP_TO_PHASE: the basis does not state",
+    ),
+    "lemma_as_main_theorem": (
+        *(PROOFS_PAGE, r"``Qaiji\.forms_cover``", "``Qaiji.forms_cover``、``Qaiji.forms_ok``"),
+        f"{PROOFS_PAGE}: not in the main theorem list: ['Qaiji.forms_ok']",
+    ),
+    "main_theorem_not_listed": (
+        *(PROOFS_PAGE, r"``Qaiji\.forms_count``", ""),
+        f"{PROOFS_PAGE}: does not list ['Qaiji.forms_count']",
+    ),
+    "theorem_for_unproved_level": (
+        *(SEMANTICS_PAGE, r"没有证明", "没有证明。参见 ``Qaiji.verdict_passed``"),
+        "UP_TO_LOCAL: the basis cites ['Qaiji.verdict_passed']",
+    ),
+    "basis_column_renamed": (
+        *(SEMANTICS_PAGE, r"     - 依据与前提\n", "     - 说明\n"),
+        "Level table columns: ['级别', '含义', '说明']",
+    ),
+    "error_outside_the_basis": (
+        *(SEMANTICS_PAGE, r"(后续层预留的词汇。)(\n     - 没有判决。)([^*]*?Error`。)"),
+        *(r"\1\3\2", "ENTANGLEMENT: the basis does not state"),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "pattern", "text", "message"), WRONG_PAGES.values(), ids=WRONG_PAGES
+)
+def test_wrong_documentation_is_rejected(tables, pages, name, pattern, text, message):
+    """当前文档通过检查，替换 1 处后以预期的消息失败。"""
+    check_documentation(tables, pages)
+    wrong, hits = re.subn(pattern, text, pages[name])
+    assert hits == 1, f"{pattern!r} occurs {hits} times in {name}"
+    with pytest.raises(AssertionError, match=f"^{re.escape(message)}"):
+        check_documentation(tables, {**pages, name: wrong})

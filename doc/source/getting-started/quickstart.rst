@@ -63,7 +63,7 @@ OpenQASM 往返
 ``qaiji.core.semantics`` 对受支持的逐位置变换给出保持性判决。规则不能确立关系时，
 判决为 ``unsupported``。下面的示例对整圈 ``RZ`` 旋转调用
 :meth:`~qaiji.Circuit.canonicalize`。规范化把该门折叠为恒等门；判决结果是只保持到
-全局相位（``UP_TO_PHASE``），不是算符严格相等（``EXACT``）。
+全局相位（``UP_TO_PHASE``），不是 ``EXACT``。
 
 .. doctest::
 
