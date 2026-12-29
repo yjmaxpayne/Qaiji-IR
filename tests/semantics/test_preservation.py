@@ -190,6 +190,40 @@ def test_cregs_mismatch_is_unsupported() -> None:
     assert verdict.failed_gate_indices == ()
 
 
+def _declaring(*registers: ClassicalRegister) -> Circuit:
+    """返回只含 1 个 H 门并声明 `registers` 的电路。"""
+    circuit = Circuit(1)
+    for register in registers:
+        circuit.add_register(register)
+    circuit.h(0)
+    return circuit
+
+
+def test_creg_width_mismatch_is_unsupported() -> None:
+    """名称与个数都相同时，寄存器的宽度不同仍使判决不适用。"""
+    left = _declaring(ClassicalRegister("c", 1))
+    assert check_preservation(left, _declaring(ClassicalRegister("c", 1))).status == "passed"
+
+    verdict = check_preservation(left, _declaring(ClassicalRegister("c", 2)))
+
+    assert verdict.status == "unsupported"
+    assert verdict.failed_gate_indices == ()
+    assert verdict.equiv_level is None
+
+
+def test_creg_order_mismatch_is_unsupported() -> None:
+    """寄存器相同而声明次序不同时，判决不适用。"""
+    c, d = ClassicalRegister("c", 1), ClassicalRegister("d", 1)
+    left = _declaring(c, d)
+    assert check_preservation(left, _declaring(c, d)).status == "passed"
+
+    verdict = check_preservation(left, _declaring(d, c))
+
+    assert verdict.status == "unsupported"
+    assert verdict.failed_gate_indices == ()
+    assert verdict.equiv_level is None
+
+
 def test_gate_count_mismatch_is_unsupported() -> None:
     shorter = Circuit(1)
     shorter.h(0)
