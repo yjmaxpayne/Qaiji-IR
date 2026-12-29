@@ -25,16 +25,24 @@
      - 判决通过时，每条经典路径上两侧的算符相等，或只差一个负号。
    * - ``Qaiji.r3_wrong_for_rx90``
      - 反例：规则 R3 不适用于 RX90 的轴相位。
-   * - ``Qaiji.old_rule_unsound``、``Qaiji.old_verdict_unsound``
-     - 反例：0.1.0 至 0.9.0 的规则把全部相位计入同一个和。它把不相等的程序判为 ``EXACT``。
+   * - ``Qaiji.old_rule_unsound``
+     - 两个具体的程序在某条经典路径上的算符不相等。两者只差条件体内的门，即 I 与 :math:`RZ(2\pi)`。
+       该定理不涉及判决规则。下面两行的反例使用这两个程序。
+   * - ``Qaiji.old_verdict_unsound``
+     - 反例：0.1.0 至 0.9.0 的规则把全部相位计入同一个和。
+       它把一对程序判为 ``EXACT``，而两侧在某条经典路径上的算符不相等。
    * - ``Qaiji.merged_verdict_unsound``
-     - 反例：合并条件相同的条件体后，规则把不相等的程序判为 ``EXACT``。
+     - 反例：合并条件相同的条件体后，规则把一对程序判为 ``EXACT``，
+       而两侧在某条经典路径上的算符不相等。
    * - ``Qaiji.forms_count``
      - U3 有 16 种展开形式，RX 与 RY 各有 4 种，其余每种门有 1 种。
    * - ``Qaiji.forms_cover``
      - 对每种门与每组实参数，至少有一种形式适用。
-   * - ``Qaiji.template_one``、``Qaiji.template_two``
-     - 单比特门与两比特门的每种形式，其乘积都等于源门乘以登记的相位。
+   * - ``Qaiji.template_one``
+     - 单比特门的每种形式，其乘积都等于源门乘以登记的相位。前提：参数满足该形式的条件。
+   * - ``Qaiji.template_two``
+     - 两比特门的每种形式，其乘积都等于源门乘以登记的相位。
+       前提：参数满足该形式的条件，两个比特不同。
    * - ``Qaiji.badRY_wrong``
      - 反例：RY 形式的最后一个轴相位写成 0 时，乘积不等于 RY。
    * - ``Qaiji.frameFree_prod``
@@ -44,16 +52,22 @@
      - 改写后，未追踪的比特上没有 Z，也没有非零的 RZ。
    * - ``Qaiji.frameFree_tracked``
      - 改写不改变作用于追踪比特的槽。唯一的例外是空结果的占位槽 ``RZ(0)``。
+       前提：判零函数把角度 0 判为零。
    * - ``Qaiji.conditional_sound``
-     - 条件体中每种形式改写后，其乘积等于源门乘以登记的相位。
+     - 条件体中每种形式改写后，其乘积等于源门乘以登记的相位。前提：参数满足该形式的条件。
    * - ``Qaiji.conditional_phase_only_z``
      - 改写只改变一种门的登记相位，即未追踪比特上的 Z。
    * - ``Qaiji.rx90_period``
      - RX90 的轴相位以 :math:`2\pi` 为周期。
+       Python 的改写把轴相位折返到 :math:`[-\pi, \pi]`，Lean 的改写没有这一步。
+       由本定理，折返不改变 RX90 的矩阵。所以比对测试对改写后的轴相位按 :math:`2\pi` 取模比较。
    * - ``Qaiji.identity_not_free``
      - 反例：不作改写时，``frameFree_free`` 的结论不成立。
-   * - ``Qaiji.short_tail_wrong``、``Qaiji.short_tail_violates_prod``
-     - 反例：尾部省略两个 ``RX90(π)`` 时，``frameFree_prod`` 的结论不成立。
+   * - ``Qaiji.short_tail_wrong``
+     - 存在角度 F，使两个 ``RX90(F/2)`` 的乘积不等于 ``RZ(F)``。该定理不涉及改写函数。
+   * - ``Qaiji.short_tail_violates_prod``
+     - 反例：尾部省略两个 ``RX90(π)`` 时，存在一个槽序列使 ``frameFree_prod`` 的等式不成立。
+       该序列满足 ``frameFree_prod`` 的前提。
 
 证明不覆盖的内容
 ----------------
