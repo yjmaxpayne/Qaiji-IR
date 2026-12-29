@@ -111,8 +111,10 @@ def compare_sources(tables):
     """逐元比对源门矩阵。只用绝对误差，因为矩阵含零元。"""
     for row in tables["sources"]:
         kind = GateType(row["gate"])
-        count, qubits = PARAM_REQUIREMENTS[kind][1], (0, 1) if kind in TWO_QUBIT_GATES else (0,)
-        for params in ((0.7, -1.3, 2.1), (-2.9, 0.4, 1.7)):
+        # 比特取降序，用来发现按下标大小选择控制位的错误。矩阵以门的第 1 个比特为高位。
+        count, qubits = PARAM_REQUIREMENTS[kind][1], (1, 0) if kind in TWO_QUBIT_GATES else (0,)
+        # 最后 1 组的绝对值都大于 π，用来发现转角折返。
+        for params in ((0.7, -1.3, 2.1), (-2.9, 0.4, 1.7), (4.0, -5.5, 6.0)):
             got = gate_matrix.source_operator(Gate(kind, qubits, params[:count]))
             shape = [len(line) for line in row["matrix"]]
             assert [len(line) for line in got] == shape, f"{row['gate']}: matrix shape"
@@ -242,11 +244,13 @@ def compare_conditionals(tables):
         kind = GateType(row["gate"])
         label = f"{row['gate']} {row['when']} tracked={row['tracked']}"
         count, qubits = PARAM_REQUIREMENTS[kind][1], QUBITS[: 1 + (kind in TWO_QUBIT_GATES)]
-        for first, second, third in sample_points(row, CONDITIONAL_SAMPLES):
+        points = sample_points(row, CONDITIONAL_SAMPLES)
+        # 体内的每个门都要改写，所以取首个位置与 1 个非零位置。
+        for offset, (first, second, third) in itertools.product((0, 1), points):
             # 第 3 个参数乘以 2，使 U3 的净帧不为 0。净帧为 0 时没有尾部，与表中的形式不同。
             params = (first, second, 2 * third)
             gate = Gate(kind, qubits, params[:count])
-            source = SourceLocation(gate_index=0, body_offset=0)
+            source = SourceLocation(gate_index=0, body_offset=offset)
             group = rules._group(gate, source, tuple(place(row["tracked"])))
             slots = [(op.kind, op.qubits, op.params) for op in group.operations]
             compare_slots(label, slots, row["slots"], params, axis_tolerance=2e-14)
