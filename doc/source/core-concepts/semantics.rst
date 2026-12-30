@@ -75,22 +75,41 @@ Cartan 角色（``K``、``A``、``MIXED``、``NONE``）只是优化提示，不�
 
 .. list-table:: 等价级别
    :header-rows: 1
-   :widths: 22 78
+   :widths: 18 32 50
 
    * - 级别
      - 含义
+     - 依据与前提
    * - ``EXACT``
-     - 酉操作严格相等，即 :math:`U=V`。
+     - 两侧的算符相等，即 :math:`U=V`。
+     - 整电路判决：定理 ``Qaiji.verdict_exact``。定理只对理想角度成立。
+       判决允许每个参数差 :math:`10^{-10}`。误差随门数累加，定理没有给出它的上界。
+
+       region 判决：数值残差不超过 :math:`10^{-10}`，没有对应的定理。
    * - ``UP_TO_PHASE``
-     - 酉操作相差一个全局相位，即 :math:`U=e^{i\phi}V`。
+     - 两侧的算符相差一个全局相位，即 :math:`U=e^{i\phi}V`。
+       整电路判决中，相位只能是 :math:`\pm 1`。含条件体时，每条经典路径各有自己的 :math:`\pm 1`。
+       region 判决中，相位可以是任意值。
+     - 整电路判决：定理 ``Qaiji.verdict_passed``，前提与 ``EXACT`` 相同。
+       规则可靠但不完备，所以这个级别不表示符号确实改变。
+
+       region 判决：依据与 ``EXACT`` 的 region 判决相同。
    * - ``UP_TO_LOCAL``
-     - 酉操作相差各比特上的单比特酉，即 :math:`U=(L_1\otimes\cdots\otimes L_n)V`。
+     - 两侧的算符相差各比特上的单比特酉，即 :math:`U=(L_1\otimes\cdots\otimes L_n)V`。
        判决入口只在给出 region 时判定这个级别。证书不把它算作语义保持。
+     - region 判决第 6 步的数值判据，没有证明。
    * - ``ENTANGLEMENT``
-     - 为后续层预留的词汇。判决入口拒绝这个级别，
+     - 为后续层预留的词汇。
+     - 没有判决。判决入口拒绝这个级别，
        并抛出 :class:`qaiji.UnsupportedEquivLevelError`。
 
 对于测量，相等是指：对每个经典结果标签，对应的量子操作相等。
+
+表中的定理以 Lean 工程中的判决函数为对象，覆盖整电路判决的 ``passed`` 结论。
+初始经典状态与测量结果序列确定一条经典路径。定理逐条路径比较两侧的算符。
+定理不覆盖循环电路（``LoopedCircuit``）与 region 判决。
+``unsupported`` 没有对应的定理，它不表示两侧不等价。
+测试在有限取样上比对 Python 实现与 Lean 的判决函数，见 :doc:`/development/formal-proofs`。
 
 保持性判决
 ----------

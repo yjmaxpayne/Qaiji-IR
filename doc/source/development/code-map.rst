@@ -79,6 +79,10 @@
      - ``tests/trace/``
      - ``model.py``：值类型。``codec.py``：``load_*``、``dump_*``。
        ``check.py``：``check_certificate``、``verify_declared_limits``
+   * - 规则的证明
+     - ``proofs/``
+     - ``tests/conformance/test_formal_rules.py``
+     - ``proofs/check.sh``：构建证明并导出规则表，见 :doc:`formal-proofs`
 
 L3 没有单独的子包。控制流图的职责按文件划分如下：
 

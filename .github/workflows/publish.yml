@@ -125,6 +125,10 @@ jobs:
         run: |
           uv export --project src --locked --only-group tests --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/test-requirements.txt"
           cp -R src/tests "$RUNNER_TEMP/tests"
+          # 规则比对测试读取证明工程的导出文件与文档。旧标签没有 proofs/，跳过复制。
+          for name in proofs doc; do
+            if [[ -d src/$name ]]; then cp -R "src/$name" "$RUNNER_TEMP/$name"; fi
+          done
           for artifact in dist/*.whl dist/*.tar.gz; do
             smoke="$RUNNER_TEMP/smoke-$(basename "$artifact")"
             uv venv "$smoke"

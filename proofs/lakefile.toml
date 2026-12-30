@@ -1,0 +1,15 @@
+name = "qaiji_proofs"
+defaultTargets = ["QaijiProofs"]
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.35.0"
+
+[[lean_lib]]
+name = "QaijiProofs"
+
+[[lean_exe]]
+name = "export"
+root = "Export"
+supportInterpreter = true
